@@ -102,7 +102,7 @@ describe('audit log is append-only', () => {
     await worker.query(
       `INSERT INTO audit_log (building_id, actor_kind, action, detail) VALUES (NULL,'SYSTEM','test.worker','{"label":"w"}')`,
     );
-    // and a request with no context can only append a row with no building
+    // a request can only append a row about itself (actor = the signed-in user), so one with no context cannot
     expect(
       await denied(
         app,
@@ -115,7 +115,7 @@ describe('audit log is append-only', () => {
         app,
         `INSERT INTO audit_log (actor_kind, action, detail) VALUES ('USER','test.login_failed','{"label":"n"}')`,
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('even a superuser is stopped by the append-only trigger', async () => {

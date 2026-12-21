@@ -19,3 +19,9 @@ Found while implementing. Each entry says where, what, and how it was handled. C
 | 13 | Platform admin | The platform admin sees every building but no page exists for them, and their actions are not yet audited per building. | Open for Stage 6 (platform console). |
 | 14 | Web app | No Dockerfile or container build step for `apps/web`; `next build` passes locally. | Open; add with the staging work once the owner sets a budget. |
 | 15 | Stage 1 throttle | With no trusted client address (`TRUSTED_PROXY` unset) every sign-in shares one ceiling of 600 failed attempts per 15 minutes; a flood that size pauses sign-ins for everyone until the window passes. Reviewers disagreed on skip versus shared ceiling. | Accepted for local and demo use. Production sets `TRUSTED_PROXY=true` behind a proxy that overwrites X-Forwarded-For, giving per-client limits. Revisit in Stage 5 with the database-backed throttle. |
+| 16 | Stage 1 membership | A building manager can delete a membership or move a company admin to another company in their own building directly in SQL, with no audit row. | Open. Route through audited definer functions in Stage 2 or 3. |
+| 17 | Stage 1 guard sessions | A guard session is tied to a device only at sign-in. A stolen cookie works from another browser until it expires (12 hours) or the manager revokes the device. | Open for Stage 5 (bind the session to a device proof). |
+| 18 | Stage 1 invitations | `invite` answers `email_unavailable` for any address that already has an account, which reveals that it exists. Only managers can call it. | Accepted for now. |
+| 19 | Stage 1 vehicles | A suspended company can still add vehicles; a company admin learns that a plate is taken by someone else (`plate_in_use`). | Open. Decide with the Stage 2 decision engine. |
+| 20 | Dev outbox | `/dev/outbox` has no sign-in and lists codes and links; it is 404 in production and the dev server listens on 127.0.0.1 only. | Accepted for local development. |
+

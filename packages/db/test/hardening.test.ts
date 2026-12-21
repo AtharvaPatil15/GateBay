@@ -393,3 +393,44 @@ describe('set_user_status and revoke_device', () => {
     });
   });
 });
+
+describe('audit rows can only be written about oneself', () => {
+  const insert = (kind: string, actor: string, building: string | null) =>
+    [
+      `INSERT INTO audit_log (actor_kind, actor_id, building_id, action) VALUES ($1::audit_actor_kind, $2, $3, 'test.probe')`,
+      [kind, actor, building],
+    ] as [string, unknown[]];
+  it('refuses SYSTEM and SUPPORT rows, other people as actor, and other buildings', async () => {
+    await inContext(app, guardA, async (c) => {
+      expect(await tryStmt(c, ...insert('SYSTEM', ID.guardA, ID.buildingA))).toBe('denied');
+      expect(await tryStmt(c, ...insert('SUPPORT', ID.guardA, ID.buildingA))).toBe('denied');
+      expect(await tryStmt(c, ...insert('USER', ID.mgrA, ID.buildingA))).toBe('denied');
+      expect(await tryStmt(c, ...insert('USER', ID.guardA, ID.buildingB))).toBe('denied');
+      expect(await tryStmt(c, ...insert('USER', ID.guardA, ID.buildingA))).toBe(1);
+    });
+  });
+});
+
+describe('a pending invitation can be cancelled', () => {
+  it('disables the invited person and uses up the open link, once', async () => {
+    const hash = sha(`invite-${randomUUID()}`);
+    await inContext(app, mgrA, async (c) => {
+      const id = (
+        await c.query(
+          `SELECT invite_user($1,'Cancelled Person','guard',$2,NULL,$3,${inFuture}) AS id`,
+          [`cancel-${randomUUID()}@example.com`, ID.buildingA, hash],
+        )
+      ).rows[0].id;
+      expect((await c.query(`SELECT set_user_status($1,'DISABLED') AS ok`, [id])).rows[0].ok).toBe(
+        true,
+      );
+      // cancelling is final: an invited person has no password, so they cannot be re-enabled
+      expect((await c.query(`SELECT set_user_status($1,'ACTIVE') AS ok`, [id])).rows[0].ok).toBe(
+        false,
+      );
+      // the link no longer works
+      const used = await c.query(`SELECT accept_invitation($1,'x') AS u`, [hash]);
+      expect(used.rows[0].u).toBeNull();
+    });
+  });
+});

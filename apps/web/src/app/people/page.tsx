@@ -78,7 +78,7 @@ export default async function People({
                         </span>
                       </td>
                       <td>
-                        {self || p.status === 'INVITED' ? null : (
+                        {self ? null : (
                           <form action={setStatusAction}>
                             <input type="hidden" name="csrf" value={auth.csrf} />
                             <input type="hidden" name="userId" value={p.userId} />
@@ -88,7 +88,11 @@ export default async function People({
                               value={p.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED'}
                             />
                             <button className="btn" type="submit">
-                              {p.status === 'DISABLED' ? 'Enable' : 'Disable'}
+                              {p.status === 'DISABLED'
+                                ? 'Enable'
+                                : p.status === 'INVITED'
+                                  ? 'Cancel invite'
+                                  : 'Disable'}
                             </button>
                           </form>
                         )}
