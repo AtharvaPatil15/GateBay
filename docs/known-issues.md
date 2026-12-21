@@ -13,3 +13,8 @@ Found while implementing. Each entry says where, what, and how it was handled. C
 | 7 | Docs 02, 04, 09 | The `gate` and `requests` modules appear to depend on each other (flagged during the planning review, not yet re-checked against the module list). | Open. Revisit at the start of Stage 2 before the first gate code. |
 | 8 | ADR-010 vs ADR-003 | Flagged during the planning review as inconsistent; not yet analysed in detail. | Open. Revisit when the auth work starts, since it touches both. |
 | 9 | Doc 08 vs HANDOFF | Doc 08 says Stage 0 "deploys to staging". HANDOFF says local only until the owner sets a budget. | HANDOFF wins. Staging deploy is not done. |
+| 10 | Stage 1 code | `visitor_pass`, `access_request` and `approval_token` have no write path for the web role yet. | Deliberate (ADR-015). Stage 3 adds definer functions for each state change. |
+| 11 | Doc 03 vehicle | Deactivating a vehicle keeps no timestamp, so a retention rule cannot tell how long it has been inactive. | Open. May need a `deactivated_at` column before Stage 5 retention. |
+| 12 | Stage 1 throttle | Sign-in throttling is per server process (memory). Two instances would each allow the full limit. | Open until Stage 5 moves it to the database. |
+| 13 | Platform admin | The platform admin sees every building but no page exists for them, and their actions are not yet audited per building. | Open for Stage 6 (platform console). |
+| 14 | Web app | No Dockerfile or container build step for `apps/web`; `next build` passes locally. | Open; add with the staging work once the owner sets a budget. |

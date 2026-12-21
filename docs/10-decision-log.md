@@ -113,3 +113,14 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 2. Definer functions `resolve_session`, `resolve_device`, `resolve_auth_token`. Doc 03 listed four paths; a session cookie and a device key must also be resolved before any context exists.
 3. `user_status` values `INVITED`, `ACTIVE`, `DISABLED` (doc 03 named the column but not the values), and `password_hash` is nullable so an invited user exists before choosing a password.
 **Consequences.** The isolation matrix (`packages/db/test/isolation-matrix.test.ts`) lists the rows each of 8 request contexts may see in every one of the 22 tables, and fails when a policy widens. It was checked by deliberately breaking two policies. `docs/known-issues.md` records the doc points above.
+
+## ADR-015 · Stage 1 hardening: identity writes by definer function, split policies, session second-step flag, separate test database
+**Context.** Reviews of the Stage 1 schema and auth code found paths where a web-role query could widen its own access (role changes, token inserts, session rewrites, one policy letting a delete through).
+**Decisions.**
+- **Identity and token rows are written only by SECURITY DEFINER functions** that check the caller: `invite_user`, `accept_invitation`, `create_password_reset`, `reset_password`, `set_user_status`, `revoke_device`, `otp_attempt`. `app_rw` has no insert, update or delete on `user`, `membership`, `auth_token`, `approval_token`. Roles on a membership cannot change after creation (disable and re-invite).
+- **Policies are split by command and role.** One `ALL` policy let `USING` decide deletes while the role check sat only in `WITH CHECK`. Deletes are revoked wherever the product does not need them; updates are limited to named columns.
+- **Sessions record `mfa_passed`.** `app_rw` may only change `active_building_id` and `revoked_at` on a session. Moving into a manager or admin role needs `mfa_passed` (demo-sandbox users are exempt, as at sign-in). Device sessions are pinned to the guard role and cannot switch building; a person holding any privileged role cannot sign in with a device key.
+- **Sign-in attempts are counted before the slow password check** (5 per address, 30 per IP per 15 minutes) and refunded on success, so parallel guesses cannot slip under the limit. The counter is in memory until Stage 5 moves it into the database.
+- **Tests run against `gatebay_test`**, created and migrated by `npm test`'s pretest step, so a seeded development database is never touched.
+- **Web actions are Next server actions.** Next checks the request origin; each signed-in action also checks an HMAC token tied to the session. Session cookie: httpOnly, SameSite=Lax, secure in production.
+**Consequences.** Migrations 2 to 5 of Stage 1 implement this. Visitor pass, access request and approval token transitions get their definer functions in Stage 3.
