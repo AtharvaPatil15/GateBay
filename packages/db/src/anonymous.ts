@@ -15,6 +15,8 @@ export interface SessionRow {
   role: 'platform_admin' | 'building_manager' | 'company_admin' | 'guard' | null;
   companyId: string | null;
   isPlatformAdmin: boolean;
+  /** True when a one-time code was verified for this session. */
+  mfaPassed: boolean;
 }
 export interface LoginRow {
   id: string;
@@ -95,6 +97,7 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
           role: SessionRow['role'];
           company_id: string | null;
           is_platform_admin: boolean;
+          mfa_passed: boolean;
         }[]
       >`SELECT * FROM resolve_session(${tokenHash})`;
       const r = rows[0];
@@ -110,6 +113,7 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
             role: r.role,
             companyId: r.company_id,
             isPlatformAdmin: r.is_platform_admin,
+            mfaPassed: r.mfa_passed,
           }
         : null;
     },

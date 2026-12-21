@@ -99,9 +99,11 @@ export class AuthService {
     if (this.byEmail.blocked(email) || this.byIp.blocked(ipKey))
       throw new AppError('too_many_attempts', 429);
 
+    // The attempt is counted now, before the slow password check, so parallel guesses cannot all slip under the limit.
+    // A success gives the address count back to zero and refunds the address one.
+    this.byEmail.fail(email);
+    this.byIp.fail(ipKey);
     const bad = async (): Promise<never> => {
-      this.byEmail.fail(email);
-      this.byIp.fail(ipKey);
       throw new AppError('invalid_credentials', 401);
     };
 
@@ -125,7 +127,14 @@ export class AuthService {
       const dev = await this.d.db.anonymous.resolveDevice(this.deviceKeyHash(input.deviceKey));
       const isGuardThere =
         dev && user.memberships.some((m) => m.role === 'guard' && m.building_id === dev.buildingId);
-      if (!dev || dev.revokedAt || !isGuardThere) {
+      // A device is for guards only. Someone who also holds a manager or admin role signs in the normal way, with a code.
+      if (
+        !dev ||
+        dev.revokedAt ||
+        !isGuardThere ||
+        needsCode ||
+        roles.some((r) => PRIVILEGED.has(r))
+      ) {
         await this.auditAuth(user, 'auth.login_failed', { reason: 'bad_device' });
         return bad();
       }
@@ -155,10 +164,12 @@ export class AuthService {
         text: `Your sign-in code is ${code}. It works once and expires in ${OTP_MINUTES} minutes.`,
       });
       this.byEmail.clear(email);
+      this.byIp.refund(ipKey);
       return { step: 'code', challengeId };
     }
     this.byEmail.clear(email);
-    return this.startSession(user, deviceId, deviceBuilding);
+    this.byIp.refund(ipKey);
+    return this.startSession(user, deviceId, deviceBuilding, false);
   }
 
   async verifyCode(input: {
@@ -168,18 +179,15 @@ export class AuthService {
   }): Promise<LoginResult> {
     const ipKey = input.ip ?? 'unknown';
     if (this.byIp.blocked(ipKey)) throw new AppError('too_many_attempts', 429);
+    this.byIp.fail(ipKey); // counted before the work, refunded on success
     const idOk = z.string().uuid().safeParse(input.challengeId).success;
     const codeOk = /^\d{6}$/.test(input.code);
-    if (!idOk || !codeOk) {
-      this.byIp.fail(ipKey);
-      throw new AppError('invalid_code', 401);
-    }
+    if (!idOk || !codeOk) throw new AppError('invalid_code', 401);
     const r = await this.d.db.anonymous.otpAttempt(
       input.challengeId,
       this.codeHash(input.challengeId, input.code),
     );
     if (r.outcome !== 'ok' || !r.userId) {
-      this.byIp.fail(ipKey);
       throw new AppError(
         r.outcome === 'locked' || r.outcome === 'closed' ? 'code_expired' : 'invalid_code',
         401,
@@ -187,13 +195,15 @@ export class AuthService {
     }
     const user = await this.d.db.anonymous.authLookupUser(await this.emailOfId(r.userId));
     if (!user || user.status !== 'ACTIVE') throw new AppError('invalid_code', 401);
-    return this.startSession(user, null, null);
+    this.byIp.refund(ipKey);
+    return this.startSession(user, null, null, true);
   }
 
   private async startSession(
     user: LoginRow,
     deviceId: string | null,
     deviceBuilding: string | null,
+    mfaPassed: boolean,
   ): Promise<LoginResult> {
     const sorted = [...user.memberships].sort((a, b) => (RANK[a.role] ?? 9) - (RANK[b.role] ?? 9));
     const active = deviceBuilding ?? sorted.find((m) => m.building_id)?.building_id ?? null;
@@ -217,6 +227,7 @@ export class AuthService {
             device_id: deviceId,
             active_building_id: active,
             token_hash: hashToken(token),
+            mfa_passed: mfaPassed,
             expires_at: expiresAt,
           },
           select: { id: true },
@@ -252,6 +263,7 @@ export class AuthService {
       companyId: s.companyId,
       role,
       csrf: this.csrfFor(s.sessionId),
+      mfaPassed: s.mfaPassed,
     };
   }
 
@@ -275,12 +287,22 @@ export class AuthService {
   }
 
   async switchBuilding(auth: AuthContext, buildingId: string): Promise<void> {
+    if (auth.deviceId) throw forbidden(); // a device session stays in the building it was registered for
     await this.d.db.withContext({ userId: auth.userId }, async (tx) => {
-      const m = await tx.membership.findFirst({
+      const roles = await tx.membership.findMany({
         where: { user_id: auth.userId, building_id: buildingId },
-        select: { id: true },
+        select: { role: true },
       });
-      if (!m) throw notFound();
+      if (roles.length === 0) throw notFound();
+      // Moving into a manager or admin role needs the second step to have been done for this session
+      // (people in the demo sandbox are exempt, as at sign-in).
+      if (roles.some((r) => PRIVILEGED.has(r.role)) && !auth.mfaPassed) {
+        const u = await tx.user.findFirst({
+          where: { id: auth.userId },
+          select: { sandbox_id: true },
+        });
+        if (!u?.sandbox_id) throw forbidden('mfa_required');
+      }
       await tx.session.updateMany({
         where: { id: auth.sessionId, revoked_at: null },
         data: { active_building_id: buildingId },

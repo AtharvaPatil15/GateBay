@@ -7,6 +7,8 @@ export interface Throttle {
   blocked(key: string): boolean;
   fail(key: string): void;
   clear(key: string): void;
+  /** Gives back one counted attempt, used when a reserved attempt turns out to be a success. */
+  refund(key: string): void;
 }
 
 export class MemoryThrottle implements Throttle {
@@ -35,5 +37,11 @@ export class MemoryThrottle implements Throttle {
   }
   clear(key: string): void {
     this.hits.delete(key);
+  }
+  refund(key: string): void {
+    const h = this.hits.get(key);
+    if (!h) return;
+    if (h.count <= 1) this.hits.delete(key);
+    else h.count--;
   }
 }

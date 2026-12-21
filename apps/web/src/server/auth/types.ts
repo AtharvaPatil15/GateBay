@@ -11,6 +11,8 @@ export interface AuthContext {
   companyId: string | null;
   role: Role;
   csrf: string;
+  /** A one-time code was verified for this session. */
+  mfaPassed: boolean;
 }
 
 export const toTenant = (a: AuthContext): TenantContext => ({

@@ -101,7 +101,7 @@ describe('the web role cannot write identity or token rows directly', () => {
           `UPDATE session SET user_id = $1, token_hash = 'mine' WHERE device_id = $2`,
           [ID.mgrB, ID.deviceA],
         ),
-      ).toBe(0);
+      ).toBe('denied'); // owner and token columns are no longer writable by the web role at all
       expect(
         await tryStmt(c, `UPDATE membership SET user_id = $1 WHERE user_id = $2`, [
           ID.mgrB,

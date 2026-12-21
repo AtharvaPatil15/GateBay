@@ -57,6 +57,9 @@ export async function revokeDevice(tx: Tx, deviceId: string): Promise<boolean> {
 
 /** The SQLSTATE of a database error, if there is one (for example 23505 unique violation, 42501 privilege). */
 export function dbErrorCode(err: unknown): string | undefined {
+  const prisma = (err as { code?: string })?.code;
+  if (prisma === 'P2002') return '23505';
+  if (prisma === 'P2003') return '23503';
   const e = err as {
     code?: string;
     meta?: { code?: string; driverAdapterError?: { cause?: { originalCode?: string } } };
