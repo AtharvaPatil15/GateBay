@@ -1,7 +1,7 @@
 'use server';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { AppError, invalid } from '@gatebay/shared';
+import { AppError, invalid, notFound } from '@gatebay/shared';
 import { z } from 'zod';
 import { CSV_MAX_BYTES } from '../server/fleet';
 import { services } from '../server/container';
@@ -20,6 +20,13 @@ const str = (f: FormData, k: string): string => {
   const v = f.get(k);
   return typeof v === 'string' ? v : '';
 };
+
+/** A form id that must be a uuid; anything else is treated as not found instead of reaching the database. */
+function idOf(f: FormData, k: string): string {
+  const v = z.string().uuid().safeParse(str(f, k));
+  if (!v.success) throw notFound();
+  return v.data;
+}
 
 async function signedIn(f: FormData, roles?: Parameters<typeof requireAuth>[0]) {
   const auth = await requireAuth(roles);
@@ -118,7 +125,7 @@ export async function revokeSessionAction(f: FormData): Promise<void> {
   const auth = await signedIn(f);
   const which = str(f, 'which');
   await flash('/account', async () => {
-    await services().auth.revokeSessions(auth, which === 'others' ? 'others' : which);
+    await services().auth.revokeSessions(auth, which === 'others' ? 'others' : idOf(f, 'which'));
     return 'revoked';
   });
 }
@@ -145,7 +152,7 @@ export async function addVehicleAction(f: FormData): Promise<void> {
 export async function deactivateVehicleAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager', 'company_admin']);
   await flash('/vehicles', async () => {
-    await services().fleet.updateVehicle(auth, str(f, 'id'), { active: str(f, 'active') === '1' });
+    await services().fleet.updateVehicle(auth, idOf(f, 'id'), { active: str(f, 'active') === '1' });
     return 'saved';
   });
 }
@@ -218,7 +225,7 @@ export async function updateCompanyAction(f: FormData): Promise<void> {
   await flash('/companies', async () => {
     const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
     const status = str(f, 'status') === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
-    await services().fleet.updateCompany(auth, str(f, 'id'), {
+    await services().fleet.updateCompany(auth, idOf(f, 'id'), {
       bayLimit: limit.success ? limit.data : -1,
       status,
     });
@@ -247,7 +254,7 @@ export async function setStatusAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager']);
   const status = str(f, 'status') === 'DISABLED' ? 'DISABLED' : 'ACTIVE';
   await flash('/people', async () => {
-    await services().auth.setStatus(auth, str(f, 'userId'), status);
+    await services().auth.setStatus(auth, idOf(f, 'userId'), status);
     return status === 'DISABLED' ? 'disabled' : 'enabled';
   });
 }
@@ -269,7 +276,7 @@ export async function registerDeviceAction(
 export async function revokeDeviceAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager']);
   await flash('/devices', async () => {
-    await services().auth.revokeDevice(auth, str(f, 'id'));
+    await services().auth.revokeDevice(auth, idOf(f, 'id'));
     return 'revoked';
   });
 }

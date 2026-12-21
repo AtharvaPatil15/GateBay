@@ -120,3 +120,16 @@ describe('the sign-in limit holds under parallel guesses', () => {
       ).toBe('invalid_credentials');
   });
 });
+
+describe('one-time codes cannot be ground down with a known password', () => {
+  it('allows five challenges per address even when every password is right', async () => {
+    const auth = f.fresh();
+    for (let i = 0; i < 5; i++)
+      expect((await auth.login({ email: 'admin.a1@example.com', password: PASSWORD })).step).toBe(
+        'code',
+      );
+    expect(await codeOf(auth.login({ email: 'admin.a1@example.com', password: PASSWORD }))).toBe(
+      'too_many_attempts',
+    );
+  });
+});

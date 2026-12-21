@@ -66,6 +66,7 @@ export class AuthService {
   private readonly byEmail: Throttle;
   private readonly byIp: Throttle;
   private readonly byUntrusted: Throttle; // shared ceiling used only when no client address is available
+  private readonly challenges = new MemoryThrottle(5);
   private readonly resets = new MemoryThrottle(5); // per address and client
   private readonly resetsByEmail = new MemoryThrottle(10); // cap per address alone
 
@@ -149,10 +150,17 @@ export class AuthService {
       deviceId = dev.deviceId;
       deviceBuilding = dev.buildingId;
     } else if (roles.length > 0 && roles.every((r) => r === 'guard')) {
-      throw new AppError('device_required', 403); // guards sign in only on a registered device
+      // Guards sign in only on a registered device. The answer is the same as for a wrong password,
+      // so a correct guessed password cannot be told apart from a wrong one.
+      await this.auditAuth(user, 'auth.login_failed', { reason: 'device_required' });
+      return bad();
     }
 
     if (needsCode && !deviceId) {
+      // Codes are limited per address across challenges (5 guesses each), and this count is not cleared by a
+      // correct password, so a stolen password cannot be turned into unlimited code guesses.
+      if (this.challenges.blocked(email)) throw new AppError('too_many_attempts', 429);
+      this.challenges.fail(email);
       const challengeId = randomUUID();
       const code = newOtpCode();
       await this.d.db.withContext({ userId: user.id }, (tx) =>

@@ -25,6 +25,8 @@ describe('normalisePlate', () => {
   });
   it('folds full-width characters but refuses look-alike letters from other alphabets', () => {
     expect(ok('ＭＨ１２ＡＢ１２３４')).toBe('MH12AB1234');
+    expect(ok('MH12ıB1234')).toBe('invalid_characters'); // dotless i would upper-case to I
+    expect(ok('MH12ßB1234')).toBe('invalid_characters'); // sharp s would upper-case to SS
     expect(ok('МН12АВ1234')).toBe('invalid_characters'); // Cyrillic М Н А В are refused, never dropped or mapped
   });
   it('rejects empty, too short and too long', () => {

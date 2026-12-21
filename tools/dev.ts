@@ -37,11 +37,29 @@ if (!existsSync('db/generated'))
   ]);
 await seedLocal();
 
+/** The web app gets only what it needs: no superuser, migration, worker or retention connection strings. */
+function appEnv(): NodeJS.ProcessEnv {
+  const e = { ...process.env };
+  for (const k of [
+    'DATABASE_URL_ADMIN',
+    'DATABASE_URL_MIGRATE',
+    'DATABASE_URL_WORKER',
+    'DATABASE_URL_AUDIT_RETENTION',
+    'POSTGRES_PASSWORD',
+  ])
+    delete e[k];
+  return e;
+}
+
 console.info('dev: starting the web app at http://localhost:3000');
-const web = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '-p', '3000'], {
-  cwd: 'apps/web',
-  stdio: 'inherit',
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' },
-});
+const web = spawn(
+  process.execPath,
+  ['node_modules/next/dist/bin/next', 'dev', '-p', '3000', '-H', '127.0.0.1'],
+  {
+    cwd: 'apps/web',
+    stdio: 'inherit',
+    env: { ...appEnv(), NEXT_TELEMETRY_DISABLED: '1' },
+  },
+);
 web.on('exit', (code) => process.exit(code ?? 0));
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => web.kill());

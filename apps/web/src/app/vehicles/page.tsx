@@ -17,7 +17,7 @@ export default async function Vehicles({
   const q = await searchParams;
   const { fleet } = services();
   const search = q1(q.q) ?? '';
-  const page = Math.max(Number(q1(q.page)) || 1, 1);
+  const page = Math.min(Math.max(Math.trunc(Number(q1(q.page))) || 1, 1), 100_000);
   const inactive = q1(q.inactive) === '1';
   const [list, companies] = await Promise.all([
     fleet.listVehicles(auth, { search, page, includeInactive: inactive }),

@@ -169,7 +169,7 @@ describe('guard devices', () => {
   it('a guard cannot sign in without a registered device, and a device is registered by a manager only', async () => {
     await rejects(
       f.fresh().login({ email: 'guard.a@example.com', password: PASSWORD }),
-      'device_required',
+      'invalid_credentials', // same answer as a wrong password: no oracle for a guessed guard password
     );
     const guard = await f
       .fresh()
