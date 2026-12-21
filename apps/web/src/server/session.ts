@@ -34,18 +34,19 @@ export async function requireAuth(roles?: Role[]): Promise<AuthContext> {
 }
 
 /**
- * The address used for rate limits. X-Forwarded-For is a client-written header unless a trusted proxy
- * overwrites it, so it is read only when TRUSTED_PROXY=true, and then the last entry (added by that proxy) is used.
- * Otherwise every caller shares one bucket, which is safe but strict; the per-address limit still applies.
+ * The address used for rate limits, or undefined when none can be trusted. X-Forwarded-For is a client-written header
+ * unless a proxy you control overwrites it, so it is read only when TRUSTED_PROXY=true, and then the last entry
+ * (added by that proxy) is used. Without it the per-IP limit is skipped and the per-email limits still apply;
+ * a shared fallback key would let one client lock everyone out.
  */
-export async function clientIp(): Promise<string> {
-  if (services().config.TRUSTED_PROXY !== 'true') return 'untrusted';
+export async function clientIp(): Promise<string | undefined> {
+  if (services().config.TRUSTED_PROXY !== 'true') return undefined;
   const h = await headers();
   const parts = (h.get('x-forwarded-for') ?? '')
     .split(',')
     .map((x) => x.trim())
     .filter(Boolean);
-  return parts.at(-1) ?? 'untrusted';
+  return parts.at(-1);
 }
 
 /** Short, plain messages for the error codes the services raise. Unknown codes get a generic line. */

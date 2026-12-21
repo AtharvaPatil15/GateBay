@@ -65,7 +65,8 @@ export class AuthService {
   private readonly now: () => Date;
   private readonly byEmail: Throttle;
   private readonly byIp: Throttle;
-  private readonly resets = new MemoryThrottle(5);
+  private readonly resets = new MemoryThrottle(5); // per address and client
+  private readonly resetsByEmail = new MemoryThrottle(20); // higher cap per address alone
 
   constructor(private readonly d: AuthDeps) {
     this.now = d.now ?? (() => new Date());
@@ -96,14 +97,14 @@ export class AuthService {
   }): Promise<LoginResult> {
     const parsed = emailSchema.safeParse(input.email);
     const email = parsed.success ? parsed.data : '';
-    const ipKey = input.ip ?? 'unknown';
-    if (this.byEmail.blocked(email) || this.byIp.blocked(ipKey))
+    const ipKey = input.ip; // undefined when no trustworthy address: only the per-address limits apply
+    if (this.byEmail.blocked(email) || (ipKey && this.byIp.blocked(ipKey)))
       throw new AppError('too_many_attempts', 429);
 
     // The attempt is counted now, before the slow password check, so parallel guesses cannot all slip under the limit.
     // A success gives the address count back to zero and refunds the address one.
     this.byEmail.fail(email);
-    this.byIp.fail(ipKey);
+    if (ipKey) this.byIp.fail(ipKey);
     const bad = async (): Promise<never> => {
       throw new AppError('invalid_credentials', 401);
     };
@@ -165,11 +166,11 @@ export class AuthService {
         text: `Your sign-in code is ${code}. It works once and expires in ${OTP_MINUTES} minutes.`,
       });
       this.byEmail.clear(email);
-      this.byIp.refund(ipKey);
+      if (ipKey) this.byIp.refund(ipKey);
       return { step: 'code', challengeId };
     }
     this.byEmail.clear(email);
-    this.byIp.refund(ipKey);
+    if (ipKey) this.byIp.refund(ipKey);
     return this.startSession(user, deviceId, deviceBuilding, false);
   }
 
@@ -178,9 +179,9 @@ export class AuthService {
     code: string;
     ip?: string;
   }): Promise<LoginResult> {
-    const ipKey = input.ip ?? 'unknown';
-    if (this.byIp.blocked(ipKey)) throw new AppError('too_many_attempts', 429);
-    this.byIp.fail(ipKey); // counted before the work, refunded on success
+    const ipKey = input.ip; // undefined when no trustworthy address: only the per-address limits apply
+    if (ipKey && this.byIp.blocked(ipKey)) throw new AppError('too_many_attempts', 429);
+    if (ipKey) this.byIp.fail(ipKey); // counted before the work, refunded on success
     const idOk = z.string().uuid().safeParse(input.challengeId).success;
     const codeOk = /^\d{6}$/.test(input.code);
     if (!idOk || !codeOk) throw new AppError('invalid_code', 401);
@@ -196,7 +197,7 @@ export class AuthService {
     }
     const user = await this.d.db.anonymous.authLookupUser(await this.emailOfId(r.userId));
     if (!user || user.status !== 'ACTIVE') throw new AppError('invalid_code', 401);
-    this.byIp.refund(ipKey);
+    if (ipKey) this.byIp.refund(ipKey);
     return this.startSession(user, null, null, true);
   }
 
@@ -408,10 +409,10 @@ export class AuthService {
   async requestPasswordReset(emailInput: string, ip?: string): Promise<void> {
     const parsed = emailSchema.safeParse(emailInput);
     if (!parsed.success) return;
-    void ip; // keyed on the address alone: a changing client address must not lift the limit
-    const key = parsed.data;
-    if (this.resets.blocked(key)) return;
+    const key = `${parsed.data}|${ip ?? ''}`;
+    if (this.resets.blocked(key) || this.resetsByEmail.blocked(parsed.data)) return;
     this.resets.fail(key);
+    this.resetsByEmail.fail(parsed.data);
     const token = newToken();
     const userId = await this.d.db.anonymous.createPasswordReset(
       parsed.data,

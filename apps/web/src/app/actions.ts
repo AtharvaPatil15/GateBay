@@ -31,13 +31,14 @@ async function signedIn(f: FormData, roles?: Parameters<typeof requireAuth>[0]) 
 
 export async function loginAction(f: FormData): Promise<void> {
   const { auth } = services();
+  const ip = await clientIp();
   let next = '/';
   try {
     const r = await auth.login({
       email: str(f, 'email'),
       password: str(f, 'password'),
       ...(str(f, 'deviceKey') ? { deviceKey: str(f, 'deviceKey').trim() } : {}),
-      ip: await clientIp(),
+      ...(ip ? { ip } : {}),
     });
     const c = await cookies();
     if (r.step === 'code') {
@@ -62,11 +63,12 @@ export async function loginAction(f: FormData): Promise<void> {
 export async function codeAction(f: FormData): Promise<void> {
   const c = await cookies();
   const challenge = c.get(CHALLENGE_COOKIE)?.value ?? '';
+  const ip = await clientIp();
   try {
     const r = await services().auth.verifyCode({
       challengeId: challenge,
       code: str(f, 'code').replace(/\s/g, ''),
-      ip: await clientIp(),
+      ...(ip ? { ip } : {}),
     });
     if (r.step !== 'done') throw invalid('invalid_code');
     c.delete(CHALLENGE_COOKIE);
