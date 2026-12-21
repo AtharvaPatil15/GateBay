@@ -1,0 +1,62 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: gatebay
+          POSTGRES_PASSWORD: gatebay_dev_only
+        ports: ['5433:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d gatebay"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
+      DATABASE_URL_APP: postgresql://app_rw:gatebay_dev_only@localhost:5433/gatebay
+      DATABASE_URL_WORKER: postgresql://app_worker:gatebay_dev_only@localhost:5433/gatebay
+      NOTIFY_MODE: fake
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Create database roles
+        run: psql "postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay" -v ON_ERROR_STOP=1 -f db/init/01-roles.sql
+      - run: npm run db:generate
+        env:
+          DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
+      - run: npm run db:migrate
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm audit --audit-level=high
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: node tools/scan-secrets.mjs
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,101 @@
+# 10 · Decision log
+
+Format: context, options, decision, consequences. Status `Accepted` means it is the working default; the owner can change any of them, and a change is recorded as a new entry that supersedes the old one.
+
+| ADR | Title | Status |
+|-----|-------|--------|
+| 001 | Build a new product, not an extension of the team repository | Accepted |
+| 002 | Modular monolith with a separate worker | Accepted |
+| 003 | Stack: Next.js, TypeScript, PostgreSQL, Prisma | Accepted |
+| 004 | Tenant isolation with PostgreSQL row level security | Accepted |
+| 005 | Notification channels: web inbox, email, SMS; WhatsApp optional add-on | Accepted |
+| 006 | Approval by single-use link plus inbox, with timeout and escalation | Accepted |
+| 007 | Plate reading behind an interface; open-source engine first | Accepted |
+| 008 | Synthetic data only; per-visitor demo sandboxes | Accepted |
+| 009 | Hosting: one small always-on container host plus managed Postgres | Proposed (owner sets budget) |
+| 010 | Sessions: httpOnly cookies, not tokens in browser storage | Accepted |
+| 011 | Offline guard app with idempotent event sync | Accepted |
+| 012 | Weekly scored slot allocation is out of scope for v1 | Accepted |
+
+---
+
+## ADR-001 · Build a new product, not an extension of the team repository
+**Context.** A prior team project (parking reservation) exists. It was built by a group. The goal now is a separately named personal portfolio product with better security, experience and capability.
+**Options.** (a) Fork and extend. (b) New repository, reuse ideas only. (c) New repository, copy selected code.
+**Decision.** (b). Ideas and lessons are reused; code and seed data are not copied. The owner has stated that teammates raise no objection; the owner should still keep that agreement in writing and check any employer or internship IP clause. This is not legal advice.
+**Consequences.** More work than a fork, but a clean history, a clear ownership story, and freedom to change the architecture.
+
+## ADR-002 · Modular monolith with a separate worker
+**Context.** One developer, one product, need for timers that run without user traffic.
+**Options.** Microservices; serverless functions only; one app plus worker.
+**Decision.** One web application with clear internal modules, plus one worker process, plus one small reader service (because it uses a different language runtime and needs resource limits).
+**Consequences.** Simple to deploy and explain. Module boundaries are enforced by lint rules (no imports across forbidden edges) so it can be split later.
+
+## ADR-003 · Stack: Next.js, TypeScript, PostgreSQL, Prisma
+**Context.** Need PWA, server-rendered pages, API, strong typing, and tight AI-assisted development support.
+**Options.** Express plus React (as in the team project); Next.js; Django; Rails.
+**Decision.** Next.js with TypeScript for UI and API routes; PostgreSQL; Prisma for migrations and queries, with raw SQL for RLS policies and the few queries Prisma cannot express.
+**Consequences.** One codebase for guard, portals and API. Prisma does not manage RLS, so policies live in hand-written migration files with their own tests. `SET LOCAL` cannot take bind parameters, so every database call goes through one Prisma client extension that opens an interactive transaction and calls `set_config(name, value, true)` with bound parameters; the bare client is banned by a lint rule and a CI test fails on any query without context. A Stage 0 spike proves this. **Fallback decided now:** if the spike fails, use a thin query layer (for example Kysely or plain `pg`) for tenant queries and keep Prisma for migrations only. Nonce-based CSP forces dynamic rendering of pages (accepted cost).
+
+## ADR-004 · Tenant isolation with PostgreSQL row level security
+**Context.** The core promise is that companies cannot see each other's data. Application-level checks alone fail silently when one is forgotten.
+**Options.** Application checks only; schema per tenant; database per tenant; row level security.
+**Decision.** Row level security keyed by building and company, with a non-owner application role and `FORCE ROW LEVEL SECURITY`. Application checks remain as the first layer.
+**Consequences.** Defence in depth and a strong portfolio story. Cost: every request runs in a transaction that sets session variables; poolers must run in transaction mode. Work that has no tenant context (login, token pages, sandbox creation, worker jobs) uses fixed SECURITY DEFINER functions and a separate `app_worker` role, specified in doc 03 section 3. A generated test matrix is mandatory.
+
+## ADR-005 · Notification channels: web inbox, email, SMS; WhatsApp optional
+**Context.** The owner decided communications must use SMS, email or the web console, with WhatsApp only as an add-on if ever needed.
+**Options.** WhatsApp first; SMS first; email first; inbox plus email plus SMS.
+**Decision.** Notification service with adapters. Default plan per building: inbox and email immediately; SMS after a configurable delay with no answer (default 2 minutes) or on hard failure. WhatsApp and web push are optional adapters, not in v1.
+**Consequences.** No dependency on third-party business verification or template approval. Email is cheap but may be read late, so the approval request also appears in the console inbox and the escalation timer does not depend on the email being read. SMS in India has sender and template registration rules: **Verify** before any real use. In the demo none of these send real messages.
+
+## ADR-006 · Approval by single-use link plus inbox, with timeout and escalation
+**Context.** Admins must answer fast without a heavy login.
+**Options.** Login-only; link-only; link plus inbox.
+**Decision.** Each recipient gets a personal random 256-bit link stored as a hash in `approval_token`. Opening the page (GET) never changes state; only a confirmed POST uses the token, in the same conditional update that changes the request state, so link scanners cannot burn it. The request also appears in the console inbox. After 5 minutes it escalates to the building manager; after 30 minutes it expires. The first valid answer wins.
+**Consequences.** A forwarded link can be used by someone else, so the decision records channel and IP hash, links expire with the request, and the building manager can reverse an unused approval (`REVOKED`). Risk accepted and documented (T3).
+
+## ADR-007 · Plate reading behind an interface; open-source engine first
+**Context.** Photo capture is a differentiator, but accuracy on real plates in India is uncertain and no benchmark on guard-phone photos was found.
+**Options.** Cloud API only; open-source engine; no photos in v1.
+**Decision.** Define `PlateReader` with `read(image) → candidates[{text, confidence}]`. Implement one open-source engine first (candidate: fast-alpr, **Verify** licence, model licences and current Indian-plate support). Keep a cloud engine stub. The guard always confirms.
+**Consequences.** Accuracy is measured on synthetic labelled images against a bar set in advance (doc 07) and reported honestly. If the bar is missed, typed entry stays primary.
+
+## ADR-008 · Synthetic data only; per-visitor demo sandboxes
+**Context.** The product is a public portfolio demo. Real data is unnecessary and risky.
+**Options.** Single shared demo building; per-visitor sandbox; sign-up accounts.
+**Decision.** Each visitor gets an isolated sandbox seeded with deterministic synthetic data, with expiry and caps.
+**Consequences.** Visitors cannot disturb each other and the demo always starts in a known state. Needs a sandbox manager, a cleanup job that removes storage objects before rows, abuse limits and a reserved invitation pool (doc 05, PRD DEMO-5). Row level security is reused for sandbox isolation. The audit log has no foreign keys so cascades never reach it (doc 03 section 3.5).
+
+## ADR-009 · Hosting: one small always-on container host plus managed Postgres
+**Context.** The worker must run continuously. Free tiers often sleep. The owner has not set a budget.
+**Options.** All-in-one serverless platform; free tiers that sleep; small always-on containers; self-managed server.
+**Decision (proposed).** Containers for web, worker and reader on one provider with an always-on plan, managed PostgreSQL with backups, private object storage. Provider and region are chosen in Stage 0 after **verifying** current prices and limits.
+**Consequences.** Small monthly cost. If the owner insists on zero cost, the fallback is a sleeping host with lazy timeout processing on each request, which weakens escalation and must be stated in the README.
+
+## ADR-010 · Sessions: httpOnly cookies, not tokens in browser storage
+**Context.** The team project kept tokens in `sessionStorage`, which any injected script can read.
+**Decision.** Server-side sessions identified by an opaque random id in a `__Host-` cookie that is httpOnly, Secure and SameSite=Lax, plus CSRF tokens.
+**Consequences.** Stronger against script theft. Requires CSRF handling and same-site hosting of UI and API (satisfied by the single-app design).
+
+## ADR-011 · Offline guard app with idempotent event sync
+**Context.** Gates and basements have weak signal.
+**Decision.** The guard PWA queues events in IndexedDB with client-generated UUIDs and sequence numbers; the server dedupes on UUID; events older than 72 hours are rejected and flagged.
+**Consequences.** Two guards can create conflicting offline events (same plate in twice). Conflicts are shown in the console and never silently merged.
+
+## ADR-012 · Weekly scored slot allocation is out of scope for v1
+**Context.** The team project had a weekly scored allocation (distance and carpool). The new product's core is gate control.
+**Decision.** Leave it out. Bay limits per company are enforced instead.
+**Consequences.** Smaller scope. Could be an add-on later (Stage 8) using the same registry.
+
+## ADR-013 · Stage 0 build choices: npm workspaces, TypeScript 5.9, `packages/db`, Prisma 7, local port 5433
+**Context.** Stage 0 needed concrete tooling that the plan left open, and a few facts differ from the plan's assumptions.
+**Decisions.**
+- npm workspaces, not pnpm (npm already installed; nothing in the plan needs pnpm).
+- TypeScript pinned to 5.9.x because `typescript-eslint` does not support 6.1 or later yet. Revisit when it does.
+- The tenant-scoped Prisma wrapper lives in a new package `packages/db` (`@gatebay/db`), next to `db/` (migrations, policies, roles). The web app and the worker both import it; only this package may import `@prisma/client` (ESLint `no-restricted-imports`, checked by a deliberate bad import in Stage 0).
+- Prisma 7.10 with the `pg` driver adapter and `engineType = "client"`. Generated client goes to `db/generated` (git-ignored, produced by `npm run db:generate`).
+- `overrides: { effect: ^3.22.6 }` in the root `package.json`. The Prisma CLI depends on `effect`, which had a high-severity ReDoS advisory (GHSA-7589-6fvf-x4pw) up to 3.22.0. Dev-time tooling only, but CI runs `npm audit --audit-level=high`. Remove the override when Prisma ships a fixed dependency.
+- Local Postgres from `docker compose` is published on host port **5433** so it does not collide with a system Postgres on 5432.
+**Spike result (ADR-003 and ADR-004).** The Prisma client extension that wraps each operation in a transaction with `set_config(..., true)` works: an unset or empty context returns zero rows, contexts do not leak across a pool of two connections under 60 interleaved calls, cross-building writes are rejected by `WITH CHECK`, and the app role is neither superuser nor `BYPASSRLS` nor the table owner. Turning RLS off makes 6 of the 7 tests fail, so the tests are not vacuous. The ADR-003 fallback is not needed.
+**Consequences.** `docs/09` section 4 gains `packages/db`. Stage 1 replaces the spike table and migration.

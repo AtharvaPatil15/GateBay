@@ -1,0 +1,18 @@
+generator client {
+  provider   = "prisma-client"
+  output     = "./generated"
+  engineType = "client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Stage 0 spike model. Stage 1 replaces this with the full schema from doc 03.
+model SpikeItem {
+  id         String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  buildingId String @map("building_id") @db.Uuid
+  label      String
+
+  @@map("spike_item")
+}
