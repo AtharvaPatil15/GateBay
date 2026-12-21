@@ -9,6 +9,9 @@ export const hashToken = (token: string): string =>
 export const hmac = (secret: string, data: string): string =>
   createHmac('sha256', secret).update(data).digest('hex');
 
+/** The keyed hash stored for a guard device key. The key itself is shown once and never stored. */
+export const deviceKeyHmac = (secret: string, key: string): string => hmac(secret, `device:${key}`);
+
 export const newOtpCode = (): string => String(randomInt(0, 1_000_000)).padStart(6, '0');
 
 export function safeEqual(a: string, b: string): boolean {

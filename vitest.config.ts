@@ -7,6 +7,13 @@ try {
   /* no .env file: rely on the real environment */
 }
 
+// Tests run against their own database (gatebay_test), created by `npm run pretest`, so they never touch dev data.
+for (const key of Object.keys(process.env)) {
+  const v = process.env[key];
+  if (key.startsWith('DATABASE_URL_') && v)
+    process.env[key] = v.replace(/\/gatebay(\?|$)/, '/gatebay_test$1');
+}
+
 export default defineConfig({
   test: {
     include: ['{apps,packages,services}/**/*.test.ts', 'tools/**/*.test.ts'],

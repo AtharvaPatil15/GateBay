@@ -15,12 +15,16 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "pretest": "tsx --env-file-if-exists=.env tools/test-db.ts",
     "test": "vitest run",
     "scan:secrets": "node tools/scan-secrets.mjs",
     "db:up": "docker compose up -d --wait db",
     "db:down": "docker compose down",
     "prepare": "git config core.hooksPath .githooks || true",
     "db:migrate": "node --env-file-if-exists=.env node_modules/prisma/build/index.js migrate deploy --config db/prisma.config.ts",
+    "db:reset": "docker compose down -v && npm run db:up && npm run db:migrate && npm run db:seed",
+    "db:seed": "tsx --env-file-if-exists=.env tools/seed.ts",
+    "dev": "tsx tools/dev.ts",
     "db:generate": "node --env-file-if-exists=.env node_modules/prisma/build/index.js generate --config db/prisma.config.ts"
   },
   "devDependencies": {
@@ -29,6 +33,7 @@
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"

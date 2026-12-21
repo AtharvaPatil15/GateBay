@@ -12,6 +12,7 @@ import {
 import {
   AppError,
   burnPasswordCheck,
+  deviceKeyHmac,
   checkPassword,
   conflict,
   forbidden,
@@ -82,7 +83,7 @@ export class AuthService {
     return hmac(this.d.config.APP_SECRET, `csrf:${sessionId}`);
   }
   deviceKeyHash(key: string): string {
-    return hmac(this.d.config.APP_SECRET, `device:${key}`);
+    return deviceKeyHmac(this.d.config.APP_SECRET, key);
   }
 
   // ---------------------------------------------------------------- sign in

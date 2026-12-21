@@ -11,3 +11,5 @@ coverage/
 docs/design/.impeccable/
 docs/design/html/shots/
 db/generated/
+# Local dev credentials written by the seed (never committed)
+.local/
