@@ -7,6 +7,8 @@ const schema = z.object({
   APP_SECRET: z.string().min(32, 'APP_SECRET must be at least 32 characters'),
   APP_URL: z.string().url().default('http://localhost:3000'),
   NOTIFY_MODE: z.literal('fake').default('fake'),
+  // Set to 'true' only when a proxy you control sits in front and overwrites X-Forwarded-For.
+  TRUSTED_PROXY: z.enum(['true', 'false']).default('false'),
   NODE_ENV: z.string().default('development'),
 });
 export type Config = z.infer<typeof schema>;

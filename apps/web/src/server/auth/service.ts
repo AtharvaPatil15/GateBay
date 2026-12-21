@@ -408,7 +408,8 @@ export class AuthService {
   async requestPasswordReset(emailInput: string, ip?: string): Promise<void> {
     const parsed = emailSchema.safeParse(emailInput);
     if (!parsed.success) return;
-    const key = `${parsed.data}|${ip ?? ''}`;
+    void ip; // keyed on the address alone: a changing client address must not lift the limit
+    const key = parsed.data;
     if (this.resets.blocked(key)) return;
     this.resets.fail(key);
     const token = newToken();
