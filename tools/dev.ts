@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync } from 'node:fs';
 import { seedLocal } from './seed';
@@ -54,7 +55,7 @@ function appEnv(): NodeJS.ProcessEnv {
 console.info('dev: starting the web app at http://localhost:3000');
 const web = spawn(
   process.execPath,
-  ['node_modules/next/dist/bin/next', 'dev', '-p', '3000', '-H', '127.0.0.1'],
+  [resolve('node_modules/next/dist/bin/next'), 'dev', '-p', '3000', '-H', '127.0.0.1'],
   {
     cwd: 'apps/web',
     stdio: 'inherit',
