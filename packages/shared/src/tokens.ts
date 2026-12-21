@@ -1,0 +1,18 @@
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+
+/** 256 random bits, URL-safe. The raw value goes to the person; only its hash is stored. */
+export const newToken = (): string => randomBytes(32).toString('base64url');
+
+export const hashToken = (token: string): string =>
+  createHash('sha256').update(token).digest('hex');
+
+export const hmac = (secret: string, data: string): string =>
+  createHmac('sha256', secret).update(data).digest('hex');
+
+export const newOtpCode = (): string => String(randomInt(0, 1_000_000)).padStart(6, '0');
+
+export function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}

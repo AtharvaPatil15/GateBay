@@ -1,0 +1,42 @@
+/**
+ * A small RFC 4180 reader: quoted fields, doubled quotes, commas and newlines inside quotes, CRLF or LF,
+ * a leading byte order mark. Returns rows of strings. Limits are the caller's job (see maxRows).
+ */
+export function parseCsv(text: string, opts: { maxRows?: number } = {}): string[][] {
+  const maxRows = opts.maxRows ?? Infinity;
+  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  const endField = () => {
+    row.push(field);
+    field = '';
+  };
+  const endRow = () => {
+    endField();
+    if (!(row.length === 1 && row[0] === '')) rows.push(row); // skip blank lines
+    row = [];
+    if (rows.length > maxRows) throw new RangeError('too_many_rows');
+  };
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else quoted = false;
+      } else field += ch;
+    } else if (ch === '"' && field === '') quoted = true;
+    else if (ch === ',') endField();
+    else if (ch === '\n') endRow();
+    else if (ch === '\r') {
+      if (src[i + 1] === '\n') i++;
+      endRow();
+    } else field += ch;
+  }
+  if (quoted) throw new SyntaxError('unterminated_quote');
+  if (field !== '' || row.length > 0) endRow();
+  return rows;
+}

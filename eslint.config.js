@@ -45,4 +45,21 @@ export default tseslint.config(
       ],
     },
   },
+  // Tests build fixtures with a superuser connection; they never ship, so the pg import is allowed there.
+  {
+    files: ['**/test/**/*.ts', '**/*.test.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@prisma/client', '@prisma/client/*', '**/db/generated/**'],
+              message: 'Use the tenant-scoped client from @gatebay/db.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

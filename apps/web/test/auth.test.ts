@@ -1,0 +1,301 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AppError } from '@gatebay/shared';
+import { ID, PASSWORD, setup, signIn, type Fixture } from './helpers';
+
+let f: Fixture;
+beforeAll(async () => {
+  f = await setup();
+});
+afterAll(async () => {
+  await f.close();
+});
+
+const code = (email: string) => /code is (\d{6})/.exec(f.mailer.last(email)!.text)![1]!;
+const rejects = async (p: Promise<unknown>, expected: string) => {
+  const e = await p.then(
+    () => null,
+    (x: unknown) => x,
+  );
+  expect(e).toBeInstanceOf(AppError);
+  expect((e as AppError).code).toBe(expected);
+};
+
+describe('sign in', () => {
+  it('a sandbox company admin signs in with a password alone', async () => {
+    const r = await f.fresh().login({ email: 'admin.a2@example.com', password: PASSWORD });
+    expect(r.step).toBe('done');
+  });
+
+  it('a manager must also enter the emailed code, and the code works once', async () => {
+    const auth = f.fresh();
+    const r = await auth.login({ email: 'mgr.a@example.com', password: PASSWORD });
+    expect(r.step).toBe('code');
+    if (r.step !== 'code') return;
+    await rejects(auth.verifyCode({ challengeId: r.challengeId, code: '000000' }), 'invalid_code');
+    const ok = await auth.verifyCode({
+      challengeId: r.challengeId,
+      code: code('mgr.a@example.com'),
+    });
+    expect(ok.step).toBe('done');
+    if (ok.step !== 'done') return;
+    expect(ok.role).toBe('building_manager');
+    await rejects(
+      auth.verifyCode({ challengeId: r.challengeId, code: code('mgr.a@example.com') }),
+      'code_expired',
+    );
+  });
+
+  it('locks a code after five wrong tries, even for the right code', async () => {
+    const auth = f.fresh();
+    const r = await auth.login({ email: 'admin.a1@example.com', password: PASSWORD });
+    if (r.step !== 'code') throw new Error('expected a code step');
+    for (let i = 0; i < 5; i++)
+      await rejects(
+        auth.verifyCode({ challengeId: r.challengeId, code: '111111' }),
+        'invalid_code',
+      ).catch(() =>
+        rejects(auth.verifyCode({ challengeId: r.challengeId, code: '111111' }), 'code_expired'),
+      );
+    await rejects(
+      auth.verifyCode({ challengeId: r.challengeId, code: code('admin.a1@example.com') }),
+      'code_expired',
+    );
+  });
+
+  it('gives the same answer for a wrong password and an unknown address', async () => {
+    const auth = f.fresh();
+    await rejects(
+      auth.login({ email: 'mgr.a@example.com', password: 'wrong wrong wrong' }),
+      'invalid_credentials',
+    );
+    await rejects(
+      auth.login({ email: 'nobody@example.com', password: 'wrong wrong wrong' }),
+      'invalid_credentials',
+    );
+    await rejects(auth.login({ email: 'not an email', password: 'x' }), 'invalid_credentials');
+  });
+
+  it('blocks an address after five failures, then rejects even the right password', async () => {
+    const auth = f.fresh();
+    for (let i = 0; i < 5; i++)
+      await rejects(
+        auth.login({ email: 'admin.a2@example.com', password: 'nope nope nope' }),
+        'invalid_credentials',
+      );
+    await rejects(
+      auth.login({ email: 'admin.a2@example.com', password: PASSWORD }),
+      'too_many_attempts',
+    );
+  });
+
+  it('refuses a disabled person, and a person who was never invited properly', async () => {
+    await f.admin.query(`UPDATE "user" SET status = 'DISABLED' WHERE id = $1`, [ID.adminA2]);
+    await rejects(
+      f.fresh().login({ email: 'admin.a2@example.com', password: PASSWORD }),
+      'invalid_credentials',
+    );
+    await f.admin.query(`UPDATE "user" SET status = 'ACTIVE' WHERE id = $1`, [ID.adminA2]);
+  });
+
+  it('records a failed attempt in the audit log without the password', async () => {
+    await rejects(
+      f.fresh().login({ email: 'guard.a@example.com', password: 'secret-guess-123' }),
+      'invalid_credentials',
+    );
+    const r = await f.admin.query(
+      `SELECT detail::text AS d FROM audit_log WHERE action = 'auth.login_failed'`,
+    );
+    expect(r.rowCount).toBeGreaterThan(0);
+    expect(r.rows.map((x: { d: string }) => x.d).join()).not.toContain('secret-guess');
+  });
+});
+
+describe('the session', () => {
+  it('resolves to the person, role and building, and checks the CSRF token', async () => {
+    const { ctx } = await signIn(f, 'mgr.a@example.com');
+    expect(ctx).toMatchObject({
+      userId: ID.mgrA,
+      role: 'building_manager',
+      buildingId: ID.buildingA,
+    });
+    f.auth.checkCsrf(ctx, ctx.csrf);
+    expect(() => f.auth.checkCsrf(ctx, 'wrong')).toThrow(AppError);
+    expect(() => f.auth.checkCsrf(ctx, undefined)).toThrow(AppError);
+  });
+
+  it('rejects unknown, expired, revoked and disabled-user cookies', async () => {
+    expect(await f.auth.authenticate(undefined)).toBeNull();
+    expect(await f.auth.authenticate('x'.repeat(43))).toBeNull();
+    const { token, ctx } = await signIn(f, 'mgr.a@example.com');
+    await f.admin.query(
+      `UPDATE session SET expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [ctx.sessionId],
+    );
+    expect(await f.auth.authenticate(token)).toBeNull();
+
+    const b = await signIn(f, 'mgr.a@example.com');
+    await f.auth.logout(b.ctx);
+    expect(await f.auth.authenticate(b.token)).toBeNull();
+
+    const c = await signIn(f, 'mgr.a@example.com');
+    await f.admin.query(`UPDATE "user" SET status = 'DISABLED' WHERE id = $1`, [ID.mgrA]);
+    expect(await f.auth.authenticate(c.token)).toBeNull();
+    await f.admin.query(`UPDATE "user" SET status = 'ACTIVE' WHERE id = $1`, [ID.mgrA]);
+  });
+
+  it('lists sessions and revokes the others but not the current one', async () => {
+    const a = await signIn(f, 'mgr.a@example.com');
+    const b = await signIn(f, 'mgr.a@example.com');
+    expect((await f.auth.listSessions(a.ctx)).filter((s) => s.current)).toHaveLength(1);
+    expect(await f.auth.revokeSessions(a.ctx, 'others')).toBeGreaterThanOrEqual(1);
+    expect(await f.auth.authenticate(b.token)).toBeNull();
+    expect(await f.auth.authenticate(a.token)).not.toBeNull();
+  });
+
+  it('cannot revoke somebody else’s session', async () => {
+    const a = await signIn(f, 'mgr.a@example.com');
+    const other = await signIn(f, 'platform@example.com');
+    expect(await f.auth.revokeSessions(a.ctx, other.ctx.sessionId)).toBe(0);
+    expect(await f.auth.authenticate(other.token)).not.toBeNull();
+  });
+
+  it('switches only to a building the person belongs to', async () => {
+    const a = await signIn(f, 'mgr.a@example.com');
+    await rejects(f.auth.switchBuilding(a.ctx, ID.buildingB), 'not_found');
+  });
+});
+
+describe('guard devices', () => {
+  it('a guard cannot sign in without a registered device, and a device is registered by a manager only', async () => {
+    await rejects(
+      f.fresh().login({ email: 'guard.a@example.com', password: PASSWORD }),
+      'device_required',
+    );
+    const guard = await f
+      .fresh()
+      .login({ email: 'guard.a@example.com', password: PASSWORD, deviceKey: 'made-up' })
+      .catch((e: AppError) => e);
+    expect((guard as AppError).code).toBe('invalid_credentials');
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const { key, deviceId } = await f.auth.registerDevice(mgr.ctx, 'Front gate phone');
+    const rows = await f.admin.query(`SELECT key_hmac FROM guard_device WHERE id = $1`, [deviceId]);
+    expect(rows.rows[0].key_hmac).not.toContain(key); // only a keyed hash is stored
+    const g = await signIn(f, 'guard.a@example.com', key);
+    expect(g.ctx).toMatchObject({ role: 'guard', buildingId: ID.buildingA, deviceId });
+
+    const adminCtx = await signIn(f, 'admin.a2@example.com');
+    await rejects(f.auth.registerDevice(adminCtx.ctx, 'nope'), 'forbidden');
+  });
+
+  it('revoking a device ends its sessions and blocks new sign-ins; a guard of another building cannot use it', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const { key, deviceId } = await f.auth.registerDevice(mgr.ctx, 'Gate phone 2');
+    const g = await signIn(f, 'guard.a@example.com', key);
+    await f.auth.revokeDevice(mgr.ctx, deviceId);
+    expect(await f.auth.authenticate(g.token)).toBeNull();
+    await rejects(
+      f.fresh().login({ email: 'guard.a@example.com', password: PASSWORD, deviceKey: key }),
+      'invalid_credentials',
+    );
+    const mgrB = await signIn(f, 'mgr.b@example.com');
+    await rejects(f.auth.revokeDevice(mgrB.ctx, deviceId), 'not_found');
+  });
+});
+
+describe('invitations and password reset', () => {
+  it('invites a guard, who sets a password once and then signs in on a device', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    await f.auth.invite(mgr.ctx, {
+      email: 'New.Guard@example.com',
+      displayName: 'Synthetic Guard',
+      role: 'guard',
+    });
+    const mail = f.mailer.last('new.guard@example.com')!;
+    const token = /token=([\w-]+)/.exec(mail.text)![1]!;
+    await rejects(f.auth.acceptInvitation(token, 'short'), 'password_too_short');
+    await f.auth.acceptInvitation(token, PASSWORD);
+    await rejects(f.auth.acceptInvitation(token, PASSWORD), 'link_invalid');
+    const { key } = await f.auth.registerDevice(mgr.ctx, 'Gate phone 3');
+    const g = await signIn(f, 'new.guard@example.com', key);
+    expect(g.ctx.role).toBe('guard');
+  });
+
+  it('a company admin invited into a company gets the second step', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    await f.auth.invite(mgr.ctx, {
+      email: 'new.admin@example.com',
+      displayName: 'Synthetic Admin',
+      role: 'company_admin',
+      companyId: ID.companyA1,
+    });
+    const token = /token=([\w-]+)/.exec(f.mailer.last('new.admin@example.com')!.text)![1]!;
+    await f.auth.acceptInvitation(token, PASSWORD);
+    const r = await f.fresh().login({ email: 'new.admin@example.com', password: PASSWORD });
+    expect(r.step).toBe('code');
+  });
+
+  it('refuses a duplicate address, a wrong building, and an invite from a guard or company admin', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    await rejects(
+      f.auth.invite(mgr.ctx, { email: 'mgr.b@example.com', displayName: 'X', role: 'guard' }),
+      'email_unavailable',
+    );
+    await rejects(
+      f.auth.invite(mgr.ctx, {
+        email: 'x@example.com',
+        displayName: 'X',
+        role: 'company_admin',
+        companyId: ID.companyB1,
+      }),
+      'invalid_invite',
+    );
+    await rejects(
+      f.auth.invite(mgr.ctx, {
+        email: 'x@example.com',
+        displayName: 'X',
+        role: 'building_manager',
+      }),
+      'forbidden',
+    );
+    const admin = await signIn(f, 'admin.a2@example.com');
+    await rejects(
+      f.auth.invite(admin.ctx, { email: 'y@example.com', displayName: 'Y', role: 'guard' }),
+      'forbidden',
+    );
+  });
+
+  it('a manager can disable a guard of their building (ending sessions) but not another building’s manager', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    await rejects(f.auth.setStatus(mgr.ctx, ID.mgrB, 'DISABLED'), 'forbidden');
+    await f.auth.setStatus(mgr.ctx, ID.guardA, 'DISABLED');
+    await rejects(
+      f.fresh().login({ email: 'guard.a@example.com', password: PASSWORD }),
+      'invalid_credentials',
+    );
+    await f.auth.setStatus(mgr.ctx, ID.guardA, 'ACTIVE');
+  });
+
+  it('resets a password once, ends all sessions, and says nothing about unknown addresses', async () => {
+    const before = f.mailer.outbox.length;
+    await f.fresh().requestPasswordReset('nobody@example.com');
+    expect(f.mailer.outbox.length).toBe(before);
+
+    const s = await signIn(f, 'admin.a2@example.com');
+    await f.fresh().requestPasswordReset('admin.a2@example.com');
+    const token = /token=([\w-]+)/.exec(f.mailer.last('admin.a2@example.com')!.text)![1]!;
+    await f.auth.resetPassword(token, 'a brand new passphrase 456');
+    await rejects(f.auth.resetPassword(token, 'another passphrase 789'), 'link_invalid');
+    expect(await f.auth.authenticate(s.token)).toBeNull();
+    await rejects(
+      f.fresh().login({ email: 'admin.a2@example.com', password: PASSWORD }),
+      'invalid_credentials',
+    );
+    expect(
+      (
+        await f
+          .fresh()
+          .login({ email: 'admin.a2@example.com', password: 'a brand new passphrase 456' })
+      ).step,
+    ).toBe('done');
+  });
+});

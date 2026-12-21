@@ -1,0 +1,27 @@
+import { z } from 'zod';
+
+const DEV_SECRET = 'dev-only-secret-change-me-0123456789abcdef';
+
+const schema = z.object({
+  DATABASE_URL_APP: z.string().min(1),
+  APP_SECRET: z.string().min(32, 'APP_SECRET must be at least 32 characters'),
+  APP_URL: z.string().url().default('http://localhost:3000'),
+  NOTIFY_MODE: z.literal('fake').default('fake'),
+  NODE_ENV: z.string().default('development'),
+});
+export type Config = z.infer<typeof schema>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = schema.safeParse(env);
+  if (!parsed.success) {
+    // Names only, never values: a bad config must not print secrets.
+    const names = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+    throw new Error(`Invalid configuration: ${names}. Copy .env.example to .env.`);
+  }
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.APP_SECRET === DEV_SECRET) {
+    throw new Error(
+      'APP_SECRET is still the development value. Set a real secret before running in production.',
+    );
+  }
+  return parsed.data;
+}

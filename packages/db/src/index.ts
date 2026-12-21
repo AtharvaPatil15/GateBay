@@ -1,5 +1,6 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '../../../db/generated/client';
+import { Prisma, PrismaClient } from '../../../db/generated/client';
+import { anonymousApi, type AnonymousApi } from './anonymous';
 
 /**
  * Tenant context for one database call (doc 03 section 3.2).
@@ -13,21 +14,48 @@ export interface TenantContext {
   role?: string;
 }
 
+/** A transaction whose first statement set the tenant context. Only handed out by withContext. */
+export type Tx = Prisma.TransactionClient;
+
 export interface Db {
   /** A client whose every operation runs with the given context. There is no way to get a client without one. */
   forContext(ctx: TenantContext): ReturnType<typeof extend>;
+  /** Several steps in one transaction, all under one context. Use when a change and its audit row must go together. */
+  withContext<T>(ctx: TenantContext, fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /** The few lookups that must run before any context exists (login, cookie, token links). Definer functions only. */
+  anonymous: AnonymousApi;
   disconnect(): Promise<void>;
 }
 
-function extend(base: PrismaClient, ctx: TenantContext) {
-  // set_config(name, value, is_local = true) scopes the setting to the transaction, which is
-  // what makes this safe behind a connection pool. Values are bound parameters, never string-built.
-  const setContext = () =>
-    base.$executeRaw`SELECT
+export { Prisma };
+export type {
+  AnonymousApi,
+  LoginRow,
+  SessionRow,
+  DeviceRow,
+  ApprovalTokenRow,
+  OtpOutcome,
+} from './anonymous';
+export {
+  appendAudit,
+  inviteUser,
+  revokeDevice,
+  setUserStatus,
+  dbErrorCode,
+  type AuditEntry,
+} from './context-calls';
+
+// set_config(name, value, is_local = true) scopes the setting to the transaction, which is
+// what makes this safe behind a connection pool. Values are bound parameters, never string-built.
+const setContextSql = (client: PrismaClient | Tx, ctx: TenantContext) =>
+  client.$executeRaw`SELECT
       set_config('app.user_id', ${ctx.userId ?? ''}, true),
       set_config('app.building_id', ${ctx.buildingId ?? ''}, true),
       set_config('app.company_id', ${ctx.companyId ?? ''}, true),
       set_config('app.role', ${ctx.role ?? ''}, true)`;
+
+function extend(base: PrismaClient, ctx: TenantContext) {
+  const setContext = () => setContextSql(base, ctx);
 
   return base.$extends({
     name: 'tenant-context',
@@ -48,6 +76,12 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
   const base = new PrismaClient({ adapter });
   return {
     forContext: (ctx) => extend(base, ctx),
+    withContext: (ctx, fn) =>
+      base.$transaction(async (tx) => {
+        await setContextSql(tx, ctx);
+        return fn(tx);
+      }),
+    anonymous: anonymousApi(base),
     disconnect: () => base.$disconnect(),
   };
 }

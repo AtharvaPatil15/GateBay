@@ -1,0 +1,524 @@
+import { randomUUID } from 'node:crypto';
+import {
+  appendAudit,
+  dbErrorCode,
+  inviteUser,
+  revokeDevice,
+  setUserStatus,
+  type Db,
+  type LoginRow,
+  type Tx,
+} from '@gatebay/db';
+import {
+  AppError,
+  burnPasswordCheck,
+  checkPassword,
+  conflict,
+  forbidden,
+  hashPassword,
+  hashToken,
+  hmac,
+  invalid,
+  newOtpCode,
+  newToken,
+  notFound,
+  safeEqual,
+  verifyPassword,
+} from '@gatebay/shared';
+import { z } from 'zod';
+import type { Config } from '../config';
+import type { Mailer } from '../mail';
+import { MemoryThrottle, type Throttle } from '../throttle';
+import { toTenant, type AuthContext, type Role } from './types';
+
+const SESSION_HOURS = 12;
+const OTP_MINUTES = 10;
+const INVITE_DAYS = 7;
+const RESET_HOURS = 1;
+
+const emailSchema = z.string().trim().toLowerCase().email().max(254);
+
+export type LoginResult =
+  | { step: 'done'; token: string; expiresAt: Date; role: Role }
+  | { step: 'code'; challengeId: string };
+
+export interface AuthDeps {
+  db: Db;
+  config: Config;
+  mailer: Mailer;
+  now?: () => Date;
+  byEmail?: Throttle;
+  byIp?: Throttle;
+}
+
+const PRIVILEGED = new Set(['platform_admin', 'building_manager', 'company_admin']);
+const RANK: Record<string, number> = {
+  platform_admin: 0,
+  building_manager: 1,
+  company_admin: 2,
+  guard: 3,
+};
+
+/** Everything about who a person is and whether they may come in. */
+export class AuthService {
+  private readonly now: () => Date;
+  private readonly byEmail: Throttle;
+  private readonly byIp: Throttle;
+  private readonly resets = new MemoryThrottle(5);
+
+  constructor(private readonly d: AuthDeps) {
+    this.now = d.now ?? (() => new Date());
+    this.byEmail = d.byEmail ?? new MemoryThrottle(5);
+    this.byIp = d.byIp ?? new MemoryThrottle(30);
+  }
+
+  private plus(ms: number): Date {
+    return new Date(this.now().getTime() + ms);
+  }
+  private codeHash(challengeId: string, code: string): string {
+    return hmac(this.d.config.APP_SECRET, `otp:${challengeId}:${code}`);
+  }
+  csrfFor(sessionId: string): string {
+    return hmac(this.d.config.APP_SECRET, `csrf:${sessionId}`);
+  }
+  deviceKeyHash(key: string): string {
+    return hmac(this.d.config.APP_SECRET, `device:${key}`);
+  }
+
+  // ---------------------------------------------------------------- sign in
+
+  async login(input: {
+    email: string;
+    password: string;
+    deviceKey?: string;
+    ip?: string;
+  }): Promise<LoginResult> {
+    const parsed = emailSchema.safeParse(input.email);
+    const email = parsed.success ? parsed.data : '';
+    const ipKey = input.ip ?? 'unknown';
+    if (this.byEmail.blocked(email) || this.byIp.blocked(ipKey))
+      throw new AppError('too_many_attempts', 429);
+
+    const bad = async (): Promise<never> => {
+      this.byEmail.fail(email);
+      this.byIp.fail(ipKey);
+      throw new AppError('invalid_credentials', 401);
+    };
+
+    const user = parsed.success ? await this.d.db.anonymous.authLookupUser(email) : null;
+    if (!user || !user.passwordHash || user.status !== 'ACTIVE') {
+      await burnPasswordCheck(input.password); // same cost whether or not the address exists
+      return bad();
+    }
+    if (!(await verifyPassword(user.passwordHash, input.password))) {
+      await this.auditAuth(user, 'auth.login_failed', { reason: 'bad_password' });
+      return bad();
+    }
+
+    const roles = user.memberships.map((m) => m.role);
+    // The second step follows the person's current roles, not a stored flag, so a role change cannot skip it.
+    const needsCode = !user.isSandbox && roles.some((r) => PRIVILEGED.has(r));
+
+    let deviceId: string | null = null;
+    let deviceBuilding: string | null = null;
+    if (input.deviceKey) {
+      const dev = await this.d.db.anonymous.resolveDevice(this.deviceKeyHash(input.deviceKey));
+      const isGuardThere =
+        dev && user.memberships.some((m) => m.role === 'guard' && m.building_id === dev.buildingId);
+      if (!dev || dev.revokedAt || !isGuardThere) {
+        await this.auditAuth(user, 'auth.login_failed', { reason: 'bad_device' });
+        return bad();
+      }
+      deviceId = dev.deviceId;
+      deviceBuilding = dev.buildingId;
+    } else if (roles.length > 0 && roles.every((r) => r === 'guard')) {
+      throw new AppError('device_required', 403); // guards sign in only on a registered device
+    }
+
+    if (needsCode && !deviceId) {
+      const challengeId = randomUUID();
+      const code = newOtpCode();
+      await this.d.db.withContext({ userId: user.id }, (tx) =>
+        tx.otp_challenge.create({
+          data: {
+            id: challengeId,
+            user_id: user.id,
+            code_hash: this.codeHash(challengeId, code),
+            expires_at: this.plus(OTP_MINUTES * 60_000),
+          },
+          select: { id: true },
+        }),
+      );
+      await this.d.mailer.send({
+        to: email,
+        subject: 'Your GateBay sign-in code',
+        text: `Your sign-in code is ${code}. It works once and expires in ${OTP_MINUTES} minutes.`,
+      });
+      this.byEmail.clear(email);
+      return { step: 'code', challengeId };
+    }
+    this.byEmail.clear(email);
+    return this.startSession(user, deviceId, deviceBuilding);
+  }
+
+  async verifyCode(input: {
+    challengeId: string;
+    code: string;
+    ip?: string;
+  }): Promise<LoginResult> {
+    const ipKey = input.ip ?? 'unknown';
+    if (this.byIp.blocked(ipKey)) throw new AppError('too_many_attempts', 429);
+    const idOk = z.string().uuid().safeParse(input.challengeId).success;
+    const codeOk = /^\d{6}$/.test(input.code);
+    if (!idOk || !codeOk) {
+      this.byIp.fail(ipKey);
+      throw new AppError('invalid_code', 401);
+    }
+    const r = await this.d.db.anonymous.otpAttempt(
+      input.challengeId,
+      this.codeHash(input.challengeId, input.code),
+    );
+    if (r.outcome !== 'ok' || !r.userId) {
+      this.byIp.fail(ipKey);
+      throw new AppError(
+        r.outcome === 'locked' || r.outcome === 'closed' ? 'code_expired' : 'invalid_code',
+        401,
+      );
+    }
+    const user = await this.d.db.anonymous.authLookupUser(await this.emailOfId(r.userId));
+    if (!user || user.status !== 'ACTIVE') throw new AppError('invalid_code', 401);
+    return this.startSession(user, null, null);
+  }
+
+  private async startSession(
+    user: LoginRow,
+    deviceId: string | null,
+    deviceBuilding: string | null,
+  ): Promise<LoginResult> {
+    const sorted = [...user.memberships].sort((a, b) => (RANK[a.role] ?? 9) - (RANK[b.role] ?? 9));
+    const active = deviceBuilding ?? sorted.find((m) => m.building_id)?.building_id ?? null;
+    const role = (sorted.find((m) => m.building_id === active)?.role ?? sorted[0]?.role) as
+      Role | undefined;
+    if (!role) throw new AppError('invalid_credentials', 401);
+    const token = newToken();
+    const expiresAt = this.plus(SESSION_HOURS * 3_600_000);
+    const company = sorted.find((m) => m.building_id === active)?.company_id ?? undefined;
+    await this.d.db.withContext(
+      {
+        userId: user.id,
+        ...(active ? { buildingId: active } : {}),
+        ...(company ? { companyId: company } : {}),
+        role,
+      },
+      async (tx) => {
+        await tx.session.create({
+          data: {
+            user_id: user.id,
+            device_id: deviceId,
+            active_building_id: active,
+            token_hash: hashToken(token),
+            expires_at: expiresAt,
+          },
+          select: { id: true },
+        });
+        await appendAudit(tx, {
+          actorKind: deviceId ? 'DEVICE' : 'USER',
+          actorId: user.id,
+          buildingId: active,
+          action: 'auth.login',
+          subjectType: 'user',
+          subjectId: user.id,
+          detail: { device: deviceId !== null },
+        });
+      },
+    );
+    return { step: 'done', token, expiresAt, role };
+  }
+
+  // ---------------------------------------------------------------- the session cookie
+
+  /** Resolves a cookie value into who is calling, or null. Never throws for a bad cookie. */
+  async authenticate(token: string | undefined): Promise<AuthContext | null> {
+    if (!token || token.length < 20 || token.length > 200) return null;
+    const s = await this.d.db.anonymous.resolveSession(hashToken(token));
+    if (!s || s.revokedAt || s.expiresAt <= this.now() || s.userStatus !== 'ACTIVE') return null;
+    const role: Role | null = s.role ?? (s.isPlatformAdmin ? 'platform_admin' : null);
+    if (!role) return null;
+    return {
+      userId: s.userId,
+      sessionId: s.sessionId,
+      deviceId: s.deviceId,
+      buildingId: s.activeBuildingId,
+      companyId: s.companyId,
+      role,
+      csrf: this.csrfFor(s.sessionId),
+    };
+  }
+
+  checkCsrf(auth: AuthContext, header: string | null | undefined): void {
+    if (!header || !safeEqual(header, auth.csrf)) throw forbidden('csrf');
+  }
+
+  async logout(auth: AuthContext): Promise<void> {
+    await this.d.db.withContext(toTenant(auth), async (tx) => {
+      await tx.session.updateMany({
+        where: { id: auth.sessionId, revoked_at: null },
+        data: { revoked_at: this.now() },
+      });
+      await appendAudit(tx, {
+        actorKind: 'USER',
+        actorId: auth.userId,
+        buildingId: auth.buildingId,
+        action: 'auth.logout',
+      });
+    });
+  }
+
+  async switchBuilding(auth: AuthContext, buildingId: string): Promise<void> {
+    await this.d.db.withContext({ userId: auth.userId }, async (tx) => {
+      const m = await tx.membership.findFirst({
+        where: { user_id: auth.userId, building_id: buildingId },
+        select: { id: true },
+      });
+      if (!m) throw notFound();
+      await tx.session.updateMany({
+        where: { id: auth.sessionId, revoked_at: null },
+        data: { active_building_id: buildingId },
+      });
+    });
+  }
+
+  async listSessions(auth: AuthContext) {
+    return this.d.db.withContext(toTenant(auth), async (tx) => {
+      const rows = await tx.session.findMany({
+        where: { user_id: auth.userId, revoked_at: null, expires_at: { gt: this.now() } },
+        select: { id: true, created_at: true, expires_at: true, device_id: true },
+        orderBy: { created_at: 'desc' },
+      });
+      return rows.map((r) => ({ ...r, current: r.id === auth.sessionId }));
+    });
+  }
+
+  async revokeSessions(auth: AuthContext, sessionId: string | 'others'): Promise<number> {
+    return this.d.db.withContext(toTenant(auth), async (tx) => {
+      const where =
+        sessionId === 'others'
+          ? { user_id: auth.userId, revoked_at: null, id: { not: auth.sessionId } }
+          : { user_id: auth.userId, revoked_at: null, id: sessionId };
+      const r = await tx.session.updateMany({ where, data: { revoked_at: this.now() } });
+      await appendAudit(tx, {
+        actorKind: 'USER',
+        actorId: auth.userId,
+        buildingId: auth.buildingId,
+        action: 'auth.sessions_revoked',
+        detail: { count: r.count },
+      });
+      return r.count;
+    });
+  }
+
+  // ---------------------------------------------------------------- invitations and password reset
+
+  async invite(
+    auth: AuthContext,
+    a: {
+      email: string;
+      displayName: string;
+      role: 'building_manager' | 'company_admin' | 'guard';
+      companyId?: string | null;
+    },
+  ): Promise<void> {
+    const email = emailSchema.safeParse(a.email);
+    const name = z.string().trim().min(1).max(100).safeParse(a.displayName);
+    if (!email.success || !name.success) throw invalid('invalid_invite');
+    if (!auth.buildingId && auth.role !== 'platform_admin') throw forbidden();
+    const buildingId = auth.buildingId;
+    if (!buildingId) throw invalid('building_required');
+    if (a.role === 'company_admin' && !a.companyId) throw invalid('company_required');
+    const token = newToken();
+    try {
+      await this.d.db.withContext(toTenant(auth), async (tx) => {
+        const id = await inviteUser(tx, {
+          email: email.data,
+          displayName: name.data,
+          role: a.role,
+          buildingId,
+          companyId: a.role === 'company_admin' ? (a.companyId ?? null) : null,
+          tokenHash: hashToken(token),
+          expiresAt: this.plus(INVITE_DAYS * 86_400_000),
+        });
+        await appendAudit(tx, {
+          actorKind: 'USER',
+          actorId: auth.userId,
+          buildingId,
+          action: 'user.invited',
+          subjectType: 'user',
+          subjectId: id,
+          detail: { role: a.role },
+        });
+      });
+    } catch (e) {
+      const code = dbErrorCode(e);
+      if (code === '23505') throw conflict('email_unavailable', 'That address cannot be invited');
+      if (code === '42501') throw forbidden();
+      if (code === '23503' || code === '23514') throw invalid('invalid_invite');
+      throw e;
+    }
+    await this.d.mailer.send({
+      to: email.data,
+      subject: 'You have been invited to GateBay',
+      text: `Set your password here: ${this.d.config.APP_URL}/accept?token=${token}\nThe link works once and expires in ${INVITE_DAYS} days.`,
+    });
+  }
+
+  async acceptInvitation(token: string, password: string): Promise<void> {
+    const check = checkPassword(password, '');
+    if (!check.ok) throw invalid(`password_${check.reason}`);
+    const ok = await this.d.db.anonymous.acceptInvitation(
+      hashToken(token),
+      await hashPassword(password),
+    );
+    if (!ok) throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+  }
+
+  /** Always resolves the same way, so it cannot be used to find out who has an account. */
+  async requestPasswordReset(emailInput: string, ip?: string): Promise<void> {
+    const parsed = emailSchema.safeParse(emailInput);
+    if (!parsed.success) return;
+    const key = `${parsed.data}|${ip ?? ''}`;
+    if (this.resets.blocked(key)) return;
+    this.resets.fail(key);
+    const token = newToken();
+    const userId = await this.d.db.anonymous.createPasswordReset(
+      parsed.data,
+      hashToken(token),
+      this.plus(RESET_HOURS * 3_600_000),
+    );
+    if (!userId) return;
+    await this.d.mailer.send({
+      to: parsed.data,
+      subject: 'Reset your GateBay password',
+      text: `Choose a new password here: ${this.d.config.APP_URL}/reset?token=${token}\nThe link works once and expires in ${RESET_HOURS} hour.`,
+    });
+  }
+
+  async resetPassword(token: string, password: string): Promise<void> {
+    const check = checkPassword(password, '');
+    if (!check.ok) throw invalid(`password_${check.reason}`);
+    const id = await this.d.db.anonymous.resetPassword(
+      hashToken(token),
+      await hashPassword(password),
+    );
+    if (!id) throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+  }
+
+  // ---------------------------------------------------------------- people and devices (manager)
+
+  async setStatus(auth: AuthContext, userId: string, status: 'ACTIVE' | 'DISABLED'): Promise<void> {
+    const ok = await this.d.db.withContext(toTenant(auth), async (tx) => {
+      const changed = await setUserStatus(tx, userId, status).catch((e) => {
+        if (dbErrorCode(e) === '42501') throw forbidden();
+        throw e;
+      });
+      if (changed)
+        await appendAudit(tx, {
+          actorKind: 'USER',
+          actorId: auth.userId,
+          buildingId: auth.buildingId,
+          action: `user.${status.toLowerCase()}`,
+          subjectType: 'user',
+          subjectId: userId,
+        });
+      return changed;
+    });
+    if (!ok) throw notFound();
+  }
+
+  /** Returns the device key. It is shown once and cannot be read again; only its keyed hash is stored. */
+  async registerDevice(
+    auth: AuthContext,
+    label: string,
+  ): Promise<{ deviceId: string; key: string }> {
+    const name = z.string().trim().min(1).max(60).safeParse(label);
+    if (!name.success) throw invalid('invalid_label');
+    if (auth.role !== 'building_manager' || !auth.buildingId) throw forbidden();
+    const key = newToken();
+    const buildingId = auth.buildingId;
+    const deviceId = await this.d.db.withContext(toTenant(auth), async (tx) => {
+      const d = await tx.guard_device.create({
+        data: { building_id: buildingId, label: name.data, key_hmac: this.deviceKeyHash(key) },
+        select: { id: true },
+      });
+      await appendAudit(tx, {
+        actorKind: 'USER',
+        actorId: auth.userId,
+        buildingId,
+        action: 'device.registered',
+        subjectType: 'guard_device',
+        subjectId: d.id,
+        detail: { label: name.data },
+      });
+      return d.id;
+    });
+    return { deviceId, key };
+  }
+
+  async revokeDevice(auth: AuthContext, deviceId: string): Promise<void> {
+    const ok = await this.d.db.withContext(toTenant(auth), async (tx) => {
+      const r = await revokeDevice(tx, deviceId).catch((e) => {
+        if (dbErrorCode(e) === '42501') throw forbidden();
+        throw e;
+      });
+      if (r)
+        await appendAudit(tx, {
+          actorKind: 'USER',
+          actorId: auth.userId,
+          buildingId: auth.buildingId,
+          action: 'device.revoked',
+          subjectType: 'guard_device',
+          subjectId: deviceId,
+        });
+      return r;
+    });
+    if (!ok) throw notFound();
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  /** Failed sign-ins of a known person are recorded in the building they belong to, never with the password. */
+  private async auditAuth(
+    user: LoginRow,
+    action: string,
+    detail: Record<string, string>,
+  ): Promise<void> {
+    const m = user.memberships.find((x) => x.building_id);
+    try {
+      await this.d.db.withContext(
+        {
+          userId: user.id,
+          ...(m?.building_id ? { buildingId: m.building_id } : {}),
+          role: m?.role ?? 'guard',
+        },
+        (tx: Tx) =>
+          appendAudit(tx, {
+            actorKind: 'USER',
+            actorId: user.id,
+            buildingId: m?.building_id ?? null,
+            action,
+            subjectType: 'user',
+            subjectId: user.id,
+            detail,
+          }),
+      );
+    } catch {
+      /* an audit failure must not turn a refused sign-in into a server error */
+    }
+  }
+
+  private async emailOfId(userId: string): Promise<string> {
+    const rows = await this.d.db.withContext({ userId }, (tx) =>
+      tx.user.findMany({ where: { id: userId }, select: { email: true } }),
+    );
+    return rows[0]?.email ?? '';
+  }
+}
