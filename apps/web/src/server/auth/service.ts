@@ -65,15 +65,20 @@ export class AuthService {
   private readonly now: () => Date;
   private readonly byEmail: Throttle;
   private readonly byIp: Throttle;
+  private readonly byUntrusted: Throttle; // shared ceiling used only when no client address is available
   private readonly resets = new MemoryThrottle(5); // per address and client
-  private readonly resetsByEmail = new MemoryThrottle(20); // higher cap per address alone
+  private readonly resetsByEmail = new MemoryThrottle(10); // cap per address alone
 
   constructor(private readonly d: AuthDeps) {
     this.now = d.now ?? (() => new Date());
     this.byEmail = d.byEmail ?? new MemoryThrottle(5);
     this.byIp = d.byIp ?? new MemoryThrottle(30);
+    this.byUntrusted = new MemoryThrottle(600);
   }
 
+  private ipT(key: string): Throttle {
+    return key === '*untrusted*' ? this.byUntrusted : this.byIp;
+  }
   private plus(ms: number): Date {
     return new Date(this.now().getTime() + ms);
   }
@@ -97,14 +102,15 @@ export class AuthService {
   }): Promise<LoginResult> {
     const parsed = emailSchema.safeParse(input.email);
     const email = parsed.success ? parsed.data : '';
-    const ipKey = input.ip; // undefined when no trustworthy address: only the per-address limits apply
-    if (this.byEmail.blocked(email) || (ipKey && this.byIp.blocked(ipKey)))
+    // With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit.
+    const ipKey = input.ip ?? '*untrusted*';
+    if (this.byEmail.blocked(email) || this.ipT(ipKey).blocked(ipKey))
       throw new AppError('too_many_attempts', 429);
 
     // The attempt is counted now, before the slow password check, so parallel guesses cannot all slip under the limit.
     // A success gives the address count back to zero and refunds the address one.
     this.byEmail.fail(email);
-    if (ipKey) this.byIp.fail(ipKey);
+    this.ipT(ipKey).fail(ipKey);
     const bad = async (): Promise<never> => {
       throw new AppError('invalid_credentials', 401);
     };
@@ -166,11 +172,11 @@ export class AuthService {
         text: `Your sign-in code is ${code}. It works once and expires in ${OTP_MINUTES} minutes.`,
       });
       this.byEmail.clear(email);
-      if (ipKey) this.byIp.refund(ipKey);
+      this.ipT(ipKey).refund(ipKey);
       return { step: 'code', challengeId };
     }
     this.byEmail.clear(email);
-    if (ipKey) this.byIp.refund(ipKey);
+    this.ipT(ipKey).refund(ipKey);
     return this.startSession(user, deviceId, deviceBuilding, false);
   }
 
@@ -179,9 +185,10 @@ export class AuthService {
     code: string;
     ip?: string;
   }): Promise<LoginResult> {
-    const ipKey = input.ip; // undefined when no trustworthy address: only the per-address limits apply
-    if (ipKey && this.byIp.blocked(ipKey)) throw new AppError('too_many_attempts', 429);
-    if (ipKey) this.byIp.fail(ipKey); // counted before the work, refunded on success
+    // With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit.
+    const ipKey = input.ip ?? '*untrusted*';
+    if (this.ipT(ipKey).blocked(ipKey)) throw new AppError('too_many_attempts', 429);
+    this.ipT(ipKey).fail(ipKey); // counted before the work, refunded on success
     const idOk = z.string().uuid().safeParse(input.challengeId).success;
     const codeOk = /^\d{6}$/.test(input.code);
     if (!idOk || !codeOk) throw new AppError('invalid_code', 401);
@@ -197,7 +204,7 @@ export class AuthService {
     }
     const user = await this.d.db.anonymous.authLookupUser(await this.emailOfId(r.userId));
     if (!user || user.status !== 'ACTIVE') throw new AppError('invalid_code', 401);
-    if (ipKey) this.byIp.refund(ipKey);
+    this.ipT(ipKey).refund(ipKey);
     return this.startSession(user, null, null, true);
   }
 
