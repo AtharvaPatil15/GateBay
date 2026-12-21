@@ -4,9 +4,9 @@ services:
     environment:
       POSTGRES_DB: gatebay
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gatebay_dev_only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (copy .env.example)}
     ports:
-      - '5433:5432'
+      - '127.0.0.1:5433:5432'
     volumes:
       - gatebay-db:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
