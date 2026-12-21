@@ -13,3 +13,5 @@ docs/design/html/shots/
 db/generated/
 # Local dev credentials written by the seed (never committed)
 .local/
+apps/web/AGENTS.md
+apps/web/next-env.d.ts

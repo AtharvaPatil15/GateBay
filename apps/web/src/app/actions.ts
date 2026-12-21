@@ -1,0 +1,273 @@
+'use server';
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { AppError, invalid } from '@gatebay/shared';
+import { z } from 'zod';
+import { CSV_MAX_BYTES } from '../server/fleet';
+import { services } from '../server/container';
+import {
+  CHALLENGE_COOKIE,
+  SESSION_COOKIE,
+  clientIp,
+  flash,
+  requireAuth,
+  setSessionCookie,
+} from '../server/session';
+
+// Next checks that a form post comes from this site. Each signed-in action also checks the per-session token.
+
+const str = (f: FormData, k: string): string => {
+  const v = f.get(k);
+  return typeof v === 'string' ? v : '';
+};
+
+async function signedIn(f: FormData, roles?: Parameters<typeof requireAuth>[0]) {
+  const auth = await requireAuth(roles);
+  services().auth.checkCsrf(auth, str(f, 'csrf'));
+  return auth;
+}
+
+// ------------------------------------------------------------ signed out
+
+export async function loginAction(f: FormData): Promise<void> {
+  const { auth } = services();
+  let next = '/';
+  try {
+    const r = await auth.login({
+      email: str(f, 'email'),
+      password: str(f, 'password'),
+      ...(str(f, 'deviceKey') ? { deviceKey: str(f, 'deviceKey').trim() } : {}),
+      ip: await clientIp(),
+    });
+    const c = await cookies();
+    if (r.step === 'code') {
+      c.set(CHALLENGE_COOKIE, r.challengeId, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        path: '/',
+        maxAge: 600,
+      });
+      next = '/login/code';
+    } else {
+      await setSessionCookie(r.token, r.expiresAt);
+    }
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    redirect(`/login?e=${encodeURIComponent(e.code)}`);
+  }
+  redirect(next);
+}
+
+export async function codeAction(f: FormData): Promise<void> {
+  const c = await cookies();
+  const challenge = c.get(CHALLENGE_COOKIE)?.value ?? '';
+  try {
+    const r = await services().auth.verifyCode({
+      challengeId: challenge,
+      code: str(f, 'code').replace(/\s/g, ''),
+      ip: await clientIp(),
+    });
+    if (r.step !== 'done') throw invalid('invalid_code');
+    c.delete(CHALLENGE_COOKIE);
+    await setSessionCookie(r.token, r.expiresAt);
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    redirect(`/login/code?e=${encodeURIComponent(e.code)}`);
+  }
+  redirect('/');
+}
+
+export async function forgotAction(f: FormData): Promise<void> {
+  await services().auth.requestPasswordReset(str(f, 'email'), await clientIp());
+  redirect('/forgot?ok=reset_sent');
+}
+
+export async function resetAction(f: FormData): Promise<void> {
+  const token = str(f, 'token');
+  const back = `/reset?token=${encodeURIComponent(token)}`;
+  if (str(f, 'password') !== str(f, 'again')) redirect(`${back}&e=password_mismatch`);
+  await flash(back, async () => {
+    await services().auth.resetPassword(token, str(f, 'password'));
+    redirect('/login?ok=password_set');
+  });
+}
+
+export async function acceptAction(f: FormData): Promise<void> {
+  const token = str(f, 'token');
+  const back = `/accept?token=${encodeURIComponent(token)}`;
+  if (str(f, 'password') !== str(f, 'again')) redirect(`${back}&e=password_mismatch`);
+  await flash(back, async () => {
+    await services().auth.acceptInvitation(token, str(f, 'password'));
+    redirect('/login?ok=password_set');
+  });
+}
+
+// ------------------------------------------------------------ signed in
+
+export async function logoutAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f);
+  await services().auth.logout(auth);
+  (await cookies()).delete(SESSION_COOKIE);
+  redirect('/login');
+}
+
+export async function revokeSessionAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f);
+  const which = str(f, 'which');
+  await flash('/account', async () => {
+    await services().auth.revokeSessions(auth, which === 'others' ? 'others' : which);
+    return 'revoked';
+  });
+}
+
+// ------------------------------------------------------------ vehicles
+
+const TYPES = ['CAR', 'TWO_WHEELER', 'OTHER'] as const;
+
+export async function addVehicleAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager', 'company_admin']);
+  const type = TYPES.find((t) => t === str(f, 'vehicleType')) ?? 'CAR';
+  await flash('/vehicles', async () => {
+    await services().fleet.addVehicle(auth, {
+      plate: str(f, 'plate'),
+      ownerName: str(f, 'ownerName') || null,
+      vehicleType: type,
+      validUntil: str(f, 'validUntil') || null,
+      ...(str(f, 'companyId') ? { companyId: str(f, 'companyId') } : {}),
+    });
+    return 'added';
+  });
+}
+
+export async function deactivateVehicleAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager', 'company_admin']);
+  await flash('/vehicles', async () => {
+    await services().fleet.updateVehicle(auth, str(f, 'id'), { active: str(f, 'active') === '1' });
+    return 'saved';
+  });
+}
+
+export interface ImportState {
+  error?: string;
+  checked?: {
+    importId: string;
+    accepted: number;
+    rejectedCount: number;
+    rejected: { line: number; reason: string; plate?: string }[];
+  };
+  done?: { inserted: number; skipped: number };
+}
+
+export async function importCheckAction(_: ImportState, f: FormData): Promise<ImportState> {
+  const auth = await signedIn(f, ['building_manager', 'company_admin']);
+  try {
+    const file = f.get('file');
+    let text = str(f, 'text');
+    if (file instanceof File && file.size > 0) {
+      if (file.size > CSV_MAX_BYTES) return { error: 'csv_too_large' };
+      text = await file.text();
+    }
+    const r = await services().fleet.csvDryRun(auth, {
+      text,
+      ...(str(f, 'companyId') ? { companyId: str(f, 'companyId') } : {}),
+    });
+    return {
+      checked: {
+        importId: r.importId,
+        accepted: r.accepted,
+        rejectedCount: r.rejectedCount,
+        rejected: r.rejected as { line: number; reason: string; plate?: string }[],
+      },
+    };
+  } catch (e) {
+    if (e instanceof AppError) return { error: e.code };
+    throw e;
+  }
+}
+
+export async function importCommitAction(_: ImportState, f: FormData): Promise<ImportState> {
+  const auth = await signedIn(f, ['building_manager', 'company_admin']);
+  try {
+    const r = await services().fleet.csvCommit(auth, str(f, 'importId'));
+    return { done: r };
+  } catch (e) {
+    if (e instanceof AppError) return { error: e.code };
+    throw e;
+  }
+}
+
+// ------------------------------------------------------------ companies
+
+export async function addCompanyAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/companies', async () => {
+    const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
+    await services().fleet.createCompany(auth, {
+      name: str(f, 'name'),
+      bayLimit: limit.success ? limit.data : -1,
+    });
+    return 'added';
+  });
+}
+
+export async function updateCompanyAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/companies', async () => {
+    const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
+    const status = str(f, 'status') === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
+    await services().fleet.updateCompany(auth, str(f, 'id'), {
+      bayLimit: limit.success ? limit.data : -1,
+      status,
+    });
+    return 'saved';
+  });
+}
+
+// ------------------------------------------------------------ people and devices
+
+export async function inviteAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  const role = ['building_manager', 'company_admin', 'guard'].find((r) => r === str(f, 'role'));
+  await flash('/people', async () => {
+    if (!role) throw invalid('invalid_invite');
+    await services().auth.invite(auth, {
+      email: str(f, 'email'),
+      displayName: str(f, 'name'),
+      role: role as 'building_manager' | 'company_admin' | 'guard',
+      companyId: str(f, 'companyId') || null,
+    });
+    return 'invited';
+  });
+}
+
+export async function setStatusAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  const status = str(f, 'status') === 'DISABLED' ? 'DISABLED' : 'ACTIVE';
+  await flash('/people', async () => {
+    await services().auth.setStatus(auth, str(f, 'userId'), status);
+    return status === 'DISABLED' ? 'disabled' : 'enabled';
+  });
+}
+
+export async function registerDeviceAction(
+  _: { key?: string; error?: string },
+  f: FormData,
+): Promise<{ key?: string; error?: string }> {
+  const auth = await signedIn(f, ['building_manager']);
+  try {
+    const r = await services().auth.registerDevice(auth, str(f, 'label'));
+    return { key: r.key };
+  } catch (e) {
+    if (e instanceof AppError) return { error: e.code };
+    throw e;
+  }
+}
+
+export async function revokeDeviceAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/devices', async () => {
+    await services().auth.revokeDevice(auth, str(f, 'id'));
+    return 'revoked';
+  });
+}

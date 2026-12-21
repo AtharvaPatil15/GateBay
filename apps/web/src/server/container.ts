@@ -1,0 +1,36 @@
+import 'server-only';
+import { createDb, type Db } from '@gatebay/db';
+import { AuthService } from './auth/service';
+import { loadConfig, type Config } from './config';
+import { DirectoryService } from './directory';
+import { FleetService } from './fleet';
+import { createMailer, type FakeMailer } from './mail';
+
+export interface Services {
+  config: Config;
+  db: Db;
+  mailer: FakeMailer;
+  auth: AuthService;
+  fleet: FleetService;
+  directory: DirectoryService;
+}
+
+// One set of services per server process. The global survives hot reloads in development.
+const g = globalThis as { __gatebay?: Services };
+
+export function services(): Services {
+  if (!g.__gatebay) {
+    const config = loadConfig();
+    const db = createDb(config.DATABASE_URL_APP);
+    const mailer = createMailer(config.NOTIFY_MODE, config.NODE_ENV !== 'production');
+    g.__gatebay = {
+      config,
+      db,
+      mailer,
+      auth: new AuthService({ db, config, mailer }),
+      fleet: new FleetService(db),
+      directory: new DirectoryService(db),
+    };
+  }
+  return g.__gatebay;
+}

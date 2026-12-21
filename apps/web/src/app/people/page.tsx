@@ -1,0 +1,150 @@
+import { services } from '../../server/container';
+import { requireAuth } from '../../server/session';
+import { inviteAction, setStatusAction } from '../actions';
+import { Flash } from '../_ui/Flash';
+import { Shell } from '../_ui/Shell';
+import { q1 } from '../_ui/format';
+
+export const dynamic = 'force-dynamic';
+
+const ROLE: Record<string, string> = {
+  building_manager: 'Building manager',
+  company_admin: 'Company admin',
+  guard: 'Guard',
+  platform_admin: 'Platform admin',
+};
+const STATUS: Record<string, [string, string]> = {
+  ACTIVE: ['ok', 'Active'],
+  INVITED: ['ask', 'Invited'],
+  DISABLED: ['flag', 'Disabled'],
+};
+
+export default async function People({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const auth = await requireAuth(['building_manager']);
+  const q = await searchParams;
+  const { directory, fleet } = services();
+  const [people, companies] = await Promise.all([
+    directory.listPeople(auth),
+    fleet.listCompanies(auth),
+  ]);
+  return (
+    <Shell auth={auth} current="people" title="People" sub={`${people.length} with access`}>
+      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <div className="page">
+        <section aria-label="People with access">
+          <div className="tw">
+            <table>
+              <colgroup>
+                <col style={{ width: 200 }} />
+                <col />
+                <col style={{ width: 136 }} />
+                <col style={{ width: 160 }} />
+                <col style={{ width: 104 }} />
+                <col style={{ width: 112 }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Company</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {people.map((p) => {
+                  const [cls, text] = STATUS[p.status] ?? ['flag', p.status];
+                  const self = p.userId === auth.userId;
+                  return (
+                    <tr key={`${p.userId}-${p.role}`}>
+                      <td className="tip l" tabIndex={0} data-tip={p.name}>
+                        <span className="c">{p.name}</span>
+                      </td>
+                      <td className="mono mut tip" tabIndex={0} data-tip={p.email}>
+                        <span className="c">{p.email}</span>
+                      </td>
+                      <td>{ROLE[p.role] ?? p.role}</td>
+                      <td className="mut tip" tabIndex={0} data-tip={p.company ?? ''}>
+                        <span className="c">{p.company ?? ''}</span>
+                      </td>
+                      <td>
+                        <span className={`st ${cls}`}>
+                          <span>{text}</span>
+                        </span>
+                      </td>
+                      <td>
+                        {self || p.status === 'INVITED' ? null : (
+                          <form action={setStatusAction}>
+                            <input type="hidden" name="csrf" value={auth.csrf} />
+                            <input type="hidden" name="userId" value={p.userId} />
+                            <input
+                              type="hidden"
+                              name="status"
+                              value={p.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED'}
+                            />
+                            <button className="btn" type="submit">
+                              {p.status === 'DISABLED' ? 'Enable' : 'Disable'}
+                            </button>
+                          </form>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section aria-label="Invite a person">
+          <details className="add">
+            <summary>Invite a person</summary>
+            <div className="body">
+              <form action={inviteAction} className="row">
+                <input type="hidden" name="csrf" value={auth.csrf} />
+                <div className="field">
+                  <label htmlFor="name">Name</label>
+                  <input className="in" id="name" name="name" required maxLength={100} />
+                </div>
+                <div className="field">
+                  <label htmlFor="email">Email</label>
+                  <input className="in" id="email" name="email" type="email" required />
+                </div>
+                <div className="field sm">
+                  <label htmlFor="role">Role</label>
+                  <select className="in" id="role" name="role" defaultValue="guard">
+                    <option value="guard">Guard</option>
+                    <option value="company_admin">Company admin</option>
+                    <option value="building_manager">Building manager</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="companyId">Company</label>
+                  <select className="in" id="companyId" name="companyId" defaultValue="">
+                    <option value="">None (guards and managers)</option>
+                    {companies.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button className="btn primary wide" type="submit">
+                  Send invitation
+                </button>
+              </form>
+              <p className="mut" style={{ marginTop: 8 }}>
+                The person gets a link that works once for 7 days. Roles cannot be changed
+                afterwards: disable the person and invite them again.
+              </p>
+            </div>
+          </details>
+        </section>
+      </div>
+    </Shell>
+  );
+}

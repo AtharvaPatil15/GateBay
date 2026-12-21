@@ -1,0 +1,48 @@
+import { resetAction } from '../actions';
+import { Flash } from '../_ui/Flash';
+import { Gate } from '../_ui/Gate';
+
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ token?: string; e?: string }>;
+}) {
+  const q = await searchParams;
+  return (
+    <Gate title="Choose a new password" lead="Use 12 to 128 characters. A long phrase works well.">
+      <Flash e={q.e} />
+      <form action={resetAction}>
+        <input type="hidden" name="token" value={q.token ?? ''} />
+        <div className="field">
+          <label htmlFor="password">New password</label>
+          <input
+            className="in"
+            id="password"
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            minLength={12}
+            maxLength={128}
+            required
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="again">Type it again</label>
+          <input
+            className="in"
+            id="again"
+            name="again"
+            type="password"
+            autoComplete="new-password"
+            minLength={12}
+            maxLength={128}
+            required
+          />
+        </div>
+        <button className="btn primary wide" type="submit">
+          Save password
+        </button>
+      </form>
+    </Gate>
+  );
+}
