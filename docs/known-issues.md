@@ -1,0 +1,15 @@
+# Known issues in the planning documents
+
+Found while implementing. Each entry says where, what, and how it was handled. Code follows the decision log; where a document and the code disagree, the document is wrong until the owner decides otherwise.
+
+| # | Where | Issue | Handling |
+|---|-------|-------|----------|
+| 1 | Doc 03 section 3.3 | Lists four paths with no tenant context. A session cookie and a device key also have to be resolved before any context exists, and invitations and password reset have no table. | Added `resolve_session`, `resolve_device`, `resolve_auth_token` and table `auth_token` (ADR-014). |
+| 2 | Doc 03 section 3.1 | `app_worker` is `BYPASSRLS` but "cannot read password hashes". A bypassing role is still bound by column privileges, so both hold. | Column-level `SELECT` without `password_hash` (ADR-014), tested. |
+| 3 | Doc 03 data dictionary | `user.status` has no listed values. | `INVITED`, `ACTIVE`, `DISABLED` (ADR-014). |
+| 4 | Doc 03 | There is no building-level occupancy counter, but `total_bays` is enforced "for the building total" (rule order in doc 02). | Open. Stage 2 must either sum `company_occupancy` or add a counter. |
+| 5 | Doc 03 | `organisation.sandbox_id` is described as "not unique" and "one organisation per sandbox, enforced by a unique index" in the same sentence. | Implemented as a unique index (one per sandbox). |
+| 6 | Doc 03 vs doc 04 | `guard_device` says guards sign in with a password or a per-guard PIN ("Proposed: password"). | Password for now. Open until the owner decides. |
+| 7 | Docs 02, 04, 09 | The `gate` and `requests` modules appear to depend on each other (flagged during the planning review, not yet re-checked against the module list). | Open. Revisit at the start of Stage 2 before the first gate code. |
+| 8 | ADR-010 vs ADR-003 | Flagged during the planning review as inconsistent; not yet analysed in detail. | Open. Revisit when the auth work starts, since it touches both. |
+| 9 | Doc 08 vs HANDOFF | Doc 08 says Stage 0 "deploys to staging". HANDOFF says local only until the owner sets a budget. | HANDOFF wins. Staging deploy is not done. |

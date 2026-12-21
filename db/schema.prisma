@@ -1,18 +1,576 @@
 generator client {
-  provider   = "prisma-client"
-  output     = "./generated"
-  engineType = "client"
+  provider        = "prisma-client"
+  output          = "./generated"
+  previewFeatures = ["partialIndexes"]
+  engineType      = "client"
 }
 
 datasource db {
   provider = "postgresql"
 }
 
-// Stage 0 spike model. Stage 1 replaces this with the full schema from doc 03.
-model SpikeItem {
-  id         String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  buildingId String @map("building_id") @db.Uuid
-  label      String
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model access_request {
+  id                                         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id                                String           @db.Uuid
+  company_id                                 String           @db.Uuid
+  created_by_guard                           String?          @db.Uuid
+  plate_norm                                 String
+  purpose                                    String?
+  status                                     request_status   @default(PENDING)
+  deadline_at                                DateTime         @db.Timestamptz(6)
+  hard_deadline_at                           DateTime         @db.Timestamptz(6)
+  decided_by                                 String?          @db.Uuid
+  decided_channel                            decided_channel?
+  decided_at                                 DateTime?        @db.Timestamptz(6)
+  admit_until                                DateTime?        @db.Timestamptz(6)
+  consumed_at                                DateTime?        @db.Timestamptz(6)
+  created_at                                 DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at                                 DateTime         @default(now()) @db.Timestamptz(6)
+  building                                   building         @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company                                    company          @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  user_access_request_created_by_guardTouser user?            @relation("access_request_created_by_guardTouser", fields: [created_by_guard], references: [id], onUpdate: NoAction)
+  user_access_request_decided_byTouser       user?            @relation("access_request_decided_byTouser", fields: [decided_by], references: [id], onUpdate: NoAction)
+  approval_token                             approval_token[]
+  notification                               notification[]
 
-  @@map("spike_item")
+  @@unique([id, building_id])
+  @@unique([building_id, company_id, plate_norm], map: "access_request_open_key", where: raw("(status = ANY (ARRAY['PENDING'::request_status, 'ESCALATED'::request_status]))"))
+  @@index([company_id], map: "access_request_company_idx")
+  @@index([building_id, status, deadline_at], map: "access_request_deadline_idx")
+  @@index([building_id, status, hard_deadline_at], map: "access_request_hard_deadline_idx")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model approval_token {
+  id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id       String               @db.Uuid
+  access_request_id String               @db.Uuid
+  recipient_user_id String?              @db.Uuid
+  token_hash        String               @unique
+  channel           notification_channel
+  expires_at        DateTime             @db.Timestamptz(6)
+  used_at           DateTime?            @db.Timestamptz(6)
+  created_at        DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime             @default(now()) @db.Timestamptz(6)
+  access_request    access_request       @relation(fields: [access_request_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  building          building             @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user              user?                @relation(fields: [recipient_user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([access_request_id], map: "approval_token_request_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model audit_log {
+  id           BigInt           @id @default(autoincrement())
+  building_id  String?          @db.Uuid
+  actor_kind   audit_actor_kind
+  actor_id     String?          @db.Uuid
+  action       String
+  subject_type String?
+  subject_id   String?          @db.Uuid
+  detail       Json             @default("{}")
+  at           DateTime         @default(now()) @db.Timestamptz(6)
+
+  @@index([building_id, at(sort: Desc)], map: "audit_log_building_idx")
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model auth_token {
+  id          String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kind        auth_token_kind
+  token_hash  String          @unique
+  user_id     String          @db.Uuid
+  building_id String?         @db.Uuid
+  expires_at  DateTime        @db.Timestamptz(6)
+  used_at     DateTime?       @db.Timestamptz(6)
+  created_at  DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime        @default(now()) @db.Timestamptz(6)
+  building    building?       @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user        user            @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id], map: "auth_token_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model blocklist_entry {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id String   @db.Uuid
+  plate_norm  String
+  reason      String?
+  added_by    String?  @db.Uuid
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime @default(now()) @db.Timestamptz(6)
+  user        user?    @relation(fields: [added_by], references: [id], onUpdate: NoAction)
+  building    building @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([building_id, plate_norm])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model building {
+  id                     String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisation_id        String                 @db.Uuid
+  name                   String
+  timezone               String                 @default("Asia/Kolkata")
+  total_bays             Int                    @default(0)
+  quota_mode             quota_mode             @default(WARN)
+  unknown_policy         unknown_policy         @default(REQUIRE_APPROVAL)
+  escalation_minutes     Int                    @default(5)
+  sms_after_minutes      Int                    @default(2)
+  hard_timeout_minutes   Int                    @default(30)
+  auto_close_hours       Int                    @default(18)
+  photo_retention_days   Int                    @default(30)
+  event_retention_months Int                    @default(12)
+  notify_channels        notification_channel[] @default([INBOX, EMAIL, SMS])
+  created_at             DateTime               @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime               @default(now()) @db.Timestamptz(6)
+  access_request         access_request[]
+  approval_token         approval_token[]
+  auth_token             auth_token[]
+  blocklist_entry        blocklist_entry[]
+  organisation           organisation           @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company                company[]
+  company_occupancy      company_occupancy[]
+  csv_import             csv_import[]
+  gate                   gate[]
+  gate_event             gate_event[]
+  guard_device           guard_device[]
+  membership             membership[]
+  notification           notification[]
+  plate_read             plate_read[]
+  session                session[]
+  vehicle                vehicle[]
+  visitor_pass           visitor_pass[]
+
+  @@index([organisation_id], map: "building_organisation_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model company {
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id       String             @db.Uuid
+  name              String
+  bay_limit         Int                @default(0)
+  status            company_status     @default(ACTIVE)
+  created_at        DateTime           @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime           @default(now()) @db.Timestamptz(6)
+  access_request    access_request[]
+  building          building           @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  csv_import        csv_import[]
+  membership        membership[]
+  vehicle           vehicle[]
+  visitor_pass      visitor_pass[]
+
+  @@unique([building_id, name])
+  @@unique([id, building_id])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model company_occupancy {
+  company_id    String    @id @db.Uuid
+  building_id   String    @db.Uuid
+  inside_count  Int       @default(0)
+  recomputed_at DateTime? @db.Timestamptz(6)
+  created_at    DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime  @default(now()) @db.Timestamptz(6)
+  building      building  @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model csv_import {
+  id            String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id   String            @db.Uuid
+  company_id    String            @db.Uuid
+  created_by    String?           @db.Uuid
+  rows_accepted Json              @default("[]")
+  rows_rejected Json              @default("[]")
+  status        csv_import_status @default(DRY_RUN)
+  expires_at    DateTime          @db.Timestamptz(6)
+  created_at    DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime          @default(now()) @db.Timestamptz(6)
+  building      building          @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company       company           @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  user          user?             @relation(fields: [created_by], references: [id], onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model gate {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id String       @db.Uuid
+  name        String
+  created_at  DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime     @default(now()) @db.Timestamptz(6)
+  building    building     @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  gate_event  gate_event[]
+
+  @@unique([building_id, name])
+  @@unique([id, building_id])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model gate_event {
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  client_event_id   String          @unique @db.Uuid
+  building_id       String          @db.Uuid
+  gate_id           String          @db.Uuid
+  device_id         String?         @db.Uuid
+  guard_user_id     String?         @db.Uuid
+  vehicle_id        String?         @db.Uuid
+  visitor_pass_id   String?         @db.Uuid
+  access_request_id String?         @unique(map: "gate_event_request_admits_once", where: raw("((direction = 'IN'::gate_direction) AND (result = ANY (ARRAY['ALLOWED'::gate_result, 'ALLOWED_FLAGGED'::gate_result])) AND (access_request_id IS NOT NULL))")) @db.Uuid
+  plate_norm        String
+  direction         gate_direction
+  result            gate_result
+  reason_code       String
+  flagged           Boolean         @default(false)
+  occurred_at       DateTime        @db.Timestamptz(6)
+  created_at        DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime        @default(now()) @db.Timestamptz(6)
+  building          building        @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  guard_device      guard_device?   @relation(fields: [device_id], references: [id], onUpdate: NoAction)
+  gate              gate            @relation(fields: [gate_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  user              user?           @relation(fields: [guard_user_id], references: [id], onUpdate: NoAction)
+  vehicle           vehicle?        @relation(fields: [vehicle_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+  visitor_pass      visitor_pass?   @relation(fields: [visitor_pass_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+  plate_read        plate_read[]
+
+  @@unique([id, building_id])
+  @@index([building_id, plate_norm, occurred_at(sort: Desc)], map: "gate_event_plate_idx")
+  @@index([building_id, occurred_at(sort: Desc)], map: "gate_event_time_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model guard_device {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id String       @db.Uuid
+  label       String
+  key_hmac    String       @unique
+  revoked_at  DateTime?    @db.Timestamptz(6)
+  created_at  DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime     @default(now()) @db.Timestamptz(6)
+  gate_event  gate_event[]
+  building    building     @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  session     session[]
+
+  @@unique([id, building_id])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model membership {
+  id          String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id     String          @db.Uuid
+  building_id String?         @db.Uuid
+  company_id  String?         @db.Uuid
+  role        membership_role
+  created_at  DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at  DateTime        @default(now()) @db.Timestamptz(6)
+  building    building?       @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company     company?        @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  user        user            @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([user_id, building_id, company_id, role])
+  @@index([building_id], map: "membership_building_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model notification {
+  id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id       String               @db.Uuid
+  access_request_id String?              @db.Uuid
+  visitor_pass_id   String?              @db.Uuid
+  user_id           String?              @db.Uuid
+  channel           notification_channel
+  recipient_address String?
+  template          String
+  body_rendered     String?
+  status            notification_status  @default(QUEUED)
+  provider_id       String?
+  send_after        DateTime             @default(now()) @db.Timestamptz(6)
+  sent_at           DateTime?            @db.Timestamptz(6)
+  read_at           DateTime?            @db.Timestamptz(6)
+  created_at        DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime             @default(now()) @db.Timestamptz(6)
+  access_request    access_request?      @relation(fields: [access_request_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  building          building             @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user              user?                @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  visitor_pass      visitor_pass?        @relation(fields: [visitor_pass_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([status, send_after], map: "notification_due_idx")
+  @@index([user_id], map: "notification_user_idx", where: raw("(user_id IS NOT NULL)"))
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model organisation {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  sandbox_id String?    @unique(map: "organisation_sandbox_key", where: raw("(sandbox_id IS NOT NULL)")) @db.Uuid
+  created_at DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at DateTime   @default(now()) @db.Timestamptz(6)
+  building   building[]
+  sandbox    sandbox?   @relation(fields: [sandbox_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model otp_challenge {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id    String    @db.Uuid
+  code_hash  String
+  attempts   Int       @default(0)
+  expires_at DateTime  @db.Timestamptz(6)
+  used_at    DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at DateTime  @default(now()) @db.Timestamptz(6)
+  user       user      @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id], map: "otp_challenge_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model plate_read {
+  id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id    String      @db.Uuid
+  gate_event_id  String?     @db.Uuid
+  image_key      String?
+  text_read      String?
+  confidence     Float?      @db.Real
+  text_confirmed String?
+  delete_after   DateTime?   @db.Timestamptz(6)
+  created_at     DateTime    @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime    @default(now()) @db.Timestamptz(6)
+  building       building    @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  gate_event     gate_event? @relation(fields: [gate_event_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([delete_after], map: "plate_read_delete_idx", where: raw("(image_key IS NOT NULL)"))
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model sandbox {
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  expires_at        DateTime      @db.Timestamptz(6)
+  hard_expires_at   DateTime      @db.Timestamptz(6)
+  last_active_at    DateTime      @default(now()) @db.Timestamptz(6)
+  created_ip_bucket String
+  created_at        DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime      @default(now()) @db.Timestamptz(6)
+  organisation      organisation?
+  user              user[]
+}
+
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model session {
+  id                 String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id            String        @db.Uuid
+  device_id          String?       @db.Uuid
+  active_building_id String?       @db.Uuid
+  token_hash         String        @unique
+  expires_at         DateTime      @db.Timestamptz(6)
+  revoked_at         DateTime?     @db.Timestamptz(6)
+  created_at         DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime      @default(now()) @db.Timestamptz(6)
+  building           building?     @relation(fields: [active_building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  guard_device       guard_device? @relation(fields: [device_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user               user          @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([device_id], map: "session_device_idx", where: raw("(device_id IS NOT NULL)"))
+  @@index([user_id], map: "session_user_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model user {
+  id                                                   String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sandbox_id                                           String?           @db.Uuid
+  email                                                String            @unique
+  phone_e164                                           String?
+  password_hash                                        String? @ignore // never exposed to the app: read only by auth_lookup_user()
+  display_name                                         String
+  mfa_enabled                                          Boolean           @default(false)
+  status                                               user_status       @default(INVITED)
+  created_at                                           DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at                                           DateTime          @default(now()) @db.Timestamptz(6)
+  access_request_access_request_created_by_guardTouser access_request[]  @relation("access_request_created_by_guardTouser")
+  access_request_access_request_decided_byTouser       access_request[]  @relation("access_request_decided_byTouser")
+  approval_token                                       approval_token[]
+  auth_token                                           auth_token[]
+  blocklist_entry                                      blocklist_entry[]
+  csv_import                                           csv_import[]
+  gate_event                                           gate_event[]
+  membership                                           membership[]
+  notification                                         notification[]
+  otp_challenge                                        otp_challenge[]
+  session                                              session[]
+  sandbox                                              sandbox?          @relation(fields: [sandbox_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  visitor_pass                                         visitor_pass[]
+
+  @@index([sandbox_id], map: "user_sandbox_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model vehicle {
+  id           String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id  String       @db.Uuid
+  company_id   String       @db.Uuid
+  plate_norm   String
+  owner_name   String?
+  vehicle_type vehicle_type @default(CAR)
+  active       Boolean      @default(true)
+  valid_until  DateTime?    @db.Date
+  created_at   DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime     @default(now()) @db.Timestamptz(6)
+  gate_event   gate_event[]
+  building     building     @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company      company      @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([building_id, plate_norm], map: "vehicle_active_plate_key", where: raw("active"))
+  @@unique([id, building_id])
+  @@index([company_id], map: "vehicle_company_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model visitor_pass {
+  id            String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id   String         @db.Uuid
+  company_id    String         @db.Uuid
+  created_by    String?        @db.Uuid
+  visitor_name  String
+  visitor_phone String?
+  visitor_email String?
+  plate_norm    String?
+  code_hmac     String
+  token_hash    String         @unique
+  valid_from    DateTime       @db.Timestamptz(6)
+  valid_to      DateTime       @db.Timestamptz(6)
+  max_entries   Int            @default(1)
+  entries_used  Int            @default(0)
+  status        pass_status    @default(ACTIVE)
+  created_at    DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime       @default(now()) @db.Timestamptz(6)
+  gate_event    gate_event[]
+  notification  notification[]
+  building      building       @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company       company        @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  user          user?          @relation(fields: [created_by], references: [id], onUpdate: NoAction)
+
+  @@unique([building_id, code_hmac], map: "visitor_pass_active_code_key", where: raw("(status = 'ACTIVE'::pass_status)"))
+  @@unique([id, building_id])
+  @@index([company_id], map: "visitor_pass_company_idx")
+}
+
+enum audit_actor_kind {
+  USER
+  DEVICE
+  SYSTEM
+  SUPPORT
+}
+
+enum auth_token_kind {
+  INVITATION
+  PASSWORD_RESET
+}
+
+enum company_status {
+  ACTIVE
+  SUSPENDED
+}
+
+enum csv_import_status {
+  DRY_RUN
+  COMMITTED
+  EXPIRED
+}
+
+enum decided_channel {
+  INBOX
+  EMAIL_LINK
+  SMS_LINK
+}
+
+enum gate_direction {
+  IN
+  OUT
+}
+
+enum gate_result {
+  ALLOWED
+  ALLOWED_FLAGGED
+  DENIED
+  TURNED_AWAY
+  AUTO_CLOSED
+}
+
+enum membership_role {
+  platform_admin
+  building_manager
+  company_admin
+  guard
+}
+
+enum notification_channel {
+  INBOX
+  EMAIL
+  SMS
+}
+
+enum notification_status {
+  QUEUED
+  SENT
+  DELIVERED
+  FAILED
+  SUPPRESSED_DEMO
+}
+
+enum pass_status {
+  ACTIVE
+  USED
+  REVOKED
+  EXPIRED
+}
+
+enum quota_mode {
+  WARN
+  BLOCK
+}
+
+enum request_status {
+  PENDING
+  ESCALATED
+  APPROVED
+  DECLINED
+  EXPIRED
+  CANCELLED
+  REVOKED
+}
+
+enum unknown_policy {
+  REQUIRE_APPROVAL
+  ADMIT_AND_FLAG
+}
+
+enum user_status {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+enum vehicle_type {
+  CAR
+  TWO_WHEELER
+  OTHER
 }

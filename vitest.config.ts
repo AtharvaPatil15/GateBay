@@ -11,6 +11,8 @@ export default defineConfig({
   test: {
     include: ['{apps,packages,services}/**/*.test.ts', 'tools/**/*.test.ts'],
     environment: 'node',
+    // The database tests share one fixture world, so test files run one after another.
+    fileParallelism: false,
     testTimeout: 20000,
   },
 });
