@@ -44,9 +44,23 @@ export async function api(
           return json({ error: { code: 'invalid_image_type' } }, 415);
         if (Number(req.headers.get('content-length') ?? 0) > opts.binary)
           return json({ error: { code: 'image_too_large' } }, 413);
-        const bytes = Buffer.from(await req.arrayBuffer());
-        if (bytes.length > opts.binary) return json({ error: { code: 'image_too_large' } }, 413);
-        return json(await fn(auth, bytes));
+        // Read as a stream with a running count, so a request that hides its size (chunked) is cut off at the limit
+        // instead of being held in memory first.
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        const reader = req.body?.getReader();
+        if (reader)
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.length;
+            if (total > opts.binary) {
+              await reader.cancel();
+              return json({ error: { code: 'image_too_large' } }, 413);
+            }
+            chunks.push(value);
+          }
+        return json(await fn(auth, Buffer.concat(chunks)));
       }
       if (!(req.headers.get('content-type') ?? '').startsWith('application/json'))
         return json({ error: { code: 'invalid' } }, 415);
