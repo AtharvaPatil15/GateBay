@@ -85,3 +85,5 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
     disconnect: () => base.$disconnect(),
   };
 }
+
+export { autoCloseStale, recomputeOccupancy } from './worker-jobs';

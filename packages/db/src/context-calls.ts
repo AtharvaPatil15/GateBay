@@ -2,6 +2,8 @@ import type { Tx } from './index';
 
 /** Calls that run inside withContext(): they rely on the context already set in the transaction. */
 
+type Json = string | number | boolean | null | Json[] | { [k: string]: Json };
+
 export interface AuditEntry {
   actorKind: 'USER' | 'DEVICE' | 'SYSTEM' | 'SUPPORT';
   actorId?: string | null;
@@ -10,7 +12,7 @@ export interface AuditEntry {
   subjectType?: string;
   subjectId?: string | null;
   /** Never put secrets, raw tokens or full phone numbers here (doc 03 section 2). */
-  detail?: Record<string, string | number | boolean | null>;
+  detail?: Record<string, Json>;
 }
 
 /** Appends an audit row. Plain insert with no RETURNING, because a guard may append but not read the log. */
