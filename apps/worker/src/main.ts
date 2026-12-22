@@ -49,9 +49,11 @@ await db.worker.beat();
 await guarded('recompute', () => recomputeOccupancy(db));
 await guarded('auto-close', () => autoCloseStale(db));
 await guarded('photos', () => retentionImages(db, images));
+// One map for the life of the process, so a sandbox that fails to delete is skipped for a while and the rest go on.
+const expiryBackoff = new Map<string, number>();
 const sandboxes = () =>
   auditUrl
-    ? expireSandboxes(db, images, auditUrl)
+    ? expireSandboxes(db, images, auditUrl, new Date(), expiryBackoff)
     : Promise.resolve('skipped: DATABASE_URL_AUDIT_RETENTION is not set');
 await guarded('sandboxes', sandboxes);
 const timers = [

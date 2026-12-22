@@ -8,6 +8,8 @@ import { expect, test, type Page } from '@playwright/test';
 async function scan(page: Page, path: string) {
   await page.goto(path);
   await page.waitForLoadState('networkidle');
+  // A redirect to the login page would pass the scan for the wrong reason.
+  expect(new URL(page.url()).pathname).toBe(path);
   const r = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
     .analyze();
@@ -31,19 +33,24 @@ test('screens have no serious accessibility violations in any role', async ({ pa
   found.push(...(await scan(page, '/gate')));
   await page.getByRole('button', { name: 'Company admin' }).click();
   await page.waitForURL(/\/(vehicles|inbox|requests)/);
-  for (const p of ['/vehicles', '/inbox', '/people', '/passes'])
+  for (const p of ['/vehicles', '/inbox', '/passes', '/requests', '/log', '/account'])
     found.push(...(await scan(page, p)));
   await page.getByRole('button', { name: 'Building manager' }).click();
   await page.waitForURL(/\/overview/);
-  for (const p of [
+  const manager = [
     '/overview',
     '/companies',
+    '/people',
     '/devices',
     '/settings',
+    '/blocklist',
+    '/log',
+    '/sync',
+    '/requests',
     '/demo/outbox',
     '/demo/tour',
-  ])
-    found.push(...(await scan(page, p)));
+  ];
+  for (const p of manager) found.push(...(await scan(page, p)));
   expect(found, found.join('\n')).toEqual([]);
 });
 

@@ -19,7 +19,7 @@ export default async function Demo({
   return (
     <Gate
       title="Try GateBay"
-      lead="You get a private building with invented companies, cars and people. Nothing you do reaches anyone else, and it is deleted after 24 hours of no use."
+      lead="You get a private building with invented companies, cars and people. Nothing you do reaches anyone else, and it is deleted when you stop using it (after 2 hours if you leave at once, up to 24 hours after use)."
     >
       <ul className="steps">
         <li>You start as the guard at the gate.</li>

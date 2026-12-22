@@ -1,6 +1,35 @@
 # GateBay
 
-Gate and parking access for multi-company office buildings (portfolio project, synthetic data only). Planning documents are in `docs/`.
+Gate and parking access for office buildings that house several companies. A guard checks a vehicle and the server answers **allow**, **ask** or **deny**. When the car is unknown, the company it is visiting approves it from a single-use link on their phone, and the building manager is the fallback.
+
+This is a portfolio project. **All data is synthetic**: invented companies and people, `example.com` addresses, deliberately invalid phone numbers and generated plates. It never sends a real email or text message.
+
+![The unknown-car scenario: the guard checks a car, asks the company, the company approves from a link, the car is let in](docs/media/unknown-car.gif)
+
+## Try it
+
+Run it locally (below) and open http://localhost:3000/demo. You get a private building with invented data, start as the guard, and switch between the guard, a company admin and the building manager. The "Messages sent" page shows every email and text the building would have sent, with its link. There is no hosted demo yet (see [Known limits](#known-limits)).
+
+| Guard checks a known car | Guard checks an unknown car |
+| --- | --- |
+| ![Allowed](docs/media/02-guard-allowed.png) | ![Not allowed in yet](docs/media/03-guard-unknown.png) |
+
+| The message the company gets | The company's phone |
+| --- | --- |
+| ![Messages sent](docs/media/04-outbox.png) | ![Approval link on a phone](docs/media/05-approval-link-mobile.png) |
+
+| Building manager overview | Companies |
+| --- | --- |
+| ![Overview](docs/media/07-manager-overview.png) | ![Companies](docs/media/08-manager-companies.png) |
+
+## What it does
+
+- **Decision engine** with a fixed order of rules (blocklist, validity, company status, bay limits, visitor pass, unknown-vehicle policy). Pure code, tested on its own.
+- **Approvals with escalation.** A personal single-use link by email or text, a web inbox, timeouts, and escalation to the building manager. Every state change is one conditional `UPDATE`, so a link and a console click racing produce exactly one winner.
+- **Guard app (PWA)** that works offline: saved plate list, queued entries that sync once, in English, Hindi and Marathi.
+- **Plate reading from a photo** with a replaceable reader service. Measured accuracy is published, including the part that falls short.
+- **Tenant isolation in the database.** Row level security on every tenant table, forced, with the web role unable to bypass it.
+- **Demo sandboxes.** Each visitor gets their own building, created by one database function with caps, an entry check and expiry that deletes photos, then rows, then audit rows.
 
 ## Run it locally
 
@@ -11,8 +40,62 @@ npm install
 npm run dev
 ```
 
-`npm run dev` creates `.env` from `.env.example` if missing, starts the database, applies migrations, seeds synthetic data once and starts the web app at http://localhost:3000.
+`npm run dev` creates `.env` from `.env.example` if missing, starts the database, applies migrations, seeds synthetic data once and starts the web app at http://localhost:3000. Set `DEMO_MODE=true` in `.env` for the sandbox start page.
 
 - Test accounts are written to `.local/credentials.txt` (git-ignored). Managers and company admins also get a one-time code; in development it is printed in the terminal and shown at http://localhost:3000/dev/outbox. Nothing is ever sent.
-- `npm test` runs the suite against a separate database (`gatebay_test`).
-- `npm run db:reset` wipes and reseeds the development database.
+- `npm test` runs the suite against a separate database (`gatebay_test`). `npx playwright test` runs the browser suite against the running dev server.
+- `npm run db:reset` wipes and reseeds the development database. `node tools/capture-media.mjs` regenerates the pictures above.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  G[Guard PWA] --> W
+  C[Company portal and approval link] --> W
+  B[Building console] --> W
+  W["Web app<br/>Next.js, TypeScript<br/>decision engine, approvals, auth"]
+  W --> DB[(PostgreSQL<br/>row level security)]
+  W --> R[Plate reader service<br/>Python]
+  W --> S[(Encrypted photo storage)]
+  K[Worker<br/>timeouts, escalation,<br/>retention, sandbox expiry] --> DB
+  K --> S
+```
+
+One modular monolith, one worker, one small reader service, one database. Details, the data model and the API outline are in [docs/](docs/00-README.md): [architecture](docs/02-architecture.md), [data model](docs/03-erd-and-data-dictionary.md), [decision log](docs/10-decision-log.md) with the options rejected.
+
+## Security
+
+- Tenant isolation is enforced by the database, not only by queries: forced row level security, a web role with no bypass, and no update or delete on the audit log. A cross-tenant test matrix runs on every table.
+- Approval links are random 256-bit single-use tokens; opening one changes nothing, answering uses it up.
+- Per-request nonce Content Security Policy, `frame-ancestors 'none'`, same-site checks on every change, `__Host-` cookies in production, an idle limit for admin sessions, rate limits on sign-in, lookups and photo reads.
+- Demo sandboxes cannot send to real people, cannot put free text on public pages and can read only the built-in sample photos.
+- The [threat model](docs/05-security-and-threat-model.md) and the [Stage 6 security review](docs/security-review.md) list what was tried, what was found and fixed, and what is still open.
+
+## Testing
+
+| What | Count or result |
+| --- | --- |
+| Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 631 in 20 files |
+| Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 18 tests |
+| Load test, one machine | 409 requests per second, p95 55 ms at 20 concurrent (target: under 300 ms) |
+| Restore drill | counts, 110 policies and 37 definer functions identical after restore |
+| Plate reading, held-out synthetic images | easy and medium 94.5 percent (bar 90); **hard 40 percent (bar 75, not met)** |
+
+See the [case study](docs/case-study.md) for the decisions behind it.
+
+Plate accuracy is measured on generated images only, never on real vehicles. See [docs/reader-accuracy.md](docs/reader-accuracy.md).
+
+## Known limits
+
+- **Not hosted.** The public demo waits on a hosting budget. TLS, encryption at rest, scheduled backups, an outside vulnerability scan and alerts are not set up. The list is in [docs/security-review.md](docs/security-review.md).
+- **Hard photos are read poorly** (40 percent), so the guard screen always lets a person type or correct the plate.
+- **Limits live in memory** of one process, which is fine for one container and not for several.
+- **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft.
+- **Not tested with real guards or real traffic.** The browser suite is not in continuous integration yet.
+- All numbered known issues are in [docs/known-issues.md](docs/known-issues.md).
+
+A real deployment would also need a data-processing agreement, a gate notice, a retention review with a lawyer, and real email and text providers. See the privacy position in the threat model.
+
+## Credits
+
+Plate reading uses open models (fast-alpr detector, Awiros ANPR OCR); sources and licences are in [docs/data-sources.md](docs/data-sources.md). Fonts and icons are listed there too. No licence file is added yet: the repository is private and the choice is the owner's.

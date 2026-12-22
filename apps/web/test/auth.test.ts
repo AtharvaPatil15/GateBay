@@ -299,3 +299,30 @@ describe('invitations and password reset', () => {
     ).toBe('done');
   });
 });
+
+describe('idle limit', () => {
+  it('ends a manager session after 30 minutes without use, and a touch inside the limit keeps it', async () => {
+    const { token } = await signIn(f, 'mgr.a@example.com');
+    const auth = f.fresh();
+    expect(await auth.authenticate(token)).not.toBeNull();
+    // A trigger stamps updated_at on every update, so it is switched off while the test backdates the row.
+    const backdate = async (minutes: number) => {
+      const c = await f.admin.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query("SET LOCAL session_replication_role = 'replica'"); // skips the stamping trigger, this transaction only
+        await c.query(
+          `UPDATE session SET updated_at = now() - make_interval(mins => $1) WHERE user_id = (SELECT id FROM "user" WHERE email = 'mgr.a@example.com')`,
+          [minutes],
+        );
+        await c.query('COMMIT');
+      } finally {
+        c.release();
+      }
+    };
+    await backdate(29);
+    expect(await f.fresh().authenticate(token)).not.toBeNull(); // still inside, and this use refreshes it
+    await backdate(31);
+    expect(await f.fresh().authenticate(token)).toBeNull();
+  });
+});

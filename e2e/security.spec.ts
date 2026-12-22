@@ -62,8 +62,8 @@ test('an approval link works once; reuse and a second answer change nothing', as
   await p.goto(link);
   await expect(p.getByRole('button', { name: 'Approve' })).toHaveCount(0);
   await expect(p.getByRole('button', { name: 'Decline' })).toHaveCount(0);
-  const board = await (await s.ctx.request.get('/api/gate/board')).json();
-  expect(board).toBeDefined();
+  // A decline after the approval is refused by the service with request_closed (apps/web/test/requests.test.ts);
+  // here the visible half is checked: a used link offers no way to answer again.
   await anon.close();
   await s.ctx.close();
 });
@@ -99,14 +99,21 @@ test('one sandbox cannot see another sandbox’s messages or requests', async ({
   await askForUnknownCar(a, plate);
   await b.page.goto('/demo/outbox');
   await expect(b.page.locator('main, body')).not.toContainText(plate);
-  // B cannot use A's csrf token or answer for A's building
-  const mine = await (await b.ctx.request.get('/api/gate/board')).text();
-  expect(mine).not.toContain(plate);
+  // B acts with its own valid token but names A's company: the database refuses, and nothing lands in A's outbox.
+  const own = await b.ctx.request.post('/api/requests', {
+    headers: { ...json, 'x-csrf': b.csrf, origin: BASE },
+    data: { plate: 'MH02ZZ0002', companyId: a.companyId, purpose: 'Meeting' },
+  });
+  expect(own.ok()).toBe(false);
+  expect([400, 403, 404]).toContain(own.status());
+  await a.page.goto('/demo/outbox');
+  await expect(a.page.locator('body')).not.toContainText('MH02ZZ0002');
+  // And A's token is useless in B's session.
   const r = await b.ctx.request.post('/api/requests', {
     headers: { ...json, 'x-csrf': a.csrf, origin: BASE },
-    data: { plate: 'MH02ZZ0001', companyId: a.companyId },
+    data: { plate: 'MH02ZZ0003', companyId: b.companyId },
   });
-  expect(r.status()).toBe(403); // A's token does not belong to B's session
+  expect(r.status()).toBe(403);
   await a.ctx.close();
   await b.ctx.close();
 });
