@@ -70,6 +70,9 @@ jobs:
       DEMO_MODE: 'true'
       # The production build refuses a public demo without a trusted proxy (known issue 15); no proxy exists in this job.
       TRUSTED_PROXY: 'true'
+      # Every test visitor comes from the same address; the per-address demo limits are tested in the unit tests.
+      DEMO_PER_BUCKET: '50'
+      DEMO_PER_BUCKET_HOUR: '50'
       APP_SECRET: ci-only-secret-0123456789abcdef0123456789
       APP_URL: http://127.0.0.1:3000
     steps:
