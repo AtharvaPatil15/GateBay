@@ -376,7 +376,14 @@ export function GateApp(props: {
       }
       // A second tap on the same direction would queue a duplicate that the server records as a sync issue.
       const norm = plateText.toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const already = kind !== 'AWAY' && (await insideWithQueue(norm)) === (kind === 'IN');
+      // Only a true duplicate is skipped: the newest event already waiting on this phone for the plate goes the same way.
+      // The cached inside list is never used to drop an event, because it can be out of date.
+      const newest = (await store.pending())
+        .filter(
+          (e) => e.kind === 'event' && e.plate.toUpperCase().replace(/[^A-Z0-9]/g, '') === norm,
+        )
+        .sort((x, y) => y.occurredAt.localeCompare(x.occurredAt))[0];
+      const already = kind !== 'AWAY' && newest?.direction === kind;
       if (!already)
         await store.enqueue({
           ...base,
