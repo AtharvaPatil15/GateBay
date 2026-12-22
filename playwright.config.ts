@@ -18,9 +18,10 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'npm run dev',
+    // In CI the database is a service container that the workflow has already migrated and seeded.
+    command: process.env.CI ? 'npm run dev --workspace apps/web' : 'npm run dev',
     url: 'http://127.0.0.1:3000/login',
-    reuseExistingServer: true,
+    reuseExistingServer: !process.env.CI,
     timeout: 180_000,
   },
 });
