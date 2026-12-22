@@ -33,6 +33,7 @@ model access_request {
   user_access_request_created_by_guardTouser user?            @relation("access_request_created_by_guardTouser", fields: [created_by_guard], references: [id], onUpdate: NoAction)
   user_access_request_decided_byTouser       user?            @relation("access_request_decided_byTouser", fields: [decided_by], references: [id], onUpdate: NoAction)
   approval_token                             approval_token[]
+  gate_event                                 gate_event?
   notification                               notification[]
 
   @@unique([id, building_id])
@@ -134,17 +135,20 @@ model building {
   auth_token             auth_token[]
   blocklist_entry        blocklist_entry[]
   organisation           organisation           @relation(fields: [organisation_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  building_occupancy     building_occupancy?
   company                company[]
   company_occupancy      company_occupancy[]
   csv_import             csv_import[]
   gate                   gate[]
   gate_event             gate_event[]
+  gate_sync_issue        gate_sync_issue[]
   guard_device           guard_device[]
   membership             membership[]
   notification           notification[]
   plate_read             plate_read[]
   session                session[]
   vehicle                vehicle[]
+  vehicle_inside         vehicle_inside[]
   visitor_pass           visitor_pass[]
 
   @@index([organisation_id], map: "building_organisation_idx")
@@ -162,9 +166,12 @@ model company {
   updated_at        DateTime           @default(now()) @db.Timestamptz(6)
   access_request    access_request[]
   building          building           @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company_occupancy company_occupancy?
   csv_import        csv_import[]
+  gate_event        gate_event[]
   membership        membership[]
   vehicle           vehicle[]
+  vehicle_inside    vehicle_inside[]
   visitor_pass      visitor_pass[]
 
   @@unique([building_id, name])
@@ -181,6 +188,7 @@ model company_occupancy {
   created_at    DateTime  @default(now()) @db.Timestamptz(6)
   updated_at    DateTime  @default(now()) @db.Timestamptz(6)
   building      building  @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company       company   @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
 }
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
@@ -218,49 +226,56 @@ model gate {
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model gate_event {
-  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  client_event_id   String          @unique @db.Uuid
-  building_id       String          @db.Uuid
-  gate_id           String          @db.Uuid
-  device_id         String?         @db.Uuid
-  guard_user_id     String?         @db.Uuid
-  vehicle_id        String?         @db.Uuid
-  visitor_pass_id   String?         @db.Uuid
-  access_request_id String?         @unique(map: "gate_event_request_admits_once", where: raw("((direction = 'IN'::gate_direction) AND (result = ANY (ARRAY['ALLOWED'::gate_result, 'ALLOWED_FLAGGED'::gate_result])) AND (access_request_id IS NOT NULL))")) @db.Uuid
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  client_event_id   String           @unique @db.Uuid
+  building_id       String           @db.Uuid
+  gate_id           String           @db.Uuid
+  device_id         String?          @db.Uuid
+  guard_user_id     String?          @db.Uuid
+  vehicle_id        String?          @db.Uuid
+  visitor_pass_id   String?          @db.Uuid
+  access_request_id String?          @unique(map: "gate_event_request_admits_once", where: raw("((direction = 'IN'::gate_direction) AND (result = ANY (ARRAY['ALLOWED'::gate_result, 'ALLOWED_FLAGGED'::gate_result])) AND (access_request_id IS NOT NULL))")) @db.Uuid
   plate_norm        String
   direction         gate_direction
   result            gate_result
   reason_code       String
-  flagged           Boolean         @default(false)
-  occurred_at       DateTime        @db.Timestamptz(6)
-  created_at        DateTime        @default(now()) @db.Timestamptz(6)
-  updated_at        DateTime        @default(now()) @db.Timestamptz(6)
-  building          building        @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  guard_device      guard_device?   @relation(fields: [device_id], references: [id], onUpdate: NoAction)
-  gate              gate            @relation(fields: [gate_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
-  user              user?           @relation(fields: [guard_user_id], references: [id], onUpdate: NoAction)
-  vehicle           vehicle?        @relation(fields: [vehicle_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
-  visitor_pass      visitor_pass?   @relation(fields: [visitor_pass_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+  flagged           Boolean          @default(false)
+  occurred_at       DateTime         @db.Timestamptz(6)
+  created_at        DateTime         @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime         @default(now()) @db.Timestamptz(6)
+  company_id        String?          @db.Uuid
+  company_counted   Boolean          @default(false)
+  access_request    access_request?  @relation(fields: [access_request_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+  building          building         @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company           company?         @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+  guard_device      guard_device?    @relation(fields: [device_id], references: [id], onUpdate: NoAction)
+  gate              gate             @relation(fields: [gate_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+  user              user?            @relation(fields: [guard_user_id], references: [id], onUpdate: NoAction)
+  vehicle           vehicle?         @relation(fields: [vehicle_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+  visitor_pass      visitor_pass?    @relation(fields: [visitor_pass_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
   plate_read        plate_read[]
+  vehicle_inside    vehicle_inside[]
 
   @@unique([id, building_id])
   @@index([building_id, plate_norm, occurred_at(sort: Desc)], map: "gate_event_plate_idx")
   @@index([building_id, occurred_at(sort: Desc)], map: "gate_event_time_idx")
+  @@index([company_id, occurred_at(sort: Desc)], map: "gate_event_company_idx")
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model guard_device {
-  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  building_id String       @db.Uuid
-  label       String
-  key_hmac    String       @unique
-  revoked_at  DateTime?    @db.Timestamptz(6)
-  created_at  DateTime     @default(now()) @db.Timestamptz(6)
-  updated_at  DateTime     @default(now()) @db.Timestamptz(6)
-  gate_event  gate_event[]
-  building    building     @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  session     session[]
+  id              String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id     String            @db.Uuid
+  label           String
+  key_hmac        String            @unique
+  revoked_at      DateTime?         @db.Timestamptz(6)
+  created_at      DateTime          @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime          @default(now()) @db.Timestamptz(6)
+  gate_event      gate_event[]
+  gate_sync_issue gate_sync_issue[]
+  building        building          @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  session         session[]
 
   @@unique([id, building_id])
 }
@@ -380,9 +395,9 @@ model session {
   token_hash         String        @unique
   expires_at         DateTime      @db.Timestamptz(6)
   revoked_at         DateTime?     @db.Timestamptz(6)
-  mfa_passed         Boolean       @default(false)
   created_at         DateTime      @default(now()) @db.Timestamptz(6)
   updated_at         DateTime      @default(now()) @db.Timestamptz(6)
+  mfa_passed         Boolean       @default(false)
   building           building?     @relation(fields: [active_building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   guard_device       guard_device? @relation(fields: [device_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   user               user          @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -398,7 +413,7 @@ model user {
   sandbox_id                                           String?           @db.Uuid
   email                                                String            @unique
   phone_e164                                           String?
-  password_hash                                        String? @ignore // never exposed to the app: read only by auth_lookup_user()
+  password_hash                                        String?           @ignore // never exposed to the app: read only by auth_lookup_user()
   display_name                                         String
   mfa_enabled                                          Boolean           @default(false)
   status                                               user_status       @default(INVITED)
@@ -411,6 +426,7 @@ model user {
   blocklist_entry                                      blocklist_entry[]
   csv_import                                           csv_import[]
   gate_event                                           gate_event[]
+  gate_sync_issue                                      gate_sync_issue[]
   membership                                           membership[]
   notification                                         notification[]
   otp_challenge                                        otp_challenge[]
@@ -472,6 +488,58 @@ model visitor_pass {
   @@unique([building_id, code_hmac], map: "visitor_pass_active_code_key", where: raw("(status = 'ACTIVE'::pass_status)"))
   @@unique([id, building_id])
   @@index([company_id], map: "visitor_pass_company_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model building_occupancy {
+  building_id   String    @id @db.Uuid
+  inside_total  Int       @default(0)
+  recomputed_at DateTime? @db.Timestamptz(6)
+  created_at    DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime  @default(now()) @db.Timestamptz(6)
+  building      building  @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model gate_sync_issue {
+  id           String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  building_id  String          @db.Uuid
+  device_id    String?         @db.Uuid
+  kind         String
+  plate_norm   String?
+  direction    gate_direction?
+  occurred_at  DateTime?       @db.Timestamptz(6)
+  detail       Json            @default("{}")
+  resolved_at  DateTime?       @db.Timestamptz(6)
+  resolved_by  String?         @db.Uuid
+  created_at   DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime        @default(now()) @db.Timestamptz(6)
+  building     building        @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  guard_device guard_device?   @relation(fields: [device_id], references: [id], onUpdate: NoAction)
+  user         user?           @relation(fields: [resolved_by], references: [id], onUpdate: NoAction)
+
+  @@index([building_id, created_at(sort: Desc)], map: "gate_sync_issue_open_idx", where: raw("(resolved_at IS NULL)"))
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model vehicle_inside {
+  building_id     String     @db.Uuid
+  plate_norm      String
+  gate_event_id   String     @db.Uuid
+  company_id      String?    @db.Uuid
+  company_counted Boolean    @default(false)
+  since           DateTime   @db.Timestamptz(6)
+  created_at      DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime   @default(now()) @db.Timestamptz(6)
+  building        building   @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company         company?   @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
+  gate_event      gate_event @relation(fields: [gate_event_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([building_id, plate_norm])
+  @@index([building_id, since], map: "vehicle_inside_since_idx")
 }
 
 enum audit_actor_kind {
