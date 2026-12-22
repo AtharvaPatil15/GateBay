@@ -32,12 +32,17 @@ flowchart LR
 - **Done when:** generated isolation matrix passes for all tenant tables and roles; audit update and delete fail for the app role.
 
 ## Stage 2 · Guard core (M)
-- Decision engine as a pure module with the 60-row table test.
-- Guard PWA shell, typed plate lookup, check-in and check-out, live occupancy.
-- Offline queue with idempotent sync.
-- Building console: overview and gate log.
+Scope as revised by ADR-016 (read it first):
+- Migration: `building_occupancy`, `gate_event.counted_company_id`, reason codes `EXIT` and `AUTO_CLOSE`, table `gate_sync_issue`, definer functions `gate_begin` and `gate_commit`; direct `INSERT` on `gate_event` revoked from the web role.
+- Decision engine as a pure module (IN only) with the 60-row table test, written first, then the isolation matrix and permission tests for the new objects.
+- Guard PWA shell, gate picker, typed plate lookup, check-in and check-out, live occupancy, refusals. An ASK result ends in "turn away" until Stage 3 adds requests.
+- Building manager pages needed to exercise the rules: blocklist, gates, building settings (FR-25), sync-issue review.
+- Offline queue with idempotent batch sync, 72-hour limit, revoked-device quarantine.
+- Building console: overview and gate log with CSV export. "Requests waiting" shows an empty state until Stage 3.
+- Minimal worker: auto-close job and nightly occupancy recompute (FR-12, doc 07 section 7).
 - String externalisation from the start; English, Hindi, Marathi for guard pages (approval and pass pages follow in Stage 3).
-- **Done when:** end-to-end test completes 20 entries including an offline run; decision engine branch coverage is 100%.
+- Dev tooling: Playwright and the Vitest coverage plugin as dev dependencies.
+- **Done when:** end-to-end test completes 20 entries including an offline run (registered vehicles, one flagged unknown, one blocklist denial); two parallel check-ins for the last bay admit exactly one; decision engine branch coverage is 100%.
 
 ## Stage 3 · Approvals, passes, notifications (L)
 - Access request state machine with worker timeouts and escalation.

@@ -16,6 +16,7 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 | 010 | Sessions: httpOnly cookies, not tokens in browser storage | Accepted |
 | 011 | Offline guard app with idempotent event sync | Accepted |
 | 012 | Weekly scored slot allocation is out of scope for v1 | Accepted |
+| 016 | Stage 2 plan corrections: occupancy counters, gate writes by definer function, offline key, scope | Accepted |
 
 ---
 
@@ -131,3 +132,19 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 - Sign-in codes are limited to 5 challenges per address per 15 minutes whatever the password result; a guard without a device key gets the same answer as a wrong password; plates are checked for look-alike characters before upper-casing; the web app sends frame, nosniff and referrer headers; the development server listens on 127.0.0.1 only and gets no superuser connection string.
 - **Design limit, stated plainly:** the tenant context (`app.role`, `app.user_id`) is set by the web process itself, and the definer functions trust it. If the web process were fully subverted (for example by SQL injection through raw SQL), it could claim any role. The defences are no raw SQL with user input, the isolation tests, and Stage 6 review. A signed context is a possible later hardening.
 
+
+## ADR-016 · Stage 2 plan corrections
+**Context.** Before starting Stage 2, the plan was checked against the Stage 1 schema and the PRD. Several things in the plan could not work as written.
+**Findings and decisions.**
+1. **The web role cannot do what the gate flow needs.** Doc 03 and doc 04 say the gate event locks and updates the company occupancy row. Stage 1 gave the web role no `UPDATE` on `company_occupancy` (and `SELECT ... FOR UPDATE` needs it) but a plain `INSERT` on `gate_event`, so a guard session could write any `flagged` or `result`. **Decision:** two definer functions. `gate_begin(...)` takes the locks and returns the counters. The web process runs the decision engine. `gate_commit(...)` checks the claimed basis in SQL (request approved, unused and before `admit_until`; pass active, in window, entries left; vehicle exists), writes the event, updates both counters and marks the request used. It can raise `flagged` when a counter is over its limit, never clear it. `INSERT` on `gate_event` is revoked from `app_rw`. Idempotent on `client_event_id`.
+2. **No building counter, and the company counter cannot cover every vehicle** (known issue 4). The building total counts visitors, approved and flagged vehicles, which have no registered company. **Decision:** table `building_occupancy(inside_total)`. Lock order is building row first, then company row, so two gates cannot deadlock. `gate_event.counted_company_id` records which company counter an IN used, so the matching OUT subtracts from the same one. "Inside" means the latest allowed IN for a plate has no later OUT.
+3. **Schema gaps for events the PRD requires.** Reason codes lack an exit and an auto-close. Quarantined, too-old and conflicting offline events have nowhere to live. **Decision:** reason codes `EXIT` and `AUTO_CLOSE`; table `gate_sync_issue` (kind `TOO_OLD`, `REVOKED_DEVICE`, `DUPLICATE_IN`, `OUT_WITHOUT_IN`, raw payload, `resolved_at`) for the manager review list. Events that cannot be admitted are not written to `gate_event`.
+4. **The decision engine runs on IN only.** An OUT is always accepted and recorded (a blocklisted or unknown car must be able to leave). OUT without a prior IN is recorded and listed as `OUT_WITHOUT_IN`.
+5. **Zero limits.** `total_bays = 0` means not configured and is not enforced; `bay_limit = 0` means the company has no bays. Both are the literal reading of the columns, written down so the tests pin them.
+6. **The offline cache cannot be keyed from the session.** The cookie is httpOnly (ADR-010), so page code cannot derive a key from it. **Decision:** a non-extractable WebCrypto key held in IndexedDB. This stops casual copying of the cache, not script running on the same origin; the cache holds plates and company names only. Wiped on sign-out and on revocation, as before.
+7. **Module cycle** (known issue 7). **Decision:** gate reads requests; requests never imports gate. Marking a request used happens inside `gate_commit`. The lint rule for forbidden import edges gets this edge.
+8. **Stage 2 had no way to exercise its own rules.** The blocklist, gates, building settings and sync-issue review had no stage. They are added to Stage 2. Passes and approvals stay in Stage 3, so in Stage 2 an ASK result ends in "turn away" and the console shows no waiting requests.
+9. **Missing jobs.** The auto-close job and nightly occupancy recompute (FR-12, doc 07) had no stage. They go into Stage 2 as a minimal worker.
+10. **Known issue 19.** A company admin cannot add vehicles while the company is suspended; a manager can. The `plate_in_use` message names no company and stays, because FR-7 needs the answer.
+11. **Tooling.** Playwright and the Vitest coverage plugin become dev dependencies; the 100% branch gate applies to `packages/decision` only. Guard strings use a small typed catalog (en, hi, mr) with Noto Sans Devanagari self-hosted.
+**Consequences.** Roadmap Stage 2 and doc 02 are updated. Known issues 4, 7, 16 and 19 are updated. The owner can overturn any point; points 1 to 3 change the schema, so they are the ones to check.

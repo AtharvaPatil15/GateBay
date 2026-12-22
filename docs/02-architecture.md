@@ -57,8 +57,8 @@ The dashed line is the optional WhatsApp add-on. It is not built in v1 and nothi
 | tenancy | Sets the database session context (user, building, company) on every request | auth |
 | registry | Vehicles, plate normalisation, CSV import | tenancy |
 | decision | Pure function: facts in, result and reason out | none (no I/O) |
-| gate | Gathers facts from the database, calls decision, writes the gate event and updates the occupancy counter in the same transaction | registry, decision, passes, requests |
-| requests | Access requests and their state machine | gate, notifications |
+| gate | Takes the occupancy locks, gathers facts, calls decision, writes the gate event and updates both counters in one transaction (through definer functions, ADR-016) | registry, decision, passes, requests (read only), occupancy |
+| requests | Access requests and their state machine. Never imports gate: an admission marks the request used inside the gate's definer function | notifications |
 | passes | Visitor passes, QR and code, revocation | registry |
 | occupancy | Owns the counter table and its recompute job; exposes read functions to gate and the console (no import of gate) | db |
 | notifications | Templates, channel order, delivery status, fallback | adapters |
@@ -102,7 +102,7 @@ sequenceDiagram
 
 ### 3.3 Offline entry
 
-The PWA stores events in IndexedDB with a client-generated UUID and sequence number. On reconnect it sends them in order. The server treats the UUID as an idempotency key, so a retry never double-counts, and re-evaluates every event (PRD FR-10a, FR-13). The offline cache holds plates and companies only, encrypted with a key derived from the guard session, and is wiped on sign-out or device revocation. Because guard sessions last 12 hours and offline events up to 72 hours are accepted, a device that was offline past session expiry syncs after a short re-sign-in, using the device key plus the guard's password.
+The PWA stores events in IndexedDB with a client-generated UUID and sequence number. On reconnect it sends them in order. The server treats the UUID as an idempotency key, so a retry never double-counts, and re-evaluates every event (PRD FR-10a, FR-13). The offline cache holds plates and companies only, encrypted with a non-extractable WebCrypto key kept in the browser (the session cookie is httpOnly, so a key cannot be derived from it; ADR-016), and is wiped on sign-out or device revocation. Because guard sessions last 12 hours and offline events up to 72 hours are accepted, a device that was offline past session expiry syncs after a short re-sign-in, using the device key plus the guard's password.
 
 ## 4. Approval state machine
 
