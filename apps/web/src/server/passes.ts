@@ -1,4 +1,4 @@
-import { passMessage } from '@gatebay/shared';
+import { AppError, passMessage } from '@gatebay/shared';
 import type { Db } from '@gatebay/db';
 import {
   conflict,
@@ -12,6 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
+import { MemoryThrottle } from './throttle';
 
 const uuid = z.string().uuid();
 
@@ -58,6 +59,8 @@ const codeKey = (secret: string, buildingId: string, code: string) =>
 
 /** Visitor passes (FR-19 to FR-22). Created by a company admin or the manager; shown to the visitor by a link. */
 export class PassService {
+  /** Wrong codes and tokens per person: six digits are guessable, so ten misses in five minutes stop the guessing. */
+  private readonly misses = new MemoryThrottle(10, 5 * 60_000);
   constructor(
     private readonly db: Db,
     private readonly secret: string,
@@ -264,17 +267,23 @@ export class PassService {
   ): Promise<string | null> {
     if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
       throw forbidden();
+    const mk = `pass-miss:${auth.deviceId ?? auth.userId}`;
+    if (this.misses.blocked(mk)) throw new AppError('too_many_checks', 429);
+    const hit = (id: string | null): string | null => {
+      if (!id) this.misses.fail(mk);
+      return id;
+    };
     if (entry.token) {
-      if (entry.token.length < 20 || entry.token.length > 100) return null;
+      if (entry.token.length < 20 || entry.token.length > 100) return hit(null);
       const r = await this.db.anonymous.resolvePassToken(hashToken(entry.token));
-      return r && r.buildingId === auth.buildingId ? r.passId : null;
+      return hit(r && r.buildingId === auth.buildingId ? r.passId : null);
     }
     const code = (entry.code ?? '').replace(/\s/g, '');
-    if (!/^\d{6}$/.test(code)) return null;
+    if (!/^\d{6}$/.test(code)) return hit(null);
     const key = codeKey(this.secret, auth.buildingId, code);
     return this.db.withContext(toTenant(auth), async (tx) => {
       const r = await tx.$queryRaw<{ id: string | null }[]>`SELECT pass_resolve_code(${key}) AS id`;
-      return r[0]?.id ?? null;
+      return hit(r[0]?.id ?? null);
     });
   }
 }

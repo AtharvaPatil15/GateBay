@@ -1,5 +1,6 @@
 import { queueRequestMessages, type Db, type Recipient, type Tx } from '@gatebay/db';
 import {
+  AppError,
   conflict,
   forbidden,
   hashToken,
@@ -9,6 +10,7 @@ import {
   notFound,
 } from '@gatebay/shared';
 import { z } from 'zod';
+import { MemoryThrottle } from './throttle';
 import { toTenant, type AuthContext } from './auth/types';
 
 const uuid = z.string().uuid();
@@ -45,6 +47,10 @@ const OPEN: RequestStatus[] = ['PENDING', 'ESCALATED'];
  * the people to notify, the message queue and the shape of the answers.
  */
 export class RequestService {
+  /** New requests per tablet or person: far above a busy gate, far below a script (known issue 33). */
+  private readonly creates = new MemoryThrottle(60, 60_000);
+  /** Approval-link lookups and answers that miss, per client address: 30 an hour (doc 05, known issue 53). */
+  private readonly linkMisses = new MemoryThrottle(30, 3_600_000);
   constructor(
     private readonly db: Db,
     private readonly appUrl: string,
@@ -66,6 +72,52 @@ export class RequestService {
     if (!uuid.safeParse(input.companyId).success) throw invalid('invalid_company');
     const purpose = (input.purpose ?? '').trim();
     if (purpose.length > 80) throw invalid('purpose_too_long');
+    const ck = `create:${auth.deviceId ?? auth.userId}`;
+    if (this.creates.blocked(ck)) throw new AppError('too_many_requests', 429);
+    this.creates.fail(ck);
+    try {
+      return await this.createOnce(auth, input, p.plate, purpose);
+    } catch (e) {
+      // Two guards asking for the same plate and company at the same instant: the open-request unique index lets one
+      // through and stops the other. The loser is not an error, it is a duplicate of the winner's request.
+      if (
+        !/23505|access_request_open_key|duplicate key/i.test(
+          `${e}${JSON.stringify((e as { meta?: unknown })?.meta ?? '')}`,
+        )
+      )
+        throw e;
+      const open = await this.db.withContext(toTenant(auth), (tx) =>
+        tx.access_request.findFirst({
+          where: {
+            company_id: input.companyId,
+            plate_norm: p.plate,
+            status: { in: ['PENDING', 'ESCALATED'] },
+          },
+          select: { id: true, deadline_at: true, hard_deadline_at: true },
+        }),
+      );
+      if (!open) throw e;
+      return {
+        id: open.id,
+        status: 'duplicate' as const,
+        deadlineAt: open.deadline_at,
+        hardDeadlineAt: open.hard_deadline_at,
+      };
+    }
+  }
+
+  private async createOnce(
+    auth: AuthContext,
+    input: { companyId: string },
+    plate: string,
+    purpose: string,
+  ): Promise<{
+    id: string;
+    status: 'created' | 'duplicate';
+    deadlineAt: Date;
+    hardDeadlineAt: Date;
+  }> {
+    if (!auth.buildingId) throw forbidden();
     const buildingId = auth.buildingId;
     return this.db.withContext(toTenant(auth), async (tx) => {
       const people = await tx.$queryRaw<
@@ -73,7 +125,7 @@ export class RequestService {
       >`SELECT * FROM request_recipients(${input.companyId}::uuid)`;
       const tokens = people.map((u) => ({ u, token: newToken() }));
       const rows = await tx.$queryRaw<Row[]>`
-        SELECT * FROM request_create(${p.plate}, ${input.companyId}::uuid, ${purpose},
+        SELECT * FROM request_create(${plate}, ${input.companyId}::uuid, ${purpose},
           ${JSON.stringify(tokens.map((t) => ({ user_id: t.u.user_id, token_hash: hashToken(t.token) })))}::jsonb)`;
       const r = rows[0]!;
       if (r.out_status === 'invalid') throw invalid('invalid_request');
@@ -100,7 +152,7 @@ export class RequestService {
       await queueRequestMessages(tx, {
         buildingId,
         requestId: base.id,
-        plate: p.plate,
+        plate: plate,
         company: company?.name ?? '',
         building: building?.name ?? '',
         purpose: purpose || null,
@@ -178,9 +230,15 @@ export class RequestService {
   }
 
   /** The answer from an emailed or texted link. The token is checked and used up inside the database function. */
-  async decideWithToken(token: string, approve: boolean): Promise<'approved' | 'declined'> {
+  async decideWithToken(
+    token: string,
+    approve: boolean,
+    ip?: string,
+  ): Promise<'approved' | 'declined'> {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) throw notFound();
+    if (ip && this.linkMisses.blocked(ip)) throw new AppError('too_many_attempts', 429);
     const r = await this.db.anonymous.decideWithToken(hashToken(token), approve);
+    if (ip && r.status === 'not_found') this.linkMisses.fail(ip);
     return this.outcome({ out_status: r.status, out_current: r.current });
   }
 
@@ -207,9 +265,13 @@ export class RequestService {
   }
 
   /** What a link shows. Reads only. */
-  async linkPage(token: string) {
+  async linkPage(token: string, ip?: string) {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
-    return this.db.anonymous.approvalPage(hashToken(token));
+    // Past the limit a lookup answers as if the link did not exist, so the limit tells a guesser nothing.
+    if (ip && this.linkMisses.blocked(ip)) return null;
+    const page = await this.db.anonymous.approvalPage(hashToken(token));
+    if (!page && ip) this.linkMisses.fail(ip);
+    return page;
   }
 
   async cancel(auth: AuthContext, id: string): Promise<boolean> {

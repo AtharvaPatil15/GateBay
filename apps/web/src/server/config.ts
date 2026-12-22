@@ -30,6 +30,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const names = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Invalid configuration: ${names}. Copy .env.example to .env.`);
   }
+  if (
+    parsed.data.DEMO_MODE === 'true' &&
+    parsed.data.DEMO_RESERVED >= parsed.data.DEMO_MAX_SANDBOXES
+  ) {
+    throw new Error(
+      'Invalid configuration: DEMO_RESERVED must be smaller than DEMO_MAX_SANDBOXES, or nobody except invitees could start a demo.',
+    );
+  }
   if (parsed.data.NODE_ENV === 'production' && parsed.data.APP_SECRET === DEV_SECRET) {
     throw new Error(
       'APP_SECRET is still the development value. Set a real secret before running in production.',

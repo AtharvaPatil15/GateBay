@@ -378,7 +378,7 @@ export async function answerLinkAction(f: FormData): Promise<void> {
   const approve = str(f, 'decision') === 'approve';
   let result: string;
   try {
-    result = await services().requests.decideWithToken(token, approve);
+    result = await services().requests.decideWithToken(token, approve, await clientIp());
   } catch (e) {
     if (e instanceof AppError) result = e.code;
     else throw e;

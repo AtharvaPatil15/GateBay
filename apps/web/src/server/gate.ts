@@ -132,6 +132,10 @@ export class GateService {
     const p = normalisePlate(input.plate);
     if (!p.ok) throw invalid(`plate_${p.reason}`);
     if (!uuid.safeParse(input.gateId).success) throw invalid('invalid_gate');
+    if (input.requestId !== undefined && !uuid.safeParse(input.requestId).success)
+      throw invalid('invalid_request');
+    if (input.passId !== undefined && !uuid.safeParse(input.passId).success)
+      throw invalid('invalid_pass');
     return this.db.withContext(toTenant(auth), async (tx) => {
       const facts = await this.facts(tx, p.plate, input, false);
       const result = decide(facts);

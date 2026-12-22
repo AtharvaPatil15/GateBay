@@ -112,6 +112,9 @@ export class DemoService {
     const rand = randomBytes(9).toString('base64url');
     return `${exp}.${rand}.${hmac(secret, `demo-invite:${exp}.${rand}`)}`;
   }
+  /** Uses per invitation in this process: a leaked link cannot drain the whole reserve (known issue 48). */
+  private readonly inviteUses = new Map<string, number>();
+  private static readonly INVITE_USES = 5;
   private inviteOk(token: string | undefined): boolean {
     if (!token) return false;
     const parts = token.split('.');
@@ -144,6 +147,12 @@ export class DemoService {
   }): Promise<{ token: string; expiresAt: Date; role: string }> {
     if (!this.enabled) throw new AppError('not_found', 404);
     const invited = this.inviteOk(input.invite);
+    if (invited) {
+      const used = this.inviteUses.get(input.invite!) ?? 0;
+      if (used >= DemoService.INVITE_USES) throw new AppError('invite_used_up', 403);
+      this.inviteUses.set(input.invite!, used + 1);
+      if (this.inviteUses.size > 1000) this.inviteUses.clear();
+    }
     if (!invited) this.verifyWork(input.challenge ?? '', input.nonce ?? '');
     const bucket = this.bucketOf(input.ip);
     const caps = this.caps();

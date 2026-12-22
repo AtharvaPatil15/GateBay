@@ -85,6 +85,14 @@ describe('entry check', () => {
     });
   });
 
+  it('one owner invitation stops working after five uses (known issue 48)', async () => {
+    const inv = DemoService.makeInvite(fx.config.APP_SECRET, 1);
+    for (let i = 0; i < 5; i++) await demo.start({ invite: inv, ip: `198.51.100.${40 + i}` });
+    await expect(demo.start({ invite: inv, ip: '198.51.100.50' })).rejects.toMatchObject({
+      code: 'invite_used_up',
+    });
+  });
+
   it('an owner invitation skips the work, a forged or expired one does not', async () => {
     const good = DemoService.makeInvite(fx.config.APP_SECRET, 1);
     await demo.start({ invite: good, ip: '198.51.100.9' });

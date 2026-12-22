@@ -405,6 +405,11 @@ export class BuildingService {
         subjectId: buildingId,
         detail: { rows: Math.min(rows.length, EXPORT_MAX), truncated },
       });
+      // Say so inside the file too, as a last row, so a spreadsheet user is not misled by a silent cut.
+      if (truncated)
+        lines.push(
+          csvRow([`Stopped at ${EXPORT_MAX} rows. Narrow the dates or filters and export again.`]),
+        );
       return { csv: lines.join('\r\n') + '\r\n', truncated };
     });
   }

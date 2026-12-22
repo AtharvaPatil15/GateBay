@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { services } from '../../../server/container';
+import { clientIp } from '../../../server/session';
 import { answerLinkAction } from '../../actions';
 import { Gate } from '../../_ui/Gate';
 import { PUB_LANGS, PUB_LANG_NAME, pickLang, pt, type PubKey } from '../../_ui/pubtext';
@@ -38,7 +39,7 @@ export default async function ApprovalLink({
   const q = await searchParams;
   const lang = pickLang(q1(q.lang));
   const done = q1(q.done);
-  const page = await services().requests.linkPage(token);
+  const page = await services().requests.linkPage(token, await clientIp());
 
   const langs = (
     <p className="links" aria-label={pt(lang, 'language')}>
