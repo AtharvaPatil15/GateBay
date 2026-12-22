@@ -20,6 +20,7 @@ export default async function GatePage() {
       building={me.building}
       name={me.name}
       gates={board.gates}
+      companies={board.companies}
       logout={logoutAction}
     />
   );

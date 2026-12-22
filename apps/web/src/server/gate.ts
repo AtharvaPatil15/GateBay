@@ -331,12 +331,22 @@ export class GateService {
   async board(auth: AuthContext) {
     requireGateUser(auth);
     return this.db.withContext(toTenant(auth), async (tx) => {
-      const [gates, building, b] = await Promise.all([
+      const [gates, building, b, companies] = await Promise.all([
         tx.gate.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
         tx.building_occupancy.findFirst({ select: { inside_total: true } }),
         tx.building.findFirst({ select: { total_bays: true } }),
+        tx.company.findMany({
+          where: { status: 'ACTIVE' },
+          select: { id: true, name: true },
+          orderBy: { name: 'asc' },
+        }),
       ]);
-      return { gates, inside: building?.inside_total ?? 0, totalBays: b?.total_bays ?? 0 };
+      return {
+        gates,
+        companies,
+        inside: building?.inside_total ?? 0,
+        totalBays: b?.total_bays ?? 0,
+      };
     });
   }
 

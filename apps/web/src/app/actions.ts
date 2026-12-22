@@ -342,3 +342,80 @@ export async function resolveIssueAction(f: FormData): Promise<void> {
     return 'resolved';
   });
 }
+
+// ------------------------------------------------------------ requests and passes
+
+export async function decideRequestAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['company_admin', 'building_manager']);
+  const approve = str(f, 'decision') === 'approve';
+  await flash('/requests', async () => {
+    await services().requests.decide(auth, idOf(f, 'id'), approve);
+    return approve ? 'approved' : 'declined';
+  });
+}
+
+export async function revokeRequestAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/requests', async () => {
+    const ok = await services().requests.revoke(auth, idOf(f, 'id'));
+    if (!ok) throw new AppError('request_closed', 409);
+    return 'revoked';
+  });
+}
+
+export async function markReadAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['company_admin', 'building_manager']);
+  await services().requests.markRead(auth, idOf(f, 'id'));
+  redirect('/inbox');
+}
+
+/** The public link page. No sign-in: the token in the form is the credential, and it is used up by the answer. */
+export async function answerLinkAction(f: FormData): Promise<void> {
+  const token = str(f, 'token');
+  const lang = str(f, 'lang');
+  const back = `/r/${encodeURIComponent(token)}${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`;
+  const approve = str(f, 'decision') === 'approve';
+  let result: string;
+  try {
+    result = await services().requests.decideWithToken(token, approve);
+  } catch (e) {
+    if (e instanceof AppError) result = e.code;
+    else throw e;
+  }
+  redirect(`${back}${back.includes('?') ? '&' : '?'}done=${encodeURIComponent(result)}`);
+}
+
+export async function createPassAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['company_admin', 'building_manager']);
+  const companyId = str(f, 'companyId');
+  const hours = Number(str(f, 'hours')) || 4;
+  const days = Number(str(f, 'days')) || 0;
+  const validTo = new Date(Date.now() + hours * 3600_000 + days * 86400_000);
+  let target: string;
+  try {
+    const r = await services().passes.create(auth, {
+      visitorName: str(f, 'visitorName'),
+      phone: str(f, 'phone'),
+      email: str(f, 'email'),
+      plate: str(f, 'plate'),
+      validTo,
+      maxEntries: Number(str(f, 'maxEntries')) || 1,
+      forceNew: str(f, 'forceNew') === '1',
+      ...(companyId ? { companyId } : {}),
+    });
+    target = r.existing ? `/passes?existing=${r.pass.id}` : `/passes?shown=${r.id}`;
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    target = `/passes?e=${encodeURIComponent(e.code)}`;
+  }
+  redirect(target);
+}
+
+export async function revokePassAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['company_admin', 'building_manager']);
+  await flash('/passes', async () => {
+    const ok = await services().passes.revoke(auth, idOf(f, 'id'));
+    if (!ok) throw new AppError('request_closed', 409);
+    return 'revoked';
+  });
+}

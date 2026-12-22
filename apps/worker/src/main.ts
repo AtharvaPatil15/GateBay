@@ -1,4 +1,10 @@
-import { autoCloseStale, createDb, recomputeOccupancy } from '@gatebay/db';
+import {
+  autoCloseStale,
+  createDb,
+  dispatchDue,
+  escalateAndExpire,
+  recomputeOccupancy,
+} from '@gatebay/db';
 
 /**
  * The background worker (ADR-003: one process, a simple loop). Stage 2 jobs: close entries that never got an exit,
@@ -11,6 +17,9 @@ if (!url) {
 }
 const db = createDb(url, { poolMax: 3 });
 
+const appUrl = process.env.APP_URL ?? 'http://localhost:3000';
+const TIMEOUTS_EVERY_MS = 15_000;
+const DISPATCH_EVERY_MS = 10_000;
 const AUTO_CLOSE_EVERY_MS = 10 * 60_000;
 const RECOMPUTE_EVERY_MS = 24 * 3600_000;
 
@@ -27,6 +36,11 @@ async function guarded(name: string, fn: () => Promise<unknown>): Promise<void> 
 await guarded('recompute', () => recomputeOccupancy(db));
 await guarded('auto-close', () => autoCloseStale(db));
 const timers = [
+  setInterval(
+    () => void guarded('timeouts', () => escalateAndExpire(db, appUrl)),
+    TIMEOUTS_EVERY_MS,
+  ),
+  setInterval(() => void guarded('messages', () => dispatchDue(db)), DISPATCH_EVERY_MS),
   setInterval(() => void guarded('auto-close', () => autoCloseStale(db)), AUTO_CLOSE_EVERY_MS),
   setInterval(() => void guarded('recompute', () => recomputeOccupancy(db)), RECOMPUTE_EVERY_MS),
 ];

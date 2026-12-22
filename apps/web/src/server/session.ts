@@ -76,6 +76,13 @@ const TEXT: Record<string, string> = {
   csv_too_many_rows: 'That file has more than 2000 rows.',
   email_in_use: 'That email address already has an account.',
   company_suspended: 'This company is suspended. Ask the building manager.',
+  request_closed: 'That was already answered or has ended.',
+  token_expired: 'This link has expired.',
+  invalid_pass: 'Check the visitor name, the plate and the time window.',
+  company_unavailable: 'That company is not available.',
+  code_unavailable: 'Could not make a code just now. Try again.',
+  blocklisted: 'That plate is on the blocklist.',
+  already_inside: 'That vehicle is already inside.',
   invalid_settings: 'Check the numbers. The timeout must be longer than the escalation time.',
   invalid_gate_name: 'Enter a gate name of 1 to 60 characters.',
   gate_name_in_use: 'A gate with that name already exists.',
@@ -103,6 +110,9 @@ const OK: Record<string, string> = {
   password_set: 'Password set. You can sign in now.',
   removed: 'Removed.',
   resolved: 'Marked as resolved.',
+  approved: 'Approved. The guard sees it within seconds.',
+  declined: 'Declined.',
+  created: 'Pass created.',
 };
 export function okText(key: string | undefined): string | null {
   return key ? (OK[key] ?? null) : null;

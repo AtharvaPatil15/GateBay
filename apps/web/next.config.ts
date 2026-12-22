@@ -9,7 +9,16 @@ const securityHeaders = [
 
 const config: NextConfig = {
   async headers() {
-    return [{ source: '/:path*', headers: securityHeaders }];
+    // Link pages carry a secret in the address: never cached, never passed on in a Referer header.
+    const linkHeaders = [
+      { key: 'Referrer-Policy', value: 'no-referrer' },
+      { key: 'Cache-Control', value: 'no-store' },
+    ];
+    return [
+      { source: '/:path*', headers: securityHeaders },
+      { source: '/r/:path*', headers: linkHeaders },
+      { source: '/p/:path*', headers: linkHeaders },
+    ];
   },
   reactStrictMode: true,
   // Native or driver packages stay outside the bundle.

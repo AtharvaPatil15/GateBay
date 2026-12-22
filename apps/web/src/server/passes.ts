@@ -6,10 +6,10 @@ import {
   hashToken,
   hmac,
   invalid,
-  newToken,
   normalisePlate,
   notFound,
 } from '@gatebay/shared';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
 
@@ -39,7 +39,14 @@ export interface PassView {
   entriesUsed: number;
   status: 'ACTIVE' | 'USED' | 'EXPIRED' | 'REVOKED';
   company: string;
+  /** The visitor's link and six-digit code, worked out again from the id. For the creator to share. */
+  link: string;
+  code: string;
 }
+
+/** The token is worked out from the pass id and the app secret, so a link can be shown again without being stored. */
+export const tokenFor = (secret: string, passId: string): string =>
+  Buffer.from(hmac(secret, `passtoken:${passId}`), 'hex').toString('base64url');
 
 /** The six-digit code is derived from the token, so the pass page can show it without storing it. */
 export const codeFor = (secret: string, token: string): string => {
@@ -90,13 +97,14 @@ export class PassService {
     }
 
     for (let attempt = 0; attempt < 5; attempt++) {
-      const token = newToken();
+      const id = randomUUID();
+      const token = tokenFor(this.secret, id);
       const code = codeFor(this.secret, token);
       const rows = await this.db.withContext(
         toTenant(auth),
         (tx) =>
           tx.$queryRaw<{ out_status: string; out_id: string | null }[]>`
-          SELECT * FROM pass_create(${companyId}::uuid, ${p.visitorName}, ${p.phone ?? null}, ${p.email || null},
+          SELECT * FROM pass_create(${id}::uuid, ${companyId}::uuid, ${p.visitorName}, ${p.phone ?? null}, ${p.email || null},
             ${plate}, ${from}::timestamptz, ${p.validTo}::timestamptz, ${p.maxEntries},
             ${codeKey(this.secret, buildingId, code)}, ${hashToken(token)})`,
       );
@@ -202,7 +210,10 @@ export class PassService {
     company: { name: string };
   }): PassView {
     const expired = r.status === 'ACTIVE' && r.valid_to <= this.now();
+    const token = tokenFor(this.secret, r.id);
     return {
+      link: `${this.appUrl.replace(/\/$/, '')}/p/${token}`,
+      code: codeFor(this.secret, token),
       id: r.id,
       visitorName: r.visitor_name,
       plate: r.plate_norm,

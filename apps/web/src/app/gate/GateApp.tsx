@@ -25,7 +25,16 @@ interface Shown {
   look: Lookup;
   offline: boolean;
   note?: Key;
+  passId?: string;
 }
+interface Req {
+  id: string;
+  plate: string;
+  company: string;
+  status: 'PENDING' | 'ESCALATED' | 'APPROVED' | 'DECLINED' | 'EXPIRED' | 'CANCELLED' | 'REVOKED';
+}
+const OPEN = ['PENDING', 'ESCALATED'];
+const POLL_MS = 2000;
 
 const LAST_SYNC_MS = 60_000;
 
@@ -52,9 +61,10 @@ export function GateApp(props: {
   building: string;
   name: string;
   gates: Gate[];
+  companies: { id: string; name: string }[];
   logout: (f: FormData) => Promise<void>;
 }) {
-  const { csrf, gates } = props;
+  const { csrf, gates, companies } = props;
   const [lang, setLang] = useState<Lang>('en');
   const [gateId, setGateId] = useState(gates[0]?.id ?? '');
   const [plate, setPlate] = useState('');
@@ -65,6 +75,10 @@ export function GateApp(props: {
   const [queued, setQueued] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
+  const [req, setReq] = useState<Req | null>(null);
+  const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
+  const [purpose, setPurpose] = useState('');
+  const [passCode, setPassCode] = useState('');
   const cache = useRef<Map<string, string> | null>(null);
   const L = (k: Key, v?: Record<string, string | number>) => t(lang, k, v);
 
@@ -137,6 +151,20 @@ export function GateApp(props: {
     };
   }, []);
 
+  // While a request is open, ask the server for its state every two seconds (FR-17).
+  const reqId = req && OPEN.includes(req.status) ? req.id : null;
+  useEffect(() => {
+    if (!reqId) return;
+    const iv = setInterval(() => {
+      call<{ status: Req['status'] }>(csrf, `/api/requests/${reqId}`)
+        .then((r) =>
+          setReq((cur) => (cur && cur.id === reqId ? { ...cur, status: r.status } : cur)),
+        )
+        .catch(() => undefined);
+    }, POLL_MS);
+    return () => clearInterval(iv);
+  }, [reqId, csrf]);
+
   useEffect(() => {
     document.documentElement.lang = lang;
     localStorage.setItem('gb-lang', lang);
@@ -186,7 +214,11 @@ export function GateApp(props: {
   }
 
   /** Records an entry, exit or turn-away. Without a network the event waits on the phone under the same id. */
-  async function act(kind: 'IN' | 'OUT' | 'AWAY', plateText: string) {
+  async function act(
+    kind: 'IN' | 'OUT' | 'AWAY',
+    plateText: string,
+    extra: { requestId?: string; passId?: string } = {},
+  ) {
     setBusy(true);
     setMsg(null);
     const id = crypto.randomUUID();
@@ -198,6 +230,7 @@ export function GateApp(props: {
       else {
         const r = await call<{ status: string; flagged: boolean }>(csrf, '/api/gate/events', {
           ...base,
+          ...extra,
           direction: kind,
         });
         if (
@@ -224,6 +257,7 @@ export function GateApp(props: {
       }
       await store.enqueue({
         ...base,
+        ...extra,
         direction: kind === 'OUT' ? 'OUT' : 'IN',
         kind: kind === 'AWAY' ? 'refusal' : 'event',
       });
@@ -232,7 +266,67 @@ export function GateApp(props: {
       setMsg({ text: L('offlineSaved'), kind: 'ok' });
     }
     setShown(null);
+    setReq(null);
     setPlate('');
+    setBusy(false);
+  }
+
+  /** Asks the visited company. From here the guard waits for the answer, which arrives by polling. */
+  async function askCompanyNow(look: Lookup) {
+    if (!askCompany) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await call<{ id: string }>(csrf, '/api/requests', {
+        plate: look.plate,
+        companyId: askCompany,
+        purpose,
+      });
+      setReq({
+        id: r.id,
+        plate: look.plate,
+        company: companies.find((c) => c.id === askCompany)?.name ?? '',
+        status: 'PENDING',
+      });
+      setShown(null);
+      setPurpose('');
+    } catch (err) {
+      setMsg({ text: errText((err as Error).message), kind: 'err' });
+    }
+    setBusy(false);
+  }
+
+  async function cancelRequest() {
+    if (!req) return;
+    setBusy(true);
+    try {
+      await call(csrf, `/api/requests/${req.id}/cancel`, {});
+      setReq({ ...req, status: 'CANCELLED' });
+    } catch (err) {
+      setMsg({ text: errText((err as Error).message), kind: 'err' });
+    }
+    setBusy(false);
+  }
+
+  /** A visitor pass: the six-digit code and the confirmed plate. */
+  async function checkPass() {
+    setMsg(null);
+    setShown(null);
+    const p = plate.trim();
+    if (!p) return setMsg({ text: L('err_plate_empty'), kind: 'err' });
+    setBusy(true);
+    try {
+      const r = await call<{ passId: string; look: Lookup }>(csrf, '/api/gate/pass-check', {
+        code: passCode,
+        plate: p,
+        gateId,
+      });
+      setShown({ look: r.look, offline: false, passId: r.passId });
+      setPassCode('');
+    } catch (err) {
+      const c = (err as Error).message;
+      setMsg({ text: c === 'pass_not_found' ? L('passNotFound') : errText(c), kind: 'err' });
+    }
     setBusy(false);
   }
 
@@ -406,7 +500,9 @@ export function GateApp(props: {
                 <button
                   className="btn primary big"
                   disabled={busy}
-                  onClick={() => void act('IN', v.plate)}
+                  onClick={() =>
+                    void act('IN', v.plate, shown?.passId ? { passId: shown.passId } : {})
+                  }
                 >
                   {L('letIn')}
                 </button>
@@ -418,6 +514,48 @@ export function GateApp(props: {
                   {L('turnAway')}
                 </button>
               </>
+            ) : v.outcome === 'ASK' && !shown?.offline && companies.length > 0 ? (
+              <div className="gask">
+                <label className="glabel" htmlFor="ask-company">
+                  {L('company')}
+                </label>
+                <select
+                  id="ask-company"
+                  value={askCompany}
+                  onChange={(e) => setAskCompany(e.target.value)}
+                >
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <label className="glabel" htmlFor="ask-purpose">
+                  {L('purpose')}
+                </label>
+                <input
+                  id="ask-purpose"
+                  maxLength={200}
+                  value={purpose}
+                  onChange={(e) => setPurpose(e.target.value)}
+                />
+                <div className="grow">
+                  <button
+                    className="btn primary big"
+                    disabled={busy || !askCompany}
+                    onClick={() => void askCompanyNow(v)}
+                  >
+                    {L('askCompany')}
+                  </button>
+                  <button
+                    className="btn big"
+                    disabled={busy}
+                    onClick={() => void act('AWAY', v.plate)}
+                  >
+                    {L('turnAway')}
+                  </button>
+                </div>
+              </div>
             ) : v.outcome === 'ASK' ? (
               <button
                 className="btn primary big"
@@ -440,6 +578,71 @@ export function GateApp(props: {
           </div>
         </section>
       ) : null}
+
+      {req ? (
+        <section
+          className={`gresult ${req.status === 'APPROVED' ? 'ok' : OPEN.includes(req.status) ? 'ask' : 'deny'}`}
+          aria-live="assertive"
+        >
+          <div className="gh">
+            {OPEN.includes(req.status)
+              ? L(req.status === 'PENDING' ? 'reqWaiting' : 'reqEscalated', {
+                  company: req.company,
+                })
+              : L(`req_${req.status}` as Key)}
+          </div>
+          <div className="gp mono">{req.plate}</div>
+          <div className="grow">
+            {req.status === 'APPROVED' ? (
+              <button
+                className="btn primary big"
+                disabled={busy}
+                onClick={() => void act('IN', req.plate, { requestId: req.id })}
+              >
+                {L('letIn')}
+              </button>
+            ) : OPEN.includes(req.status) ? (
+              <button className="btn big" disabled={busy} onClick={() => void cancelRequest()}>
+                {L('cancelRequest')}
+              </button>
+            ) : (
+              <button
+                className="btn primary big"
+                disabled={busy}
+                onClick={() => void act('AWAY', req.plate)}
+              >
+                {L('turnAway')}
+              </button>
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="gpass">
+        <h2>{L('passSection')}</h2>
+        <label className="glabel" htmlFor="pass-code">
+          {L('passCode')}
+        </label>
+        <div className="grow">
+          <input
+            id="pass-code"
+            className="mono"
+            inputMode="numeric"
+            autoComplete="off"
+            maxLength={7}
+            placeholder="000000"
+            value={passCode}
+            onChange={(e) => setPassCode(e.target.value.replace(/[^0-9 ]/g, ''))}
+          />
+          <button
+            className="btn big"
+            disabled={busy || passCode.replace(/\s/g, '').length !== 6}
+            onClick={() => void checkPass()}
+          >
+            {L('passCheck')}
+          </button>
+        </div>
+      </section>
 
       <section className="glist">
         <div className="gl-h">

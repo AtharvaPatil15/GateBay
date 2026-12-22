@@ -1,0 +1,112 @@
+import Link from 'next/link';
+import { services } from '../../../server/container';
+import { answerLinkAction } from '../../actions';
+import { Gate } from '../../_ui/Gate';
+import { PUB_LANGS, PUB_LANG_NAME, pickLang, pt, type PubKey } from '../../_ui/pubtext';
+import { q1, showPlate } from '../../_ui/format';
+
+export const dynamic = 'force-dynamic';
+
+const DONE: Record<string, PubKey> = {
+  approved: 'approvedDone',
+  declined: 'declinedDone',
+  request_closed: 'linkUsed',
+  token_expired: 'linkExpired',
+  not_found: 'notFound',
+  forbidden: 'forbidden',
+};
+const STATUS: Record<string, PubKey> = {
+  APPROVED: 'alreadyApproved',
+  DECLINED: 'alreadyDeclined',
+  EXPIRED: 'alreadyExpired',
+  CANCELLED: 'alreadyCancelled',
+  REVOKED: 'alreadyRevoked',
+};
+
+/**
+ * The page behind an approval link. Opening it only reads (a link scanner can open it safely); the answer is a
+ * separate form post with a confirm step, and that post uses the token up.
+ */
+export default async function ApprovalLink({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ token: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { token } = await params;
+  const q = await searchParams;
+  const lang = pickLang(q1(q.lang));
+  const done = q1(q.done);
+  const page = await services().requests.linkPage(token);
+
+  const langs = (
+    <p className="links" aria-label={pt(lang, 'language')}>
+      {PUB_LANGS.map((l) => (
+        <Link
+          key={l}
+          href={`/r/${encodeURIComponent(token)}?lang=${l}${done ? `&done=${done}` : ''}`}
+          lang={l}
+        >
+          {PUB_LANG_NAME[l]}
+        </Link>
+      ))}
+    </p>
+  );
+
+  if (done && DONE[done])
+    return (
+      <Gate title={pt(lang, 'approveTitle')}>
+        <p
+          className={`msg ${done === 'approved' || done === 'declined' ? 'ok' : 'err'}`}
+          role="status"
+        >
+          {pt(lang, DONE[done]!)}
+        </p>
+        {langs}
+      </Gate>
+    );
+  if (!page)
+    return (
+      <Gate title={pt(lang, 'approveTitle')}>
+        <p className="msg err">{pt(lang, 'notFound')}</p>
+        {langs}
+      </Gate>
+    );
+
+  const closed = STATUS[page.status];
+  const note = page.tokenUsed ? 'linkUsed' : page.tokenExpired ? 'linkExpired' : closed;
+  return (
+    <Gate
+      title={pt(lang, 'approveTitle')}
+      lead={pt(lang, 'approveLead', { company: page.companyName, building: page.buildingName })}
+    >
+      <dl className="facts">
+        <dt>{pt(lang, 'plate')}</dt>
+        <dd className="mono big">{showPlate(page.plate)}</dd>
+        <dt>{pt(lang, 'purpose')}</dt>
+        <dd>{page.purpose ?? pt(lang, 'noPurpose')}</dd>
+      </dl>
+      {note || page.status === 'APPROVED' || page.status === 'DECLINED' ? (
+        <p className="msg err" role="status">
+          {pt(lang, (note ?? closed ?? 'linkUsed') as PubKey)}
+        </p>
+      ) : (
+        <form action={answerLinkAction}>
+          <input type="hidden" name="token" value={token} />
+          <input type="hidden" name="lang" value={lang} />
+          <p className="hint">{pt(lang, 'confirmHint')}</p>
+          <div className="actions">
+            <button className="btn primary big" name="decision" value="approve">
+              {pt(lang, 'approve')}
+            </button>
+            <button className="btn big" name="decision" value="decline">
+              {pt(lang, 'decline')}
+            </button>
+          </div>
+        </form>
+      )}
+      {langs}
+    </Gate>
+  );
+}

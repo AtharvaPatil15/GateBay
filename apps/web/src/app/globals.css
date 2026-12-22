@@ -1215,3 +1215,63 @@ html[data-rail='c'] .railfoot {
   border-top: 1px solid #00000014;
   min-height: 56px;
 }
+
+/* ---- link pages (approval and visitor pass) ---- */
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+  margin: 16px 0;
+}
+.facts dt {
+  color: var(--t2);
+  font-size: 13px;
+}
+.facts dd {
+  margin: 0;
+}
+.big {
+  font-size: 24px;
+}
+.hint {
+  color: var(--t2);
+  font-size: 14px;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+}
+.actions .btn {
+  flex: 1;
+}
+.inl {
+  display: inline;
+}
+.gask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.gask select,
+.gask input,
+.gpass input {
+  height: 48px;
+  font-size: 16px;
+  padding: 0 12px;
+  border: 1px solid #00000024;
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--t1);
+}
+.gpass {
+  margin-top: 28px;
+}
+.gpass h2 {
+  font-size: 16px;
+  font-weight: 500;
+  margin: 0 0 4px;
+}
+.gpass .grow input {
+  flex: 2;
+}

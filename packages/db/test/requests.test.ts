@@ -459,7 +459,8 @@ describe('visitor passes', () => {
       ...over,
     };
     return (
-      await c.query(`SELECT * FROM pass_create($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [
+      await c.query(`SELECT * FROM pass_create($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [
+        randomUUID(),
         a.company,
         a.name,
         a.phone,

@@ -72,6 +72,24 @@ const ICONS = {
       <path d="M5 12h2" />
     </>
   ),
+  requests: (
+    <>
+      <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
+      <path d="M5.5 6.5h5" />
+    </>
+  ),
+  passes: (
+    <>
+      <rect x="2.5" y="3" width="11" height="10" rx="1.5" />
+      <path d="M5 6.5h6M5 9.5h3" />
+    </>
+  ),
+  inbox: (
+    <>
+      <path d="M2 9l2-5.5h8L14 9v4H2z" />
+      <path d="M2 9h3.5l.8 1.5h3.4L10.5 9H14" />
+    </>
+  ),
   account: (
     <>
       <circle cx="8" cy="5.5" r="2.5" />
@@ -95,7 +113,10 @@ function items(auth: AuthContext): { key: Key; href: string; label: string }[] {
     out.push({ key: 'overview', href: '/overview', label: 'Overview' });
   if (auth.role === 'building_manager' || auth.role === 'company_admin') {
     out.push({ key: 'log', href: '/log', label: 'Gate log' });
+    out.push({ key: 'requests', href: '/requests', label: 'Requests' });
+    out.push({ key: 'passes', href: '/passes', label: 'Visitor passes' });
     out.push({ key: 'vehicles', href: '/vehicles', label: 'Vehicles' });
+    out.push({ key: 'inbox', href: '/inbox', label: 'Inbox' });
   }
   if (auth.role === 'building_manager') {
     out.push({ key: 'blocklist', href: '/blocklist', label: 'Blocklist' });
