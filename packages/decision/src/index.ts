@@ -29,7 +29,13 @@ export interface Facts {
   buildingInside: number;
   blocklisted: boolean;
   /** The access request the guard named, or the latest one for this plate. */
-  request: { id: string; status: string; consumed: boolean; admitUntil: Date } | null;
+  request: {
+    id: string;
+    plate: string;
+    status: string;
+    consumed: boolean;
+    admitUntil: Date;
+  } | null;
   /** The visitor pass presented, already matched to this building. */
   pass: {
     id: string;
@@ -85,7 +91,7 @@ export function decide(f: Facts): Result {
 
   // 2. An approved, unused request that has not passed admit_until. A person already decided, so it is never blocked.
   const r = f.request;
-  if (r && r.status === 'APPROVED' && !r.consumed && f.now < r.admitUntil) {
+  if (r && r.plate === f.plate && r.status === 'APPROVED' && !r.consumed && f.now < r.admitUntil) {
     return result('ALLOW', 'APPROVED_REQUEST', buildingFull(f), { kind: 'REQUEST', id: r.id });
   }
 

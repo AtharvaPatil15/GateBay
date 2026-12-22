@@ -27,6 +27,7 @@ function base(): Facts {
 const unknown = (f: Facts): Facts => ({ ...f, vehicle: null });
 const approvedRequest = (over: Partial<NonNullable<Facts['request']>> = {}) => ({
   id: 'r1',
+  plate: 'MH12AB1234',
   status: 'APPROVED' as const,
   consumed: false,
   admitUntil: hours(2),
@@ -174,6 +175,12 @@ const rows: Row[] = [
   [
     'pending request is ignored',
     (f) => ({ ...unknown(f), request: approvedRequest({ status: 'PENDING' }) }),
+    { outcome: 'ASK', reason: 'UNKNOWN_ASK', flagged: false },
+  ],
+
+  [
+    'approved request for a different plate is ignored',
+    (f) => ({ ...unknown(f), request: approvedRequest({ plate: 'MH12ZZ9999' }) }),
     { outcome: 'ASK', reason: 'UNKNOWN_ASK', flagged: false },
   ],
 
