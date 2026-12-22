@@ -1,0 +1,10 @@
+title = "GateBay gitleaks config"
+
+[extend]
+useDefault = true
+
+# One test file holds a made-up storage encryption key used only against a throwaway test database.
+# It is not a credential for anything. Everything else is still scanned, in the whole history.
+[[allowlists]]
+description = "fake key in the storage test"
+paths = ['''packages/db/test/storage\.test\.ts''']
