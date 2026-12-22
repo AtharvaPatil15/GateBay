@@ -117,7 +117,7 @@ Plate accuracy is measured on generated images only, never on real vehicles. See
 - **Hard photos are read poorly** (40 percent), so the guard screen always lets a person type or correct the plate.
 - **Limits live in memory** of one process, which is fine for one container and not for several.
 - **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft, including the plate-format hint on the guard screen.
-- **Not tested with real guards or real traffic.** The browser suite is not in continuous integration yet.
+- **Not tested with real guards or real traffic.** Both the unit and the browser suites run in continuous integration, against synthetic data only.
 - All numbered known issues are in [docs/known-issues.md](docs/known-issues.md).
 
 A real deployment would also need a data-processing agreement, a gate notice, a retention review with a lawyer, and real email and text providers. See the privacy position in the threat model.

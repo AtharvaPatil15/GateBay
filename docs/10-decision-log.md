@@ -219,3 +219,15 @@ Full findings: `docs/security-review.md`.
 - **CI runs `pretest:coverage`.** npm runs `pre<name>` only for the script named, so `test:coverage` did not create the `gatebay_test` database and the first CI run failed. A `pretest:coverage` hook now does.
 - **Gitleaks allowlist is narrow.** One made-up storage key used against a throwaway test database, allowed by path and value. Everything else, in the whole history, is still scanned.
 - **Licence, takedown contact and hosting are owner decisions** and remain open; nothing was added for them.
+
+## ADR-022 · Known-issues pass (Stage 7)
+
+Fixed or reduced 22 of the 56 known issues (statuses in `docs/known-issues.md`). Choices worth recording:
+
+- **Limits stay in memory.** New limits (pass codes, new requests, link lookups, invitation uses) use the same in-process limiter as the sign-in limit. Moving all of them to the database (issues 12 and 47) is one piece of work for the day a second instance exists. Alternative rejected: a database counter for each now, which adds a write to every gate check.
+- **Audit by trigger, not by code.** Membership changes are audited by a database trigger, so a direct SQL change by the web role is covered too. Only changes made inside a signed-in context are recorded.
+- **Notification: update narrowed, insert kept.** The web role can now only set `read_at`. Removing its insert right needs a definer function for every queue helper and is left for the day a real sender exists (issue 32).
+- **Browser tests in CI run a production build.** A dev server compiles each page on first visit and timed out on a shared runner. The two photo tests run without the reader service, as written: they check that the guard is told to type the plate.
+- **HSTS is set per request in `proxy.ts`.** A header read from `APP_URL` in `next.config.ts` is frozen at build time, so an image built without it would never send it.
+- **Offline queue: skip only true duplicates.** A tap is dropped only when the newest queued event for the plate already goes the same way; the cached inside list is never used to drop an event.
+- **Not done, with reasons.** 21 (quarantine path for a revoked device), 37 (link a photo read to its gate event: touches the decision-critical record path, tests first), 39 (key id in stored photos, reader concurrency), 41 (demo reset and pause), 13 (platform console), 17 (session bound to device proof), 46 (narrower sandbox policies). Each is listed as open.
