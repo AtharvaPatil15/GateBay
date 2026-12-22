@@ -19,6 +19,7 @@ const settingsInput = z
     smsAfterMinutes: z.number().int().min(0).max(30),
     hardTimeoutMinutes: z.number().int().min(5).max(120),
     autoCloseHours: z.number().int().min(6).max(48),
+    approvalWindowMinutes: z.number().int().min(15).max(1440),
   })
   .refine((s) => s.hardTimeoutMinutes > s.escalationMinutes, 'timeout_order');
 export type Settings = z.infer<typeof settingsInput>;
@@ -90,6 +91,7 @@ export class BuildingService {
           sms_after_minutes: true,
           hard_timeout_minutes: true,
           auto_close_hours: true,
+          approval_window_minutes: true,
         },
       });
       if (!b) throw notFound();
@@ -101,6 +103,7 @@ export class BuildingService {
         smsAfterMinutes: b.sms_after_minutes,
         hardTimeoutMinutes: b.hard_timeout_minutes,
         autoCloseHours: b.auto_close_hours,
+        approvalWindowMinutes: b.approval_window_minutes,
       };
     });
   }
@@ -121,6 +124,7 @@ export class BuildingService {
           sms_after_minutes: s.smsAfterMinutes,
           hard_timeout_minutes: s.hardTimeoutMinutes,
           auto_close_hours: s.autoCloseHours,
+          approval_window_minutes: s.approvalWindowMinutes,
         },
       });
       if (r.count === 0) throw notFound();

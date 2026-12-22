@@ -117,6 +117,16 @@ export function GateApp(props: {
 
   const refreshQueue = useCallback(async () => setQueued((await store.pending()).length), []);
 
+  /** Whether a vehicle is inside once the events still waiting on this phone are counted (known issue 25). */
+  async function insideWithQueue(norm: string): Promise<boolean> {
+    let now = inside.some((v) => v.plate === norm);
+    const waiting = (await store.pending())
+      .filter((e) => e.kind === 'event' && e.plate.toUpperCase().replace(/[^A-Z0-9]/g, '') === norm)
+      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+    for (const e of waiting) now = e.direction === 'IN';
+    return now;
+  }
+
   const refreshInside = useCallback(async () => {
     try {
       const [i, b] = await Promise.all([
@@ -184,6 +194,32 @@ export function GateApp(props: {
     };
   }, []);
 
+  // An open request survives a reload of the page (known issue 31): it is kept on this phone until it is answered
+  // or the guard signs out, and the poll below then fetches its real state. A saved one the server no longer knows
+  // is dropped.
+  const [reqLoaded, setReqLoaded] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('gb-req') ?? 'null') as Req | null;
+      if (saved && typeof saved.id === 'string' && OPEN.includes(saved.status))
+        void call<{ status: Req['status'] }>(csrf, `/api/requests/${saved.id}`)
+          .then((r) => setReq({ ...saved, status: r.status }))
+          .catch((err) => {
+            // The server says it does not know the request: forget it. No network: keep it on screen as saved.
+            if ((err as { api?: boolean }).api) localStorage.removeItem('gb-req');
+            else setReq(saved);
+          });
+    } catch {
+      localStorage.removeItem('gb-req');
+    }
+    setReqLoaded(true);
+  }, [csrf]);
+  useEffect(() => {
+    if (!reqLoaded) return;
+    if (req && OPEN.includes(req.status)) localStorage.setItem('gb-req', JSON.stringify(req));
+    else localStorage.removeItem('gb-req');
+  }, [req, reqLoaded]);
+
   // While a request is open, ask the server for its state every two seconds (FR-17).
   const reqId = req && OPEN.includes(req.status) ? req.id : null;
   useEffect(() => {
@@ -239,7 +275,7 @@ export function GateApp(props: {
             outcome: 'ALLOW',
             reason: company ? 'REG_ACTIVE_OK' : 'UNKNOWN_ASK',
             flagged: !company,
-            alreadyInside: inside.some((v) => v.plate === norm),
+            alreadyInside: await insideWithQueue(norm),
             company: company ? { id: '', name: company } : null,
             usage: { buildingInside: count?.inside ?? 0, totalBays: count?.bays ?? 0 },
           },
@@ -338,12 +374,16 @@ export function GateApp(props: {
         setBusy(false);
         return;
       }
-      await store.enqueue({
-        ...base,
-        ...extra,
-        direction: kind === 'OUT' ? 'OUT' : 'IN',
-        kind: kind === 'AWAY' ? 'refusal' : 'event',
-      });
+      // A second tap on the same direction would queue a duplicate that the server records as a sync issue.
+      const norm = plateText.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const already = kind !== 'AWAY' && (await insideWithQueue(norm)) === (kind === 'IN');
+      if (!already)
+        await store.enqueue({
+          ...base,
+          ...extra,
+          direction: kind === 'OUT' ? 'OUT' : 'IN',
+          kind: kind === 'AWAY' ? 'refusal' : 'event',
+        });
       await refreshQueue();
       setOnline(false);
       setMsg({ text: L('offlineSaved'), kind: 'ok' });
@@ -426,6 +466,7 @@ export function GateApp(props: {
   async function leave() {
     // Nothing readable stays on the phone after sign-out.
     await store.wipeCache();
+    localStorage.removeItem('gb-req');
     if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
   }
 

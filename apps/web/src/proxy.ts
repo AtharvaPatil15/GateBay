@@ -35,6 +35,9 @@ export function proxy(request: NextRequest): NextResponse {
   headers.set('Content-Security-Policy', csp);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set('Content-Security-Policy', csp);
+  // Read when the request arrives, not when the image is built, so a container built without APP_URL still sends it.
+  if (process.env.NODE_ENV === 'production' && (process.env.APP_URL ?? '').startsWith('https:'))
+    response.headers.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
   return response;
 }
 

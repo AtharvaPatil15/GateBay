@@ -113,6 +113,17 @@ export default async function Settings({
                 'A vehicle still inside after this is recorded as out',
               )}
             </div>
+            <div className="row cols">
+              {num(
+                's-window',
+                'Approval stays valid for (minutes)',
+                'approvalWindowMinutes',
+                s.approvalWindowMinutes,
+                15,
+                1440,
+                'How long a visitor can still be let in after a company says yes',
+              )}
+            </div>
             <button className="btn primary" type="submit">
               Save settings
             </button>

@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { generateTestWorld } from '@gatebay/seed';
 import { deviceKeyHmac, hashPassword, newToken } from '@gatebay/shared';
 import { seedIfEmpty } from '../packages/db/src/seed-apply';
@@ -47,4 +48,5 @@ export async function seedLocal(): Promise<void> {
   );
 }
 
-if (import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, '/')}`) await seedLocal();
+// Runs when started directly (npm run db:seed), on Windows and Linux alike; not when dev.ts imports it.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await seedLocal();

@@ -30,6 +30,7 @@ const valid = {
   smsAfterMinutes: 2,
   hardTimeoutMinutes: 30,
   autoCloseHours: 18,
+  approvalWindowMinutes: 120,
 };
 
 beforeAll(async () => {
@@ -71,6 +72,8 @@ describe('settings', () => {
     for (const bad of [
       { ...valid, totalBays: -1 },
       { ...valid, autoCloseHours: 5 },
+      { ...valid, approvalWindowMinutes: 14 },
+      { ...valid, approvalWindowMinutes: 1441 },
       { ...valid, escalationMinutes: 0 },
       { ...valid, quotaMode: 'NEVER' },
       { ...valid, escalationMinutes: 10, hardTimeoutMinutes: 10 },

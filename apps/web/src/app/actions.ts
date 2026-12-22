@@ -296,6 +296,7 @@ export async function saveSettingsAction(f: FormData): Promise<void> {
       smsAfterMinutes: n('smsAfterMinutes'),
       hardTimeoutMinutes: n('hardTimeoutMinutes'),
       autoCloseHours: n('autoCloseHours'),
+      approvalWindowMinutes: n('approvalWindowMinutes'),
     });
     return 'saved';
   });

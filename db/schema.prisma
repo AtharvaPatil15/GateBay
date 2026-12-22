@@ -124,6 +124,7 @@ model building {
   sms_after_minutes      Int                    @default(2)
   hard_timeout_minutes   Int                    @default(30)
   auto_close_hours       Int                    @default(18)
+  approval_window_minutes Int                   @default(180)
   photo_retention_days   Int                    @default(30)
   event_retention_months Int                    @default(12)
   notify_channels        notification_channel[] @default([INBOX, EMAIL, SMS])

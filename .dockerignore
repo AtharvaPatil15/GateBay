@@ -1,15 +1,15 @@
-node_modules
+# Patterns need **/ to match in every folder, not only at the root.
 **/node_modules
-.next
 **/.next
-.git
-.env
-.env.*
-!.env.example
-.local
-coverage
-test-results
-playwright-report
+**/.git
+**/.env
+**/.env.*
+!**/.env.example
+**/.local
+**/coverage
+**/test-results
+**/playwright-report
+**/*.log
+**/*.tsbuildinfo
 docs
 e2e
-*.log
