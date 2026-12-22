@@ -21,5 +21,11 @@ export default defineConfig({
     // The database tests share one fixture world, so test files run one after another.
     fileParallelism: false,
     testTimeout: 20000,
+    // The decision engine must keep every branch covered (doc 07 section 3). Run with `npm run test:coverage`.
+    coverage: {
+      provider: 'v8',
+      include: ['packages/decision/src/**/*.ts'],
+      thresholds: { branches: 100, lines: 100, functions: 100, statements: 100 },
+    },
   },
 });
