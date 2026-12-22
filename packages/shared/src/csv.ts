@@ -40,3 +40,17 @@ export function parseCsv(text: string, opts: { maxRows?: number } = {}): string[
   if (field !== '' || row.length > 0) endRow();
   return rows;
 }
+
+/**
+ * One cell of CSV output. A cell that starts with =, +, - or @ (or a tab or carriage return) would run as a
+ * formula when the file is opened in a spreadsheet, so it gets a leading apostrophe. Quotes are doubled and the
+ * cell is quoted when it holds a comma, quote or line break.
+ */
+export function csvCell(value: string | number | boolean | Date | null | undefined): string {
+  let s = value instanceof Date ? value.toISOString() : value == null ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export const csvRow = (cells: (string | number | boolean | Date | null | undefined)[]): string =>
+  cells.map(csvCell).join(',');

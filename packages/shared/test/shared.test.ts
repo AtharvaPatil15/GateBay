@@ -9,6 +9,8 @@ import {
   newOtpCode,
   newToken,
   normalisePlate,
+  csvCell,
+  csvRow,
   parseCsv,
   safeEqual,
   verifyPassword,
@@ -119,5 +121,34 @@ describe('parseCsv', () => {
   it('rejects an unterminated quote and too many rows', () => {
     expect(() => parseCsv('a,"b')).toThrow('unterminated_quote');
     expect(() => parseCsv('1\n2\n3\n', { maxRows: 2 })).toThrow('too_many_rows');
+  });
+});
+
+describe('csvCell and csvRow', () => {
+  it.each([
+    ['=1+1', "'=1+1"],
+    ['+cmd', "'+cmd"],
+    ['-2', "'-2"],
+    ['@SUM(A1)', "'@SUM(A1)"],
+    ['\tTAB', "'\tTAB"],
+    ['plain', 'plain'],
+    ['a,b', '"a,b"'],
+    ['say "hi"', '"say ""hi"""'],
+    ['two\nlines', '"two\nlines"'],
+    ['=x,y', `"'=x,y"`],
+  ])('%j becomes %j', (input, expected) => {
+    expect(csvCell(input)).toBe(expected);
+  });
+
+  it('formats numbers, booleans, dates, null and undefined', () => {
+    expect(csvCell(7)).toBe('7');
+    expect(csvCell(true)).toBe('true');
+    expect(csvCell(new Date('2026-12-22T10:00:00Z'))).toBe('2026-12-22T10:00:00.000Z');
+    expect(csvCell(null)).toBe('');
+    expect(csvCell(undefined)).toBe('');
+  });
+
+  it('joins a row', () => {
+    expect(csvRow(['MH12AB1234', 'Acme, Ltd', '=bad'])).toBe(`MH12AB1234,"Acme, Ltd",'=bad`);
   });
 });
