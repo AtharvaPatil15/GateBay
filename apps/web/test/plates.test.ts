@@ -75,11 +75,12 @@ describe('reading a photo', () => {
   });
 
   it('a reader that is down, slow or broken is a normal answer, never an error', async () => {
+    let w = 660; // a different picture each time: in a sandbox the reader's answer for one picture is remembered
     for (const why of ['down', 'timeout', 'bad_answer', 'not_configured'] as const) {
       answer = async () => {
         throw new ReaderUnavailable(why);
       };
-      const r = await plates.read(guard, await photo());
+      const r = await plates.read(guard, await photo(w++, 480));
       expect(r.status).toBe('unavailable');
       expect(r.candidates).toEqual([]);
     }
@@ -87,14 +88,14 @@ describe('reading a photo', () => {
 
   it('a photo with no plate in it says so', async () => {
     answer = async () => [];
-    expect((await plates.read(guard, await photo())).status).toBe('none');
+    expect((await plates.read(guard, await photo(670, 480))).status).toBe('none');
   });
 
   it('a bug in the reader is still a bug, not a quiet "unavailable"', async () => {
     answer = async () => {
       throw new TypeError('boom');
     };
-    await expect(plates.read(guard, await photo())).rejects.toThrow('boom');
+    await expect(plates.read(guard, await photo(671, 480))).rejects.toThrow('boom');
   });
 
   it('only a guard or the manager can read plates', async () => {
@@ -236,5 +237,47 @@ describe('the reader client', () => {
     await expect(
       new HttpPlateReader('http://r', 500, ok({ nope: 1 }) as typeof fetch).read(img),
     ).rejects.toMatchObject({ why: 'bad_answer' });
+  });
+});
+
+describe('limits on the reader (known issue 39)', () => {
+  it('in a sandbox the same sample photo is stored once and the reader is asked once', async () => {
+    const sandboxGuard = { ...guard, sandbox: true } as AuthContext;
+    let calls = 0;
+    answer = async () => {
+      calls++;
+      return [{ text: 'MH12AB1234', confidence: 0.9 }];
+    };
+    const img = await photo(641, 481);
+    const before = (await readdir(join(dir, 'building', ID.buildingA)).catch(() => [])).length;
+    const a = await plates.read(sandboxGuard, img);
+    const b = await plates.read(sandboxGuard, img);
+    const c = await plates.read(sandboxGuard, img);
+    expect([a.status, b.status, c.status]).toEqual(['ok', 'ok', 'ok']);
+    expect(calls).toBe(1);
+    const after = (await readdir(join(dir, 'building', ID.buildingA))).length;
+    expect(after - before).toBe(1);
+    // three reads are still three records, each confirmed on its own
+    expect(new Set([a.plateReadId, b.plateReadId, c.plateReadId]).size).toBe(3);
+  });
+
+  it('at most two photos are read at once; the rest are told to type the plate', async () => {
+    const limited = new PlateService(
+      f.db,
+      new EncryptedFileStore(dir, f.config.APP_SECRET),
+      reader,
+    );
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    answer = async () => {
+      await gate;
+      return [{ text: 'MH12AB1234', confidence: 0.9 }];
+    };
+    const imgs = await Promise.all([photo(650, 480), photo(651, 480), photo(652, 480)]);
+    const pending = imgs.map((i) => limited.read(guard, i));
+    await new Promise((r) => setTimeout(r, 400));
+    release();
+    const out = (await Promise.all(pending)).map((r) => r.status).sort();
+    expect(out).toEqual(['ok', 'ok', 'unavailable']);
   });
 });

@@ -1,6 +1,6 @@
 import { imageKey, type Db, type ImageStore } from '@gatebay/db';
 import { AppError, forbidden, invalid, normalisePlate } from '@gatebay/shared';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
 import { MemoryThrottle } from './throttle';
@@ -25,6 +25,11 @@ export class PlateService {
   // Each photo costs a decode, a file write and a reader run: 20 a minute per user, 120 a minute per building.
   private readonly perUser = new MemoryThrottle(20, 60_000);
   private readonly perBuilding = new MemoryThrottle(120, 60_000);
+  /** Reader calls in flight at once: the reader has no queue of its own, so extra photos wait for the guard to type. */
+  private static readonly MAX_IN_FLIGHT = 2;
+  private inFlight = 0;
+  /** What the reader said about each demo sample photo (only the twelve samples exist), so a repeat costs nothing. */
+  private readonly sampleAnswers = new Map<string, PlateCandidate[]>();
 
   constructor(
     private readonly db: Db,
@@ -43,7 +48,15 @@ export class PlateService {
     this.perBuilding.fail(bk);
     const image = await prepareImage(upload);
     const id = randomUUID();
-    const key = imageKey(auth.buildingId, id);
+    // In a demo sandbox only the twelve sample photos are accepted, so the stored file is named after the photo's own
+    // hash: a sandbox holds at most twelve files however often the guard presses the button.
+    const sampleHash = auth.sandbox ? createHash('sha256').update(upload).digest('hex') : null;
+    const key = imageKey(
+      auth.buildingId,
+      sampleHash
+        ? `${sampleHash.slice(0, 8)}-${sampleHash.slice(8, 12)}-4${sampleHash.slice(13, 16)}-8${sampleHash.slice(17, 20)}-${sampleHash.slice(20, 32)}`
+        : id,
+    );
     await this.db.withContext(toTenant(auth), async (tx) => {
       const b = await tx.building.findFirstOrThrow({ select: { photo_retention_days: true } });
       await tx.$executeRaw`INSERT INTO plate_read (id, building_id, image_key, delete_after)
@@ -53,11 +66,21 @@ export class PlateService {
     await this.store.put(key, image);
 
     let candidates: PlateCandidate[];
-    try {
-      candidates = await this.reader.read(image);
-    } catch (e) {
-      if (!(e instanceof ReaderUnavailable)) throw e;
-      return { status: 'unavailable', plateReadId: id, candidates: [] };
+    const cached = sampleHash ? this.sampleAnswers.get(sampleHash) : undefined;
+    if (cached) candidates = cached;
+    else {
+      if (this.inFlight >= PlateService.MAX_IN_FLIGHT)
+        return { status: 'unavailable', plateReadId: id, candidates: [] };
+      this.inFlight++;
+      try {
+        candidates = await this.reader.read(image);
+        if (sampleHash) this.sampleAnswers.set(sampleHash, candidates);
+      } catch (e) {
+        if (!(e instanceof ReaderUnavailable)) throw e;
+        return { status: 'unavailable', plateReadId: id, candidates: [] };
+      } finally {
+        this.inFlight--;
+      }
     }
     const top = candidates[0];
     if (top) {

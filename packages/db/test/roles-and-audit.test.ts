@@ -253,6 +253,80 @@ describe('definer functions (paths with no tenant context)', () => {
   });
 });
 
+/**
+ * Known issue 46: app_definer reads (and in places writes) across tenants, and each of its functions has to scope
+ * itself. Adding a function to that role is therefore a security decision: this list makes it a deliberate one.
+ */
+const DEFINER_FUNCTIONS = [
+  'accept_invitation',
+  'app_manages_user',
+  'approval_public',
+  'auth_lookup_user',
+  'building_create_occupancy',
+  'create_password_reset',
+  'demo_create_sandbox',
+  'demo_device_of',
+  'demo_is_paused',
+  'demo_live_count',
+  'demo_outbox',
+  'demo_set_paused',
+  'demo_target',
+  'demo_use_invite',
+  'ensure_building_occupancy',
+  'gate_commit',
+  'gate_facts',
+  'gate_refuse',
+  'invite_user',
+  'membership_audit',
+  'otp_attempt',
+  'pass_create',
+  'pass_public',
+  'pass_resolve_code',
+  'pass_revoke',
+  'request_cancel',
+  'request_create',
+  'request_decide',
+  'request_may_answer',
+  'request_recipients',
+  'request_revoke',
+  'reset_password',
+  'resolve_approval_token',
+  'resolve_auth_token',
+  'resolve_device',
+  'resolve_pass_token',
+  'resolve_session',
+  'resolve_sync_issue',
+  'revoke_device',
+  'session_touch',
+  'set_user_status',
+];
+
+describe('the functions owned by app_definer (known issue 46)', () => {
+  it('are exactly the reviewed list, all SECURITY DEFINER with a fixed search_path', async () => {
+    const { rows } = await admin.query<{ proname: string; secdef: boolean; cfg: string[] | null }>(
+      `SELECT p.proname, p.prosecdef AS secdef, p.proconfig AS cfg FROM pg_proc p
+        WHERE p.proowner = 'app_definer'::regrole ORDER BY p.proname`,
+    );
+    expect(rows.map((r) => r.proname)).toEqual([...DEFINER_FUNCTIONS].sort());
+    for (const r of rows) {
+      expect(r.secdef, r.proname).toBe(true);
+      expect(
+        r.cfg?.some((c) => c.startsWith('search_path=')),
+        r.proname,
+      ).toBe(true);
+    }
+  });
+
+  it('cannot be called by PUBLIC (trigger functions cannot be called directly at all)', async () => {
+    const { rows } = await admin.query<{ proname: string }>(
+      `SELECT p.proname FROM pg_proc p
+        WHERE p.proowner = 'app_definer'::regrole AND p.prorettype <> 'trigger'::regtype
+          AND (p.proacl IS NULL OR EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))`,
+    );
+    expect(rows.map((r) => r.proname)).toEqual([]);
+  });
+});
+
 describe('deleting a sandbox', () => {
   it('app_worker removes everything under it and leaves the audit log and the other sandbox alone', async () => {
     await worker.query(`DELETE FROM sandbox WHERE id = $1`, [ID.sandboxA]);

@@ -37,14 +37,18 @@ export async function requireAuth(roles?: Role[]): Promise<AuthContext> {
 }
 
 /**
- * The address used for rate limits, or undefined when none can be trusted. X-Forwarded-For is a client-written header
- * unless a proxy you control overwrites it, so it is read only when TRUSTED_PROXY=true, and then the last entry
- * (added by that proxy) is used. Without it the per-IP limit is skipped and the per-email limits still apply;
- * a shared fallback key would let one client lock everyone out.
+ * The address used for rate limits, or undefined when none can be trusted. Forwarding headers are written by the
+ * client unless a proxy you control overwrites them, so they are read only when TRUSTED_PROXY=true. With
+ * CLIENT_IP_HEADER set, that header is used (the one a CDN or host sets to the real client address); otherwise the
+ * last X-Forwarded-For entry, which is the one the proxy added. Without a trusted proxy there is no address: the
+ * per-address limits are then skipped (sign-in falls back to one shared ceiling, and the demo to its global cap).
+ * That is acceptable on a developer machine; in production a demo is refused at start (see config.ts).
  */
 export async function clientIp(): Promise<string | undefined> {
-  if (services().config.TRUSTED_PROXY !== 'true') return undefined;
+  const cfg = services().config;
+  if (cfg.TRUSTED_PROXY !== 'true') return undefined;
   const h = await headers();
+  if (cfg.CLIENT_IP_HEADER) return h.get(cfg.CLIENT_IP_HEADER)?.split(',')[0]?.trim() || undefined;
   const parts = (h.get('x-forwarded-for') ?? '')
     .split(',')
     .map((x) => x.trim())

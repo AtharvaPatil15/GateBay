@@ -85,6 +85,26 @@ describe('entry check', () => {
     });
   });
 
+  it('the pause switch stops new sandboxes at once, and starting again works after it is lifted', async () => {
+    await fx.admin.query(`SELECT demo_set_paused(true)`);
+    try {
+      expect(await demo.isPaused()).toBe(true);
+      await expect(
+        demo.start({
+          invite: DemoService.makeInvite(fx.config.APP_SECRET, 1),
+          ip: '198.51.100.60',
+        }),
+      ).rejects.toMatchObject({ code: 'demo_paused' });
+    } finally {
+      await fx.admin.query(`SELECT demo_set_paused(false)`);
+    }
+    expect(await demo.isPaused()).toBe(false);
+    await demo.start({
+      invite: DemoService.makeInvite(fx.config.APP_SECRET, 1),
+      ip: '198.51.100.61',
+    });
+  });
+
   it('one owner invitation stops working after five uses (known issue 48)', async () => {
     const inv = DemoService.makeInvite(fx.config.APP_SECRET, 1);
     for (let i = 0; i < 5; i++) await demo.start({ invite: inv, ip: `198.51.100.${40 + i}` });

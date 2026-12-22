@@ -137,6 +137,10 @@ export class DemoService {
     return grouped ? hmac(this.cfg.APP_SECRET, `demo-bucket:${grouped}`).slice(0, 24) : null;
   }
 
+  isPaused(): Promise<boolean> {
+    return this.db.demo.isPaused();
+  }
+
   /** Creates a sandbox and signs the visitor in as the guard. */
   async start(input: {
     challenge?: string;
@@ -145,6 +149,8 @@ export class DemoService {
     ip: string | undefined;
   }): Promise<{ token: string; expiresAt: Date; role: string }> {
     if (!this.enabled) throw new AppError('not_found', 404);
+    if (await this.db.demo.isPaused())
+      throw new AppError('demo_paused', 503, 'The demo is paused for now. Try again later.');
     const invited = this.inviteOk(input.invite);
     if (invited) {
       const ok = await this.db.demo.useInvite(

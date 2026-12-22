@@ -36,6 +36,8 @@ export interface DemoApi {
     invited: boolean,
     caps: DemoCaps,
   ): Promise<{ outcome: 'ok' | 'global_cap' | 'bucket_cap'; sandboxId: string | null }>;
+  /** True while the owner has paused new sandboxes (`npm run demo:pause -- on`). */
+  isPaused(): Promise<boolean>;
   /** Counts one use of an owner invitation (by hash). False once it has been used `max` times. */
   useInvite(hash: string, max: number): Promise<boolean>;
   /** Is this session a sandbox session? Also keeps the sandbox alive. */
@@ -59,6 +61,10 @@ export function demoApi(db: PrismaClient): DemoApi {
           ${caps.idleHours}::int, ${caps.totalHours}::int)`;
       const r = rows[0];
       return { outcome: (r?.outcome ?? 'global_cap') as 'ok', sandboxId: r?.out_sandbox ?? null };
+    },
+    async isPaused() {
+      const rows = await db.$queryRaw<{ p: boolean }[]>`SELECT demo_is_paused() AS p`;
+      return rows[0]?.p === true;
     },
     async useInvite(hash, max) {
       const rows = await db.$queryRaw<

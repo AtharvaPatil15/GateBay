@@ -89,7 +89,7 @@ Legend: done, partial, open.
 - Roles and definer functions: done. Two broad policies, `demo_definer_read` and `demo_definer_insert`, let every `app_definer` function read and write sandbox rows (known issue 46).
 - Audit log permissions: done (test). Retention role may delete only a deleted building's rows when a marker exists (known issue 44).
 - Encryption at rest and TLS: **open** until a host exists. Photos are encrypted by the app before they are stored.
-- Private image bucket with short signed URLs: **partial**. Photos are stored in an encrypted local store and served through an authorised route; there is no object storage or signed URL yet.
+- Private image bucket with short signed URLs: **partial**. Photos are stored in an encrypted local store; nothing in the app reads a stored photo back (no viewer exists), they are written and deleted only. There is no object storage or signed URL yet.
 - Retention jobs with a test: done.
 
 **Application**

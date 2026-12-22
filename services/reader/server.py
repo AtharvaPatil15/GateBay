@@ -9,6 +9,7 @@ candidates back. It listens on 127.0.0.1 only, keeps nothing, and logs no plate 
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -17,9 +18,14 @@ from engine import Engine  # noqa: E402
 MAX_BYTES = 3 * 1024 * 1024
 ENGINE = Engine()
 NAME = ENGINE.describe()
+# One read at a time. A second request while one runs is told to come back (503) instead of piling up threads
+# that each hold a decoded image and an engine run.
+BUSY = threading.BoundedSemaphore(1)
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 10  # seconds a client may take to send its request; a slow sender is cut off
+
     def _send(self, code: int, body: dict):
         data = json.dumps(body).encode()
         self.send_response(code)
@@ -37,10 +43,14 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > MAX_BYTES:
             return self._send(413, {"error": "bad_size"})
+        if not BUSY.acquire(blocking=False):
+            return self._send(503, {"error": "busy"})
         try:
             self._send(200, {"candidates": ENGINE.read(self.rfile.read(n)), "engine": NAME})
         except Exception:  # the image is bad or the engine failed; say nothing more
             self._send(422, {"error": "unreadable"})
+        finally:
+            BUSY.release()
 
     def log_message(self, *args):  # no access log: nothing about plates in a log
         pass

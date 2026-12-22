@@ -123,3 +123,11 @@ describe('known issue 48: invitation uses are counted in the database', () => {
     await admin.query(`DELETE FROM demo_invite_use WHERE invite_hash=$1`, [h]);
   });
 });
+
+describe('known issue 41: the demo pause switch', () => {
+  it('can be read by the web role but only flipped by the migration role', async () => {
+    expect((await app.query(`SELECT demo_is_paused() AS p`)).rows[0].p).toBe(false);
+    await expect(app.query(`SELECT demo_set_paused(true)`)).rejects.toThrow(/permission denied/);
+    await expect(app.query(`SELECT * FROM demo_control`)).rejects.toThrow(/permission denied/);
+  });
+});

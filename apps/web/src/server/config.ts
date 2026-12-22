@@ -9,6 +9,12 @@ const schema = z.object({
   NOTIFY_MODE: z.literal('fake').default('fake'),
   // Set to 'true' only when a proxy you control sits in front and overwrites X-Forwarded-For.
   TRUSTED_PROXY: z.enum(['true', 'false']).default('false'),
+  // Optional: the header the proxy or CDN sets to the real client address (for example cf-connecting-ip or
+  // fly-client-ip). Used instead of the last X-Forwarded-For entry, which behind a CDN is the CDN's own address.
+  CLIENT_IP_HEADER: z
+    .string()
+    .regex(/^[a-z0-9-]{1,40}$/i, 'must be a header name')
+    .optional(),
   // Plate photos: encrypted files in this folder, and the optional reader service (ADR-007, FR-26 to FR-28).
   IMAGE_DIR: z.string().default('.local/images'),
   READER_URL: z.string().url().default('http://127.0.0.1:8090'),
@@ -36,6 +42,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   ) {
     throw new Error(
       'Invalid configuration: DEMO_RESERVED must be smaller than DEMO_MAX_SANDBOXES, or nobody except invitees could start a demo.',
+    );
+  }
+  // A public demo with no way to tell visitors apart would put them all in one bucket: one script could fill every
+  // slot (known issues 15, 42, 52). In production the demo therefore needs a proxy that supplies the client address.
+  if (
+    parsed.data.NODE_ENV === 'production' &&
+    parsed.data.DEMO_MODE === 'true' &&
+    parsed.data.TRUSTED_PROXY !== 'true'
+  ) {
+    throw new Error(
+      'Invalid configuration: DEMO_MODE=true in production needs TRUSTED_PROXY=true, so each visitor has an address for the per-client limits.',
     );
   }
   if (parsed.data.NODE_ENV === 'production' && parsed.data.APP_SECRET === DEV_SECRET) {

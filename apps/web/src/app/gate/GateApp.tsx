@@ -146,6 +146,11 @@ export function GateApp(props: {
     const r = await store.flush(csrf);
     await refreshQueue();
     if (r.signedOut) {
+      // The server no longer accepts this session (signed out elsewhere, expired, or the device was revoked): the saved
+      // plate list goes now, not at the next sign-out (PRD FR-13). Unsent events stay for the same person's next sign-in.
+      await store.wipeCache();
+      cache.current = null;
+      localStorage.removeItem('gb-req');
       setMsg({ text: t(lang, 'err_unauthenticated'), kind: 'err' });
       return;
     }

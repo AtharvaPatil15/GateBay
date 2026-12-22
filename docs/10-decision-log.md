@@ -231,3 +231,14 @@ This pass fixed, reduced or closed 16 known issues: 10, 11, 14, 16, 24, 25, 26 (
 - **HSTS is set per request in `proxy.ts`.** A header read from `APP_URL` in `next.config.ts` is frozen at build time, so an image built without it would never send it.
 - **Offline queue: skip only true duplicates.** A tap is dropped only when the newest queued event for the plate already goes the same way; the cached inside list is never used to drop an event.
 - **Not done, with reasons.** 21 (quarantine path for a revoked device), 37 (link a photo read to its gate event: touches the decision-critical record path, tests first), 39 (key id in stored photos, reader concurrency), 41 (demo reset and pause), 13 (platform console), 17 (session bound to device proof), 46 (narrower sandbox policies). Each is listed as open.
+
+## ADR-023 · Second known-issues pass: advice from a separate review
+
+An independent review of the ten open gaps (known issues 12, 13, 15, 17, 21, 32, 37, 39, 41, 46, 47) was followed where it held up. Choices:
+
+- **A public demo must have a client address (supersedes ADR-019 item 1 for production).** With no trusted proxy every visitor shares one bucket, so one script could fill every sandbox slot. Production with `DEMO_MODE=true` and `TRUSTED_PROXY` unset now refuses to start. `CLIENT_IP_HEADER` names the header a CDN or host sets.
+- **Pause switch (adds to ADR-019).** A one-row table read through a definer function, flipped only by the migration role through `npm run demo:pause`, so a web bug cannot flip it.
+- **Reader and sandbox photos.** Sandbox photos are named after their hash (at most twelve files per sandbox), the reader's answer for a sample is remembered, two reads at most run at once, and the reader serves one request at a time. This closes a disk and CPU exhaustion path through the public demo.
+- **Definer role pinned by a test.** Not narrowed: its design is wide reads with function-level scoping. The test makes adding a function a deliberate act.
+- **Offline plate list wiped on rejection (FR-13).** Unsent events are kept.
+- **Deferred with a written design (do before a real deployment):** database-backed limits (12, 47, would supersede ADR-022 bullet 1), a platform-admin console (13), session binding to a device key (17, ADR-010 addendum), quarantine of a revoked device's events (21), photo viewer, event link and key id (37, 39), definer functions for notification insert (32, would supersede ADR-022 'insert kept').

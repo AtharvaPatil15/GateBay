@@ -16,6 +16,7 @@ export default async function Demo({
   const auth = await currentAuth();
   if (auth?.sandbox) redirect('/');
   const q = await searchParams;
+  const paused = await services().demo.isPaused();
   return (
     <Gate
       title="Try GateBay"
@@ -28,7 +29,13 @@ export default async function Demo({
         </li>
         <li>Switch to that company&apos;s admin, approve it, and switch back to let the car in.</li>
       </ul>
-      <StartDemo {...(q.invite ? { invite: q.invite } : {})} />
+      {paused ? (
+        <p className="msg err" role="status">
+          The demo is paused for now. Please try again later.
+        </p>
+      ) : (
+        <StartDemo {...(q.invite ? { invite: q.invite } : {})} />
+      )}
       <div className="links">
         <Link href="/demo/docs">Architecture and docs</Link>
         <Link href="/login">Sign in</Link>

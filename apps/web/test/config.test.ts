@@ -21,3 +21,24 @@ describe('configuration', () => {
     ).not.toThrow();
   });
 });
+
+describe('production demo needs a proxy address (known issue 15)', () => {
+  const prod = { ...base, NODE_ENV: 'production', DEMO_MODE: 'true' };
+  it('refuses to start a public demo without a trusted proxy', () => {
+    expect(() => loadConfig(prod)).toThrow(/TRUSTED_PROXY=true/);
+    expect(() => loadConfig({ ...prod, TRUSTED_PROXY: 'false' })).toThrow(/TRUSTED_PROXY=true/);
+  });
+  it('starts with a trusted proxy, with or without a client-address header', () => {
+    expect(() => loadConfig({ ...prod, TRUSTED_PROXY: 'true' })).not.toThrow();
+    expect(() =>
+      loadConfig({ ...prod, TRUSTED_PROXY: 'true', CLIENT_IP_HEADER: 'cf-connecting-ip' }),
+    ).not.toThrow();
+  });
+  it('does not touch development or a non-demo production', () => {
+    expect(() => loadConfig({ ...base, DEMO_MODE: 'true' })).not.toThrow();
+    expect(() => loadConfig({ ...base, NODE_ENV: 'production' })).not.toThrow();
+  });
+  it('rejects a header name that is not one', () => {
+    expect(() => loadConfig({ ...base, CLIENT_IP_HEADER: 'x y;z' })).toThrow(/header name/);
+  });
+});
