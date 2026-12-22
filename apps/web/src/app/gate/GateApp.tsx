@@ -203,7 +203,12 @@ export function GateApp(props: {
       const saved = JSON.parse(localStorage.getItem('gb-req') ?? 'null') as Req | null;
       if (saved && typeof saved.id === 'string' && OPEN.includes(saved.status))
         void call<{ status: Req['status'] }>(csrf, `/api/requests/${saved.id}`)
-          .then((r) => setReq({ ...saved, status: r.status }))
+          .then((r) => {
+            // Answered while the page was away: the next check of that plate finds the answer by itself, so the
+            // card is not brought back next to a fresh result.
+            if (OPEN.includes(r.status)) setReq({ ...saved, status: r.status });
+            else localStorage.removeItem('gb-req');
+          })
           .catch((err) => {
             // The server says it does not know the request: forget it. No network: keep it on screen as saved.
             if ((err as { api?: boolean }).api) localStorage.removeItem('gb-req');
