@@ -46,7 +46,11 @@ async function call<T>(csrf: string, path: string, body?: unknown): Promise<T> {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
+  if (!res.ok)
+    throw Object.assign(new Error(json?.error?.code ?? 'generic'), {
+      api: true,
+      status: res.status,
+    });
   return json as T;
 }
 
@@ -127,6 +131,15 @@ export function GateApp(props: {
     return now;
   }
 
+  /** The server no longer accepts this session: the saved plate list and saved request go now (PRD FR-13). Unsent events stay. */
+  const dropSavedData = useCallback(async () => {
+    await store.wipeCache();
+    cache.current = null;
+    localStorage.removeItem('gb-req');
+    setInside([]);
+    setMsg({ text: t(lang, 'err_unauthenticated'), kind: 'err' });
+  }, [lang]);
+
   const refreshInside = useCallback(async () => {
     try {
       const [i, b] = await Promise.all([
@@ -136,22 +149,19 @@ export function GateApp(props: {
       setInside(i.inside);
       setCount({ inside: b.inside, bays: b.totalBays });
       setOnline(true);
-    } catch {
-      setOnline(false);
+    } catch (e) {
+      if ((e as { status?: number }).status === 401) await dropSavedData();
+      else setOnline(false);
     }
-  }, [csrf]);
+  }, [csrf, dropSavedData]);
 
   const sync = useCallback(async () => {
     const dropped = await store.dropExpired();
     const r = await store.flush(csrf);
     await refreshQueue();
     if (r.signedOut) {
-      // The server no longer accepts this session (signed out elsewhere, expired, or the device was revoked): the saved
-      // plate list goes now, not at the next sign-out (PRD FR-13). Unsent events stay for the same person's next sign-in.
-      await store.wipeCache();
-      cache.current = null;
-      localStorage.removeItem('gb-req');
-      setMsg({ text: t(lang, 'err_unauthenticated'), kind: 'err' });
+      // Signed out elsewhere, expired, or the device was revoked. Unsent events stay for the same person's next sign-in.
+      await dropSavedData();
       return;
     }
     const lost = dropped + r.rejected.length;
@@ -161,7 +171,7 @@ export function GateApp(props: {
     } else if (!r.failed && r.sent > 0) setMsg({ text: t(lang, 'synced'), kind: 'ok' });
     if (r.sent > 0) void refreshInside();
     setOnline(!r.failed);
-  }, [csrf, lang, refreshInside, refreshQueue]);
+  }, [csrf, lang, refreshInside, refreshQueue, dropSavedData]);
 
   // Startup: remembered language and gate, the service worker, the saved plate list, then the first sync.
   useEffect(() => {
