@@ -33,7 +33,6 @@ model access_request {
   user_access_request_created_by_guardTouser user?            @relation("access_request_created_by_guardTouser", fields: [created_by_guard], references: [id], onUpdate: NoAction)
   user_access_request_decided_byTouser       user?            @relation("access_request_decided_byTouser", fields: [decided_by], references: [id], onUpdate: NoAction)
   approval_token                             approval_token[]
-  gate_event                                 gate_event?
   notification                               notification[]
 
   @@unique([id, building_id])
@@ -166,7 +165,7 @@ model company {
   updated_at        DateTime           @default(now()) @db.Timestamptz(6)
   access_request    access_request[]
   building          building           @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  company_occupancy company_occupancy?
+  company_occupancy company_occupancy[]
   csv_import        csv_import[]
   gate_event        gate_event[]
   membership        membership[]
@@ -245,7 +244,6 @@ model gate_event {
   updated_at        DateTime         @default(now()) @db.Timestamptz(6)
   company_id        String?          @db.Uuid
   company_counted   Boolean          @default(false)
-  access_request    access_request?  @relation(fields: [access_request_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
   building          building         @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   company           company?         @relation(fields: [company_id, building_id], references: [id, building_id], onDelete: SetNull, onUpdate: NoAction)
   guard_device      guard_device?    @relation(fields: [device_id], references: [id], onUpdate: NoAction)

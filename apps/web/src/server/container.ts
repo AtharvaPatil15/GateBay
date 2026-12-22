@@ -4,6 +4,7 @@ import { AuthService } from './auth/service';
 import { loadConfig, type Config } from './config';
 import { DirectoryService } from './directory';
 import { FleetService } from './fleet';
+import { GateService } from './gate';
 import { createMailer, type FakeMailer } from './mail';
 
 export interface Services {
@@ -12,6 +13,7 @@ export interface Services {
   mailer: FakeMailer;
   auth: AuthService;
   fleet: FleetService;
+  gate: GateService;
   directory: DirectoryService;
 }
 
@@ -29,6 +31,7 @@ export function services(): Services {
       mailer,
       auth: new AuthService({ db, config, mailer }),
       fleet: new FleetService(db),
+      gate: new GateService(db),
       directory: new DirectoryService(db),
     };
   }

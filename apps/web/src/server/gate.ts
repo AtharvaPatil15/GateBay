@@ -1,0 +1,373 @@
+import type { Db, Tx } from '@gatebay/db';
+import { dbErrorCode } from '@gatebay/db';
+import { decide, type Basis, type Facts, type Result } from '@gatebay/decision';
+import { forbidden, invalid, normalisePlate } from '@gatebay/shared';
+import { z } from 'zod';
+import { toTenant, type AuthContext } from './auth/types';
+
+/** An offline device may send events up to this old (PRD FR-13). The database enforces the same limit. */
+export const BATCH_MAX = 200;
+
+const uuid = z.string().uuid();
+const plateText = z.string().min(1).max(40);
+
+/** What the guard screen shows after a lookup. The engine's answer plus the context needed to act on it. */
+export interface Lookup {
+  plate: string;
+  outcome: Result['outcome'];
+  reason: Result['reason'];
+  flagged: boolean;
+  alreadyInside: boolean;
+  basis: Basis | null;
+  company: { id: string; name: string } | null;
+  usage: {
+    buildingInside: number;
+    totalBays: number;
+    companyInside: number | null;
+    companyLimit: number | null;
+  };
+}
+
+/** The status vocabulary of doc 04 (`/gate/events/batch`), plus the reasons an online entry is refused. */
+export type EventStatus =
+  | 'accepted'
+  | 'accepted_flagged'
+  | 'duplicate'
+  | 'ask'
+  | 'denied'
+  | 'rejected_old'
+  | 'rejected_future'
+  | 'rejected_already_inside'
+  | 'rejected_blocklisted'
+  | 'rejected_basis'
+  | 'rejected_reason'
+  | 'rejected_over_limit'
+  | 'rejected_gate'
+  | 'rejected_device'
+  | 'rejected_conflict'
+  | 'invalid';
+
+export interface EventResult {
+  clientEventId: string;
+  status: EventStatus;
+  flagged: boolean;
+  reason?: Result['reason'];
+}
+
+const eventInput = z.object({
+  clientEventId: uuid,
+  gateId: uuid,
+  direction: z.enum(['IN', 'OUT']),
+  plate: plateText,
+  occurredAt: z.coerce.date().optional(),
+  requestId: uuid.optional(),
+  passId: uuid.optional(),
+});
+export type EventInput = z.input<typeof eventInput>;
+
+const refusalInput = z.object({
+  clientEventId: uuid,
+  gateId: uuid,
+  plate: plateText,
+  occurredAt: z.coerce.date().optional(),
+});
+
+type FactsJson = Omit<Facts, 'now' | 'request' | 'pass'> & {
+  now: string;
+  alreadyInside: boolean;
+  request: (Omit<NonNullable<Facts['request']>, 'admitUntil'> & { admitUntil: string }) | null;
+  pass:
+    | (Omit<NonNullable<Facts['pass']>, 'validFrom' | 'validTo'> & {
+        validFrom: string;
+        validTo: string;
+      })
+    | null;
+};
+
+/** `-infinity` is how the database says "no admit_until yet": a time that has passed. */
+const when = (s: string): Date => (s.endsWith('infinity') ? new Date(0) : new Date(s));
+
+export function toFacts(j: FactsJson): Facts & { alreadyInside: boolean } {
+  return {
+    ...j,
+    now: when(j.now),
+    request: j.request && { ...j.request, admitUntil: when(j.request.admitUntil) },
+    pass: j.pass && { ...j.pass, validFrom: when(j.pass.validFrom), validTo: when(j.pass.validTo) },
+  };
+}
+
+function requireGateUser(auth: AuthContext): string {
+  if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
+    throw forbidden();
+  return auth.buildingId;
+}
+
+/** Admission reasons the database accepts as the claim of an entry. */
+const ADMIT_REASON = new Set([
+  'APPROVED_REQUEST',
+  'PASS_VALID',
+  'REG_ACTIVE_OK',
+  'REG_OVER_LIMIT_WARN',
+  'UNKNOWN_FLAG',
+]);
+
+export class GateService {
+  constructor(
+    private readonly db: Db,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  /** Advisory answer for a typed plate. A blocklist hit is recorded by the server as DENIED (PRD FR-11). */
+  async lookup(
+    auth: AuthContext,
+    input: { plate: string; gateId: string; requestId?: string; passId?: string },
+  ): Promise<Lookup> {
+    requireGateUser(auth);
+    const p = normalisePlate(input.plate);
+    if (!p.ok) throw invalid(`plate_${p.reason}`);
+    if (!uuid.safeParse(input.gateId).success) throw invalid('invalid_gate');
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const facts = await this.facts(tx, p.plate, input, false);
+      const result = decide(facts);
+      if (result.outcome === 'DENY' && !facts.alreadyInside) {
+        await this.refuse(
+          tx,
+          auth,
+          crypto.randomUUID(),
+          input.gateId,
+          p.plate,
+          'DENIED',
+          this.now(),
+        );
+      }
+      return this.summary(tx, facts, result);
+    });
+  }
+
+  /**
+   * Records one entry or exit. The engine runs again here under the occupancy locks, so what the guard saw is
+   * only a hint: the answer below is the server's. An ASK or DENY is reported, never admitted.
+   * `offline` marks an event replayed from a device that had no network; those are recorded rather than refused.
+   */
+  async record(auth: AuthContext, raw: EventInput, offline = false): Promise<EventResult> {
+    requireGateUser(auth);
+    const parsed = eventInput.safeParse(raw);
+    const id = typeof raw?.clientEventId === 'string' ? raw.clientEventId : '';
+    if (!parsed.success) return { clientEventId: id, status: 'invalid', flagged: false };
+    const e = parsed.data;
+    const p = normalisePlate(e.plate);
+    if (!p.ok) return { clientEventId: e.clientEventId, status: 'invalid', flagged: false };
+    const occurredAt = e.occurredAt ?? this.now();
+    try {
+      return await this.db.withContext(toTenant(auth), async (tx) => {
+        if (e.direction === 'OUT') {
+          const r = await this.commit(
+            tx,
+            auth,
+            e,
+            p.plate,
+            'EXIT',
+            null,
+            false,
+            occurredAt,
+            offline,
+          );
+          return { clientEventId: e.clientEventId, status: r.status, flagged: r.flagged };
+        }
+        const facts = await this.facts(tx, p.plate, e, true);
+        const result = decide(facts);
+        if (!offline) {
+          if (facts.alreadyInside)
+            return {
+              clientEventId: e.clientEventId,
+              status: 'rejected_already_inside',
+              flagged: false,
+              reason: result.reason,
+            } as EventResult;
+          if (result.outcome === 'DENY') {
+            await this.refuse(
+              tx,
+              auth,
+              crypto.randomUUID(),
+              e.gateId,
+              p.plate,
+              'DENIED',
+              occurredAt,
+            );
+            return {
+              clientEventId: e.clientEventId,
+              status: 'denied',
+              flagged: false,
+              reason: result.reason,
+            };
+          }
+          if (result.outcome === 'ASK')
+            return {
+              clientEventId: e.clientEventId,
+              status: 'ask',
+              flagged: false,
+              reason: result.reason,
+            };
+        }
+        // Offline replay: if the rules no longer admit it, the event is still recorded (flagged) because the
+        // car is already inside; the database does that when the basis does not hold.
+        const reason = result.outcome === 'ALLOW' ? result.reason : 'UNKNOWN_FLAG';
+        const basis = result.outcome === 'ALLOW' ? result.basis : null;
+        const r = await this.commit(
+          tx,
+          auth,
+          e,
+          p.plate,
+          reason,
+          basis,
+          result.flagged,
+          occurredAt,
+          offline,
+        );
+        return { clientEventId: e.clientEventId, status: r.status, flagged: r.flagged, reason };
+      });
+    } catch (err) {
+      if (dbErrorCode(err) === '42501') throw forbidden();
+      throw err;
+    }
+  }
+
+  /** The guard turned the vehicle away (after an ASK, a decline, or by choice). */
+  async turnAway(auth: AuthContext, raw: z.input<typeof refusalInput>): Promise<EventResult> {
+    requireGateUser(auth);
+    const parsed = refusalInput.safeParse(raw);
+    if (!parsed.success) throw invalid('invalid_event');
+    const e = parsed.data;
+    const p = normalisePlate(e.plate);
+    if (!p.ok) throw invalid(`plate_${p.reason}`);
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const status = await this.refuse(
+        tx,
+        auth,
+        e.clientEventId,
+        e.gateId,
+        p.plate,
+        'TURNED_AWAY',
+        e.occurredAt ?? this.now(),
+      );
+      return { clientEventId: e.clientEventId, status, flagged: false };
+    });
+  }
+
+  /** Offline sync: events in the order the device made them. Each is its own transaction, so one bad event never blocks the rest. */
+  async batch(auth: AuthContext, events: EventInput[]): Promise<EventResult[]> {
+    requireGateUser(auth);
+    if (!Array.isArray(events) || events.length > BATCH_MAX) throw invalid('batch_too_large');
+    const out: EventResult[] = [];
+    for (const ev of events) out.push(await this.record(auth, ev, true));
+    return out;
+  }
+
+  /** Vehicles inside now, longest first. */
+  async inside(auth: AuthContext) {
+    requireGateUser(auth);
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const rows = await tx.vehicle_inside.findMany({
+        select: {
+          plate_norm: true,
+          since: true,
+          company_counted: true,
+          company: { select: { name: true } },
+        },
+        orderBy: { since: 'asc' },
+        take: 500,
+      });
+      return rows.map((r) => ({
+        plate: r.plate_norm,
+        since: r.since,
+        company: r.company?.name ?? null,
+        registered: r.company_counted,
+      }));
+    });
+  }
+
+  /** Gates and live counters for the guard screen header. */
+  async board(auth: AuthContext) {
+    requireGateUser(auth);
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const [gates, building, b] = await Promise.all([
+        tx.gate.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+        tx.building_occupancy.findFirst({ select: { inside_total: true } }),
+        tx.building.findFirst({ select: { total_bays: true } }),
+      ]);
+      return { gates, inside: building?.inside_total ?? 0, totalBays: b?.total_bays ?? 0 };
+    });
+  }
+
+  // ------------------------------------------------------------ internals
+
+  private async facts(
+    tx: Tx,
+    plate: string,
+    ref: { requestId?: string | undefined; passId?: string | undefined },
+    lock: boolean,
+  ) {
+    const rows = await tx.$queryRaw<{ f: FactsJson }[]>`
+      SELECT gate_facts(${plate}, ${ref.requestId ?? null}::uuid, ${ref.passId ?? null}::uuid, ${lock}) AS f`;
+    const f = toFacts(rows[0]!.f);
+    // Passes and requests are named by the caller, so a non-uuid is refused before it reaches the database.
+    return f;
+  }
+
+  private async summary(tx: Tx, f: Facts & { alreadyInside: boolean }, r: Result): Promise<Lookup> {
+    const companyId = f.vehicle?.company.id ?? null;
+    const company = companyId
+      ? await tx.company.findFirst({ where: { id: companyId }, select: { id: true, name: true } })
+      : null;
+    return {
+      plate: f.plate,
+      outcome: r.outcome,
+      reason: r.reason,
+      flagged: r.flagged,
+      alreadyInside: f.alreadyInside,
+      basis: r.basis,
+      company,
+      usage: {
+        buildingInside: f.buildingInside,
+        totalBays: f.settings.totalBays,
+        companyInside: f.vehicle?.company.inside ?? null,
+        companyLimit: f.vehicle?.company.bayLimit ?? null,
+      },
+    };
+  }
+
+  private async commit(
+    tx: Tx,
+    auth: AuthContext,
+    e: z.infer<typeof eventInput>,
+    plate: string,
+    reason: string,
+    basis: Basis | null,
+    flagged: boolean,
+    occurredAt: Date,
+    offline: boolean,
+  ): Promise<{ status: EventStatus; flagged: boolean }> {
+    if (e.direction === 'IN' && !ADMIT_REASON.has(reason)) throw invalid('invalid_reason');
+    const rows = await tx.$queryRaw<{ out_status: string; out_flagged: boolean | null }[]>`
+      SELECT * FROM gate_commit(${e.clientEventId}::uuid, ${e.gateId}::uuid, ${auth.deviceId}::uuid,
+        ${e.direction}::gate_direction, ${plate}, ${reason}, ${flagged}, ${basis?.kind ?? null}, ${basis?.id ?? null}::uuid,
+        ${occurredAt}::timestamptz, ${offline})`;
+    const r = rows[0]!;
+    return { status: r.out_status as EventStatus, flagged: r.out_flagged ?? false };
+  }
+
+  private async refuse(
+    tx: Tx,
+    auth: AuthContext,
+    clientEventId: string,
+    gateId: string,
+    plate: string,
+    kind: 'DENIED' | 'TURNED_AWAY',
+    occurredAt: Date,
+  ): Promise<EventStatus> {
+    const rows = await tx.$queryRaw<{ out_status: string }[]>`
+      SELECT * FROM gate_refuse(${clientEventId}::uuid, ${gateId}::uuid, ${auth.deviceId}::uuid, ${plate}, ${kind},
+        ${occurredAt}::timestamptz)`;
+    return rows[0]!.out_status as EventStatus;
+  }
+}

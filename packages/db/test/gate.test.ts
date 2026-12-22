@@ -57,6 +57,7 @@ interface CommitArgs {
   at?: Date;
   offline?: boolean;
   gate?: string;
+  device?: string | null;
 }
 async function commit(c: pg.PoolClient, a: CommitArgs) {
   const { rows } = await c.query(
@@ -64,7 +65,7 @@ async function commit(c: pg.PoolClient, a: CommitArgs) {
     [
       a.id ?? randomUUID(),
       a.gate ?? ID.gateA,
-      ID.deviceA,
+      a.device === undefined ? ID.deviceA : a.device,
       a.dir ?? 'IN',
       a.plate,
       a.reason ?? 'REG_ACTIVE_OK',
@@ -689,17 +690,77 @@ describe('offline events', () => {
     });
   });
 
-  it('only a manager can see and resolve sync issues', async () => {
+  it('an offline override leaves a sync issue for the manager', async () => {
+    await scenario(async (c, as) => {
+      await c.query(
+        `INSERT INTO blocklist_entry (building_id, plate_norm) VALUES ($1, 'MH12OF0010')`,
+        [ID.buildingA],
+      );
+      await as(GUARD);
+      await commit(c, { plate: 'MH12OF0010', reason: 'UNKNOWN_FLAG', offline: true });
+      await as(MANAGER);
+      const i = await c.query(
+        `SELECT kind, detail->>'why' AS why FROM gate_sync_issue WHERE plate_norm = 'MH12OF0010'`,
+      );
+      expect(i.rows).toEqual([{ kind: 'OFFLINE_OVERRIDE', why: 'rejected_blocklisted' }]);
+    });
+  });
+
+  it('only a registered, active gate device may replay offline events', async () => {
+    await scenario(async (c, as) => {
+      await as(GUARD);
+      const noDevice = await commit(c, {
+        plate: 'MH12OF0011',
+        reason: 'UNKNOWN_FLAG',
+        offline: true,
+        device: null,
+      });
+      expect(noDevice.out_status).toBe('rejected_device');
+      await c.query('RESET ROLE');
+      await c.query(`UPDATE guard_device SET revoked_at = now() WHERE id = $1`, [ID.deviceA]);
+      await as(GUARD);
+      const revoked = await commit(c, {
+        plate: 'MH12OF0012',
+        reason: 'UNKNOWN_FLAG',
+        offline: true,
+      });
+      expect(revoked.out_status).toBe('rejected_device');
+    });
+  });
+
+  it('only a manager sees sync issues, resolves them through the function, and the resolver is stamped', async () => {
     await scenario(async (c, as) => {
       await as(GUARD);
       await commit(c, { plate: 'MH12OF0007', dir: 'OUT', reason: 'EXIT' });
       expect((await c.query(`SELECT 1 FROM gate_sync_issue`)).rowCount).toBe(0);
-      await as(MANAGER);
-      const r = await c.query(
-        `UPDATE gate_sync_issue SET resolved_at = now(), resolved_by = $1 WHERE plate_norm = 'MH12OF0007'`,
-        [ID.mgrA],
+      await c.query('SAVEPOINT s');
+      await expect(c.query(`SELECT resolve_sync_issue(gen_random_uuid())`)).rejects.toThrow(
+        /forbidden/,
       );
-      expect(r.rowCount).toBe(1);
+      await c.query('ROLLBACK TO SAVEPOINT s');
+
+      await as(MANAGER);
+      // The column cannot be written directly, so it cannot be forged.
+      await c.query('SAVEPOINT s');
+      await expect(
+        c.query(`UPDATE gate_sync_issue SET resolved_at = now(), resolved_by = $1`, [ID.guardA]),
+      ).rejects.toThrow(/permission denied/);
+      await c.query('ROLLBACK TO SAVEPOINT s');
+
+      const { rows } = await c.query(
+        `SELECT id FROM gate_sync_issue WHERE plate_norm = 'MH12OF0007'`,
+      );
+      const id = rows[0].id;
+      expect((await c.query(`SELECT resolve_sync_issue($1) AS ok`, [id])).rows[0].ok).toBe(true);
+      expect((await c.query(`SELECT resolve_sync_issue($1) AS ok`, [id])).rows[0].ok).toBe(false);
+      const r = await c.query(`SELECT resolved_by FROM gate_sync_issue WHERE id = $1`, [id]);
+      expect(r.rows).toEqual([{ resolved_by: ID.mgrA }]);
+      await c.query('RESET ROLE');
+      const a = await c.query(
+        `SELECT actor_id FROM audit_log WHERE action = 'gate.sync_issue.resolved' AND subject_id = $1`,
+        [id],
+      );
+      expect(a.rows).toEqual([{ actor_id: ID.mgrA }]);
     });
   });
 });
