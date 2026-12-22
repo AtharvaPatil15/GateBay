@@ -75,6 +75,7 @@ const TEXT: Record<string, string> = {
   csv_too_large: 'That file is larger than 1 MB.',
   csv_too_many_rows: 'That file has more than 2000 rows.',
   email_in_use: 'That email address already has an account.',
+  company_suspended: 'This company is suspended. Ask the building manager.',
   invalid_settings: 'Check the numbers. The timeout must be longer than the escalation time.',
   invalid_gate_name: 'Enter a gate name of 1 to 60 characters.',
   gate_name_in_use: 'A gate with that name already exists.',

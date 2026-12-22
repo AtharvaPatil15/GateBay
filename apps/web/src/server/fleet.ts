@@ -1,4 +1,4 @@
-import { appendAudit, dbErrorCode, type Db, type Prisma } from '@gatebay/db';
+import { appendAudit, dbErrorCode, type Db, type Prisma, type Tx } from '@gatebay/db';
 import {
   AppError,
   conflict,
@@ -45,6 +45,13 @@ const companyInput = z.object({
   name: z.string().trim().min(1).max(80),
   bayLimit: z.number().int().min(0).max(100_000),
 });
+
+/** A suspended company cannot register vehicles through its own admin; the building manager still can (known issue 19). */
+async function assertCompanyOpen(tx: Tx, auth: AuthContext, companyId: string): Promise<void> {
+  if (auth.role !== 'company_admin') return;
+  const c = await tx.company.findFirst({ where: { id: companyId }, select: { status: true } });
+  if (c?.status === 'SUSPENDED') throw invalid('company_suspended');
+}
 
 function requireOperator(auth: AuthContext): string {
   if (!auth.buildingId || (auth.role !== 'building_manager' && auth.role !== 'company_admin'))
@@ -290,6 +297,7 @@ export class FleetService {
     if (!companyId) throw invalid('company_required');
     try {
       return await this.db.withContext(toTenant(auth), async (tx) => {
+        await assertCompanyOpen(tx, auth, companyId);
         const v = await tx.vehicle.create({
           data: {
             building_id: buildingId,
@@ -373,6 +381,7 @@ export class FleetService {
     if (!companyId) throw invalid('company_required');
     const { accepted, rejected } = checkCsv(input.text);
     return this.db.withContext(toTenant(auth), async (tx) => {
+      await assertCompanyOpen(tx, auth, companyId);
       // Rows for plates this person can already see as registered are flagged now. A company admin cannot see
       // other companies' vehicles, so those collide at commit and are counted as skipped, without saying whose.
       const existing = new Set(
@@ -431,6 +440,7 @@ export class FleetService {
         RETURNING company_id, rows_accepted`;
       const c = claimed[0];
       if (!c) throw conflict('import_unavailable', 'This check has expired or was already applied');
+      await assertCompanyOpen(tx, auth, c.company_id);
       const rows = c.rows_accepted;
       const inserted =
         rows.length === 0

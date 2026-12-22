@@ -47,6 +47,29 @@ describe('companies', () => {
     expect((await fleet.listCompanies(admin.ctx)).map((c) => c.id)).toEqual([ID.companyA2]);
   });
 
+  it('a suspended company cannot add vehicles through its admin, but the manager can', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const admin = await signIn(f, 'admin.a2@example.com');
+    await fleet.updateCompany(mgr.ctx, ID.companyA2, { status: 'SUSPENDED' });
+    try {
+      await rejects(
+        fleet.addVehicle(admin.ctx, { plate: 'MH12ZZ7001', vehicleType: 'CAR' }),
+        'company_suspended',
+      );
+      await rejects(fleet.csvDryRun(admin.ctx, { text: 'plate\nMH12ZZ7002' }), 'company_suspended');
+      const id = await fleet.addVehicle(mgr.ctx, {
+        plate: 'MH12ZZ7003',
+        vehicleType: 'CAR',
+        companyId: ID.companyA2,
+      });
+      expect(id).toBeTruthy();
+    } finally {
+      await fleet.updateCompany(mgr.ctx, ID.companyA2, { status: 'ACTIVE' });
+    }
+    const ok = await fleet.addVehicle(admin.ctx, { plate: 'MH12ZZ7004', vehicleType: 'CAR' });
+    expect(ok).toBeTruthy();
+  });
+
   it('a manager of another building cannot edit it', async () => {
     const mgrB = await signIn(f, 'mgr.b@example.com');
     await rejects(fleet.updateCompany(mgrB.ctx, ID.companyA1, { bayLimit: 1 }), 'not_found');
