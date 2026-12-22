@@ -3,6 +3,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hashToken } from '@gatebay/shared';
 import { EncryptedFileStore, createDb, expireSandboxes, imageKey } from '@gatebay/db';
 import { DemoService, POW_BITS, networkOf } from '../src/server/demo';
 import { plainInSandbox } from '../src/server/demo-text';
@@ -421,6 +422,20 @@ describe('review fixes', () => {
       [a.buildingId],
     );
     expect(row.rows[0].past).toBe(true); // not extended by the visit
+  });
+
+  it('a sandbox session past its limit is signed out, never taken for an ordinary session', async () => {
+    // No authenticate() before the sandbox expires, so no cached answer hides the change.
+    const r = await demo.start(entry('192.0.2.121'));
+    const who = await fx.db.anonymous.resolveSession(hashToken(r.token));
+    const sb = await fx.admin.query(`SELECT sandbox_id FROM "user" WHERE id = $1`, [who!.userId]);
+    const sandboxId = sb.rows[0].sandbox_id as string;
+    await fx.admin.query(
+      `UPDATE sandbox SET expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [sandboxId],
+    );
+    expect(await fx.auth.authenticate(r.token)).toBeNull();
+    await fx.admin.query(`DELETE FROM sandbox WHERE id = $1`, [sandboxId]);
   });
 
   it('a sandbox used again after it was listed for deletion is left alone', async () => {

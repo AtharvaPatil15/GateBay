@@ -197,3 +197,17 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 7. **Expiry.** The worker deletes sandboxes idle for 24 hours or older than 72 every 10 minutes: stored photos first (if one cannot be deleted the sandbox is kept and tried again), then `DELETE FROM sandbox`, which cascades to every row. It leaves a `demo.sandbox_deleted` marker for the building, and the audit retention role may then delete that gone building's audit rows at once (before, it waited a day). A test checks that nothing is left in any table, nor on disk.
 **Consequences.** `/demo/reset`, a pause switch and an invitation page for the platform admin are not built (known issue 41). Demo mode is off unless `DEMO_MODE=true`; a private deployment leaves it off.
 
+
+## ADR-020 · Stage 6 hardening choices
+
+Status: accepted, 2026-12-22. Refines ADR-010 (CSP with nonces) and ADR-019 (demo mode).
+
+- **CSP.** A per-request nonce is made in `apps/web/src/proxy.ts` (Next 16 names middleware `proxy`). Scripts use `'nonce' 'strict-dynamic'`; styles use the nonce, with `style-src-attr 'unsafe-inline'` kept because React sets inline style attributes. In development only, `style-src` allows `'unsafe-inline'` instead of the nonce, because Next's error overlay injects style tags without one and a nonce makes the browser ignore `unsafe-inline`. Production is strict and was checked on a production build: 0 violations on 13 pages in three roles. Cost: pages are rendered per request (already accepted in ADR-010).
+- **Sandbox session states.** A session of a sandbox user is either live, expired or not a sandbox. An expired one is signed out and is never treated as an ordinary session, because that would drop the sandbox restrictions in the minutes before the worker deletes it (migration `20270103400000`).
+- **Idle limits.** Privileged non-device sessions on a normal account end after 30 minutes idle; guards keep 12 hours. Sandbox users follow the sandbox's own rule.
+- **Errors.** `AppError` is recognised by a brand property, not by `instanceof`, because the bundler can load the module twice and a plain `instanceof` turned expected 403 answers into 500s.
+- **Health.** `GET /api/health` reports app, database, worker heartbeat (stale after 3 minutes), sandbox count and reader. The worker writes a heartbeat every 30 seconds. Alert wiring waits for a host.
+- **Dependencies.** `mysql2` is pinned to 3.27.0 with `overrides` to clear a high finding reachable only through the Prisma CLI; Prisma itself stays on 7.x.
+- **Not done, on purpose.** A rate limit on approval-link lookups (known issue 53) and a persistent login lockout, until the client address and a shared store exist.
+
+Full findings: `docs/security-review.md`.

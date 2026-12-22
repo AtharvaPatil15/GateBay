@@ -36,6 +36,7 @@
     "reader:models": "node tools/py.mjs services/reader/fetch_models.py"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
@@ -49,6 +50,7 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "effect": "^3.22.6"
+    "effect": "^3.22.6",
+    "mysql2": "3.27.0"
   }
 }

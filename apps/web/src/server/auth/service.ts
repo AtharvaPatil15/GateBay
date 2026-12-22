@@ -274,7 +274,9 @@ export class AuthService {
     if (!s || s.revokedAt || s.expiresAt <= this.now() || s.userStatus !== 'ACTIVE') return null;
     const role: Role | null = s.role ?? (s.isPlatformAdmin ? 'platform_admin' : null);
     if (!role) return null;
-    const sandbox = await this.isSandboxSession(s.sessionId);
+    const kind = await this.sessionKind(s.sessionId);
+    if (kind === 'expired') return null; // a sandbox past its limits is signed out, never an ordinary session
+    const sandbox = kind === 'live';
     // Idle limit for privileged roles on a normal session (a demo sandbox has its own 24 hour idle rule).
     if (!sandbox && !s.deviceId && PRIVILEGED.has(role)) {
       const idle = this.now().getTime() - s.lastSeenAt.getTime();
@@ -296,15 +298,18 @@ export class AuthService {
   }
 
   /** Asked at most once a minute per session; the answer also keeps a live sandbox from expiring while it is used. */
-  private readonly sandboxSeen = new Map<string, { sandbox: boolean; at: number }>();
-  private async isSandboxSession(sessionId: string): Promise<boolean> {
+  private readonly sandboxSeen = new Map<
+    string,
+    { kind: 'none' | 'live' | 'expired'; at: number }
+  >();
+  private async sessionKind(sessionId: string): Promise<'none' | 'live' | 'expired'> {
     const t = this.now().getTime();
     const hit = this.sandboxSeen.get(sessionId);
-    if (hit && t - hit.at < 60_000) return hit.sandbox;
-    const sandbox = await this.d.db.demo.isSandbox(sessionId);
+    if (hit && t - hit.at < 60_000) return hit.kind;
+    const kind = await this.d.db.demo.sessionKind(sessionId);
     if (this.sandboxSeen.size > 5000) this.sandboxSeen.clear();
-    this.sandboxSeen.set(sessionId, { sandbox, at: t });
-    return sandbox;
+    this.sandboxSeen.set(sessionId, { kind, at: t });
+    return kind;
   }
 
   /**

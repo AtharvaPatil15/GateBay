@@ -37,7 +37,8 @@ export interface DemoApi {
     caps: DemoCaps,
   ): Promise<{ outcome: 'ok' | 'global_cap' | 'bucket_cap'; sandboxId: string | null }>;
   /** Is this session a sandbox session? Also keeps the sandbox alive. */
-  isSandbox(sessionId: string): Promise<boolean>;
+  /** 'none' for an ordinary session, 'live' for a sandbox in use, 'expired' for one past its limits and not yet deleted. */
+  sessionKind(sessionId: string): Promise<'none' | 'live' | 'expired'>;
   /** The person holding `role` in the caller's own sandbox, or null. The sandbox is read from the session. */
   target(sessionId: string, role: string): Promise<DemoTarget | null>;
   outbox(sessionId: string, limit: number): Promise<OutboxRow[]>;
@@ -57,11 +58,12 @@ export function demoApi(db: PrismaClient): DemoApi {
       const r = rows[0];
       return { outcome: (r?.outcome ?? 'global_cap') as 'ok', sandboxId: r?.out_sandbox ?? null };
     },
-    async isSandbox(sessionId) {
+    async sessionKind(sessionId) {
       const rows = await db.$queryRaw<
         { role: string }[]
       >`SELECT role FROM demo_target(${sessionId}::uuid, NULL)`;
-      return rows.length > 0;
+      const r = rows[0]?.role;
+      return r === 'sandbox' ? 'live' : r === 'expired' ? 'expired' : 'none';
     },
     async target(sessionId, role) {
       const rows = await db.$queryRaw<
