@@ -18,10 +18,13 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    // In CI the database is a service container that the workflow has already migrated and seeded.
-    command: process.env.CI ? 'npm run dev --workspace apps/web' : 'npm run dev',
+    // In CI the database is a service container that the workflow has already migrated and seeded, and the app runs
+    // as a production build: a dev server compiles each page on first visit, which is too slow on a shared runner.
+    command: process.env.CI
+      ? 'npm run build --workspace apps/web && npm run start --workspace apps/web'
+      : 'npm run dev',
     url: 'http://127.0.0.1:3000/login',
     reuseExistingServer: !process.env.CI,
-    timeout: 180_000,
+    timeout: process.env.CI ? 420_000 : 180_000,
   },
 });
