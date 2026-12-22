@@ -54,7 +54,7 @@ export default async function ApprovalLink({
     </p>
   );
 
-  if (done && DONE[done])
+  if (page && done && DONE[done])
     return (
       <Gate title={pt(lang, 'approveTitle')}>
         <p

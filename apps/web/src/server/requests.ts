@@ -65,7 +65,7 @@ export class RequestService {
     if (!p.ok) throw invalid(`plate_${p.reason}`);
     if (!uuid.safeParse(input.companyId).success) throw invalid('invalid_company');
     const purpose = (input.purpose ?? '').trim();
-    if (purpose.length > 200) throw invalid('purpose_too_long');
+    if (purpose.length > 80) throw invalid('purpose_too_long');
     const buildingId = auth.buildingId;
     return this.db.withContext(toTenant(auth), async (tx) => {
       const people = await tx.$queryRaw<

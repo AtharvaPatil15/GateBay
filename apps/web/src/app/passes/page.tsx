@@ -83,7 +83,7 @@ export default async function Passes({
                 ) : null}
                 <div className="field">
                   <label htmlFor="p-name">Visitor name</label>
-                  <input id="p-name" className="in" name="visitorName" required maxLength={80} />
+                  <input id="p-name" className="in" name="visitorName" required maxLength={60} />
                 </div>
                 <div className="field">
                   <label htmlFor="p-plate">Plate (optional)</label>

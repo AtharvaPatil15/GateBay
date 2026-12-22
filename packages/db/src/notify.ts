@@ -120,11 +120,10 @@ export async function dispatchDue(
         out.cancelled++;
         continue;
       }
-      const r = await transport.send({
-        channel: n.channel,
-        to: n.recipient_address,
-        body: n.body_rendered,
-      });
+      // A transport that throws counts as a failed send, so the fallback runs and the rest of the batch goes on.
+      const r = await transport
+        .send({ channel: n.channel, to: n.recipient_address, body: n.body_rendered })
+        .catch(() => ({ ok: false as const }));
       if (r.ok) {
         await tx.$executeRaw`
           UPDATE notification SET status = ${r.status ?? 'SENT'}::notification_status, provider_id = ${r.providerId ?? null},

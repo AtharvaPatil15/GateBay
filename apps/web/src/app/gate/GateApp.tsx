@@ -75,6 +75,7 @@ export function GateApp(props: {
   const [queued, setQueued] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
+  const acting = useRef(false);
   const [req, setReq] = useState<Req | null>(null);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
@@ -219,6 +220,8 @@ export function GateApp(props: {
     plateText: string,
     extra: { requestId?: string; passId?: string } = {},
   ) {
+    if (acting.current) return;
+    acting.current = true;
     setBusy(true);
     setMsg(null);
     const id = crypto.randomUUID();
@@ -239,6 +242,7 @@ export function GateApp(props: {
           r.status !== 'duplicate'
         ) {
           setMsg({ text: errText(r.status), kind: 'err' });
+          acting.current = false;
           setBusy(false);
           return;
         }
@@ -252,6 +256,7 @@ export function GateApp(props: {
     } catch (err) {
       if ((err as { api?: boolean }).api) {
         setMsg({ text: errText((err as Error).message), kind: 'err' });
+        acting.current = false;
         setBusy(false);
         return;
       }
@@ -266,8 +271,10 @@ export function GateApp(props: {
       setMsg({ text: L('offlineSaved'), kind: 'ok' });
     }
     setShown(null);
-    setReq(null);
+    // Only the request this action belongs to is finished; another plate's open request stays on screen.
+    setReq((cur) => (cur && extra.requestId === cur.id ? null : cur));
     setPlate('');
+    acting.current = false;
     setBusy(false);
   }
 
@@ -300,8 +307,13 @@ export function GateApp(props: {
     if (!req) return;
     setBusy(true);
     try {
-      await call(csrf, `/api/requests/${req.id}/cancel`, {});
-      setReq({ ...req, status: 'CANCELLED' });
+      const r = await call<{ cancelled: boolean }>(csrf, `/api/requests/${req.id}/cancel`, {});
+      if (r.cancelled) setReq({ ...req, status: 'CANCELLED' });
+      else {
+        // Someone answered a moment earlier: show what really happened.
+        const cur = await call<{ status: Req['status'] }>(csrf, `/api/requests/${req.id}`);
+        setReq({ ...req, status: cur.status });
+      }
     } catch (err) {
       setMsg({ text: errText((err as Error).message), kind: 'err' });
     }
@@ -535,7 +547,7 @@ export function GateApp(props: {
                 </label>
                 <input
                   id="ask-purpose"
-                  maxLength={200}
+                  maxLength={80}
                   value={purpose}
                   onChange={(e) => setPurpose(e.target.value)}
                 />

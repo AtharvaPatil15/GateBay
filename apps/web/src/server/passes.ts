@@ -17,7 +17,7 @@ const uuid = z.string().uuid();
 
 const input = z.object({
   companyId: z.string().uuid().optional(),
-  visitorName: z.string().trim().min(1).max(80),
+  visitorName: z.string().trim().min(1).max(60),
   phone: z.string().trim().max(20).optional(),
   email: z.string().trim().email().max(120).optional().or(z.literal('')),
   plate: z.string().trim().max(40).optional(),
