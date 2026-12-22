@@ -88,6 +88,11 @@ describe('lookup', () => {
     expect(r).toMatchObject({ outcome: 'DENY', reason: 'BLOCKLISTED' });
     const rows = await f.admin.query(`SELECT result FROM gate_event WHERE plate_norm = $1`, [p]);
     expect(rows.rows).toEqual([{ result: 'DENIED' }]);
+    // checking the same blocked plate again straight away records nothing new
+    await gate.lookup(guard, { plate: p, gateId: ID.gateA });
+    await gate.lookup(guard, { plate: p, gateId: ID.gateA });
+    const again = await f.admin.query(`SELECT result FROM gate_event WHERE plate_norm = $1`, [p]);
+    expect(again.rowCount).toBe(1);
   });
 
   it('refuses a malformed plate and a malformed gate id', async () => {

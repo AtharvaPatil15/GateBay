@@ -36,6 +36,8 @@ export interface DemoApi {
     invited: boolean,
     caps: DemoCaps,
   ): Promise<{ outcome: 'ok' | 'global_cap' | 'bucket_cap'; sandboxId: string | null }>;
+  /** Counts one use of an owner invitation (by hash). False once it has been used `max` times. */
+  useInvite(hash: string, max: number): Promise<boolean>;
   /** Is this session a sandbox session? Also keeps the sandbox alive. */
   /** 'none' for an ordinary session, 'live' for a sandbox in use, 'expired' for one past its limits and not yet deleted. */
   sessionKind(sessionId: string): Promise<'none' | 'live' | 'expired'>;
@@ -57,6 +59,12 @@ export function demoApi(db: PrismaClient): DemoApi {
           ${caps.idleHours}::int, ${caps.totalHours}::int)`;
       const r = rows[0];
       return { outcome: (r?.outcome ?? 'global_cap') as 'ok', sandboxId: r?.out_sandbox ?? null };
+    },
+    async useInvite(hash, max) {
+      const rows = await db.$queryRaw<
+        { ok: boolean }[]
+      >`SELECT demo_use_invite(${hash}, ${max}::int) AS ok`;
+      return rows[0]?.ok === true;
     },
     async sessionKind(sessionId) {
       const rows = await db.$queryRaw<

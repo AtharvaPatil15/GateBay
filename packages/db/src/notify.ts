@@ -151,9 +151,12 @@ export async function dispatchDue(
 export async function escalateAndExpire(
   db: Db,
   appUrl: string,
-  now: Date = new Date(),
+  at?: Date,
 ): Promise<{ escalated: number; expired: number }> {
   return db.withContext({ role: 'worker' }, async (tx) => {
+    // Deadlines were written with the database's clock, so they are compared with it too (known issue 34). A caller
+    // may pass a time, which is how the tests move the clock.
+    const now = at ?? (await tx.$queryRaw<{ n: Date }[]>`SELECT now() AS n`)[0]!.n;
     const expired = await tx.$queryRaw<{ id: string; building_id: string }[]>`
       UPDATE access_request SET status = 'EXPIRED'
        WHERE status IN ('PENDING', 'ESCALATED') AND hard_deadline_at <= ${now}::timestamptz

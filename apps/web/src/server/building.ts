@@ -35,6 +35,9 @@ function requireReader(auth: AuthContext): string {
 }
 
 export interface LogFilter {
+  /** Calendar days (YYYY-MM-DD) in the building's own time zone; turned into instants when the query runs. */
+  fromDay?: string;
+  toDay?: string;
   from?: Date;
   to?: Date;
   companyId?: string;
@@ -46,23 +49,55 @@ export interface LogFilter {
 const RESULTS = ['ALLOWED', 'ALLOWED_FLAGGED', 'DENIED', 'TURNED_AWAY', 'AUTO_CLOSED'] as const;
 
 /** Parses the filters that arrive as plain strings from a URL. Anything unusable is dropped, never trusted. */
+/** Offset of a time zone from UTC at an instant, in milliseconds. */
+function zoneOffsetMs(tz: string, atMs: number): number {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    })
+      .formatToParts(new Date(atMs))
+      .map((x) => [x.type, Number(x.value)]),
+  ) as Record<string, number>;
+  return (
+    Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!) -
+    Math.floor(atMs / 1000) * 1000
+  );
+}
+
+/** The first instant (or the last millisecond) of a calendar day in a time zone. An unknown zone falls back to India. */
+export function zonedDayBound(day: string, tz: string, edge: 'start' | 'end'): Date {
+  let zone = tz;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    zone = 'Asia/Kolkata';
+  }
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  const local = Date.UTC(y, m - 1, d + (edge === 'end' ? 1 : 0));
+  // Two passes settle the offset on days where it changes (daylight saving).
+  let at = local - zoneOffsetMs(zone, local);
+  at = local - zoneOffsetMs(zone, at);
+  return new Date(edge === 'end' ? at - 1 : at);
+}
+
 export function parseLogFilter(q: Record<string, string | undefined>): LogFilter {
   const f: LogFilter = {};
   const day = /^\d{4}-\d{2}-\d{2}$/;
-  // Day bounds are in building time (India, +05:30). An impossible date such as 2026-02-31 is dropped.
-  const bound = (v: string, time: string): Date | undefined => {
-    const real = new Date(`${v}T00:00:00Z`);
-    if (Number.isNaN(real.getTime()) || real.toISOString().slice(0, 10) !== v) return undefined;
-    return new Date(`${v}T${time}+05:30`);
+  // Days are kept as text and meet the building's time zone when the query runs. An impossible date such as
+  // 2026-02-31 is dropped.
+  const real = (v: string): boolean => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
   };
-  if (q.from && day.test(q.from)) {
-    const d = bound(q.from, '00:00:00.000');
-    if (d) f.from = d;
-  }
-  if (q.to && day.test(q.to)) {
-    const d = bound(q.to, '23:59:59.999');
-    if (d) f.to = d;
-  }
+  if (q.from && day.test(q.from) && real(q.from)) f.fromDay = q.from;
+  if (q.to && day.test(q.to) && real(q.to)) f.toDay = q.to;
   if (q.company && uuid.safeParse(q.company).success) f.companyId = q.company;
   if (q.result && (RESULTS as readonly string[]).includes(q.result))
     f.result = q.result as NonNullable<LogFilter['result']>;
@@ -420,7 +455,19 @@ export class BuildingService {
 
   // ------------------------------------------------------------ internals
 
-  private async query(tx: Tx, f: LogFilter, cursor: { at: Date; id: string } | null, take: number) {
+  private async query(
+    tx: Tx,
+    filter: LogFilter,
+    cursor: { at: Date; id: string } | null,
+    take: number,
+  ) {
+    const f: LogFilter = { ...filter };
+    if (f.fromDay || f.toDay) {
+      const b = await tx.building.findFirst({ select: { timezone: true } });
+      const tz = b?.timezone ?? 'Asia/Kolkata';
+      if (f.fromDay) f.from = zonedDayBound(f.fromDay, tz, 'start');
+      if (f.toDay) f.to = zonedDayBound(f.toDay, tz, 'end');
+    }
     const rows = await tx.gate_event.findMany({
       where: {
         ...(f.from || f.to

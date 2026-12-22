@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@gatebay/shared';
-import { BuildingService, LOG_PAGE, parseLogFilter } from '../src/server/building';
+import { BuildingService, LOG_PAGE, parseLogFilter, zonedDayBound } from '../src/server/building';
 import { GateService } from '../src/server/gate';
 import type { AuthContext } from '../src/server/auth/types';
 import { ID, setup, signIn, type Fixture } from './helpers';
@@ -312,7 +312,13 @@ describe('parseLogFilter', () => {
         result: 'DENIED',
         flagged: '1',
       }),
-    ).toMatchObject({ companyId: ID.companyA1, result: 'DENIED', flaggedOnly: true });
+    ).toMatchObject({
+      fromDay: '2026-12-01',
+      toDay: '2026-12-22',
+      companyId: ID.companyA1,
+      result: 'DENIED',
+      flaggedOnly: true,
+    });
     const junk = parseLogFilter({
       from: 'yesterday',
       to: '2026-13-99x',
@@ -321,5 +327,30 @@ describe('parseLogFilter', () => {
       flagged: 'yes',
     });
     expect(junk).toEqual({});
+  });
+});
+
+describe('zonedDayBound (known issue 26: one time zone per building)', () => {
+  it('uses the building time zone, not a fixed offset', () => {
+    expect(zonedDayBound('2026-12-01', 'Asia/Kolkata', 'start').toISOString()).toBe(
+      '2026-11-30T18:30:00.000Z',
+    );
+    expect(zonedDayBound('2026-12-01', 'Asia/Kolkata', 'end').toISOString()).toBe(
+      '2026-12-01T18:29:59.999Z',
+    );
+    expect(zonedDayBound('2026-12-01', 'Europe/London', 'start').toISOString()).toBe(
+      '2026-12-01T00:00:00.000Z',
+    );
+    expect(zonedDayBound('2026-07-01', 'Europe/London', 'start').toISOString()).toBe(
+      '2026-06-30T23:00:00.000Z',
+    );
+    expect(zonedDayBound('2026-12-01', 'America/New_York', 'end').toISOString()).toBe(
+      '2026-12-02T04:59:59.999Z',
+    );
+  });
+  it('falls back to India for a zone it does not know', () => {
+    expect(zonedDayBound('2026-12-01', 'Not/AZone', 'start').toISOString()).toBe(
+      '2026-11-30T18:30:00.000Z',
+    );
   });
 });

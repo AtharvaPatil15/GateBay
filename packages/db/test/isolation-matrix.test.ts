@@ -248,7 +248,10 @@ describe('the matrix covers every tenant table', () => {
          AND relname NOT LIKE '\\_prisma%' ORDER BY relname`,
     );
     // worker_heartbeat holds one row of no tenant data (see its own test in roles-and-audit.test.ts).
-    const tables = rows.map((r) => r.relname).filter((t) => t !== 'worker_heartbeat');
+    // demo_invite_use holds hashes of owner invitations and a count, no tenant data; only app_definer can touch it.
+    const tables = rows
+      .map((r) => r.relname)
+      .filter((t) => t !== 'worker_heartbeat' && t !== 'demo_invite_use');
     expect(Object.keys(EXPECT).sort()).toEqual(tables.sort());
   });
 

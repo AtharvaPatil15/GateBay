@@ -84,3 +84,42 @@ describe('known issue 32: the web role may only mark a notification read', () =>
     });
   });
 });
+
+describe('known issue 26: a company with counted vehicles inside can be deleted', () => {
+  it('keeps the history and the vehicle, and only the company goes', async () => {
+    const co = '00000000-0000-4000-8000-000000000990';
+    await admin.query(
+      `INSERT INTO company (id, building_id, name, status) VALUES ($1,$2,'Doomed Ltd','ACTIVE')`,
+      [co, ID.buildingA],
+    );
+    const ev = (
+      await admin.query(
+        `INSERT INTO gate_event (client_event_id, building_id, gate_id, plate_norm, direction, result, reason_code, occurred_at, company_id, company_counted)
+         VALUES (gen_random_uuid(), $1, $2, 'MH12DL0001', 'IN', 'ALLOWED', 'REG_ACTIVE_OK', now(), $3, true) RETURNING id`,
+        [ID.buildingA, ID.gateA, co],
+      )
+    ).rows[0].id as string;
+    await admin.query(
+      `INSERT INTO vehicle_inside (building_id, plate_norm, gate_event_id, since, company_id, company_counted)
+       VALUES ($1,'MH12DL0001',$2,now(),$3,true)`,
+      [ID.buildingA, ev, co],
+    );
+    await admin.query(`DELETE FROM company WHERE id=$1`, [co]);
+    const v = await admin.query(
+      `SELECT company_id, company_counted FROM vehicle_inside WHERE plate_norm='MH12DL0001'`,
+    );
+    expect(v.rows).toEqual([{ company_id: null, company_counted: true }]);
+    await admin.query(`DELETE FROM vehicle_inside WHERE plate_norm='MH12DL0001'`);
+  });
+});
+
+describe('known issue 48: invitation uses are counted in the database', () => {
+  it('allows the set number of uses, then refuses, and the web role cannot read the table', async () => {
+    const h = `test-invite-${Date.now()}`;
+    const use = async () =>
+      (await app.query(`SELECT demo_use_invite($1, 3) AS ok`, [h])).rows[0].ok as boolean;
+    expect([await use(), await use(), await use(), await use()]).toEqual([true, true, true, false]);
+    await expect(app.query(`SELECT * FROM demo_invite_use`)).rejects.toThrow(/permission denied/);
+    await admin.query(`DELETE FROM demo_invite_use WHERE invite_hash=$1`, [h]);
+  });
+});

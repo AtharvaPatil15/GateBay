@@ -139,7 +139,19 @@ export class GateService {
     return this.db.withContext(toTenant(auth), async (tx) => {
       const facts = await this.facts(tx, p.plate, input, false);
       const result = decide(facts);
-      if (result.outcome === 'DENY' && !facts.alreadyInside) {
+      // The same blocked plate checked again within two minutes is the same visit: one DENIED event, not one per tap
+      // (known issue 26).
+      const repeat =
+        result.outcome === 'DENY' &&
+        (await tx.gate_event.findFirst({
+          where: {
+            plate_norm: p.plate,
+            result: 'DENIED',
+            occurred_at: { gte: new Date(this.now().getTime() - 120_000) },
+          },
+          select: { id: true },
+        }));
+      if (result.outcome === 'DENY' && !facts.alreadyInside && !repeat) {
         await this.refuse(
           tx,
           auth,
