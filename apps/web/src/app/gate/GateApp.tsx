@@ -39,6 +39,9 @@ const POLL_MS = 2000;
 
 const LAST_SYNC_MS = 60_000;
 
+/** Called when any request is answered 401: the session is gone, so the saved data must go (set by the component). */
+let onSessionLost: (() => void) | null = null;
+
 async function call<T>(csrf: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
@@ -46,6 +49,7 @@ async function call<T>(csrf: string, path: string, body?: unknown): Promise<T> {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const json = await res.json().catch(() => ({}));
+  if (res.status === 401) onSessionLost?.();
   if (!res.ok)
     throw Object.assign(new Error(json?.error?.code ?? 'generic'), {
       api: true,
@@ -140,6 +144,13 @@ export function GateApp(props: {
     setMsg({ text: t(lang, 'err_unauthenticated'), kind: 'err' });
   }, [lang]);
 
+  useEffect(() => {
+    onSessionLost = () => void dropSavedData();
+    return () => {
+      onSessionLost = null;
+    };
+  }, [dropSavedData]);
+
   const refreshInside = useCallback(async () => {
     try {
       const [i, b] = await Promise.all([
@@ -150,10 +161,10 @@ export function GateApp(props: {
       setCount({ inside: b.inside, bays: b.totalBays });
       setOnline(true);
     } catch (e) {
-      if ((e as { status?: number }).status === 401) await dropSavedData();
-      else setOnline(false);
+      // A 401 was already handled in call(); only a real network or server failure means offline.
+      if ((e as { status?: number }).status !== 401) setOnline(false);
     }
-  }, [csrf, dropSavedData]);
+  }, [csrf]);
 
   const sync = useCallback(async () => {
     const dropped = await store.dropExpired();
@@ -328,6 +339,7 @@ export function GateApp(props: {
         throw Object.assign(new Error('network'), { api: true });
       });
       const json = await res.json().catch(() => ({}));
+      if (res.status === 401) onSessionLost?.();
       if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
       const r = json as PhotoRead;
       const top = r.candidates[0];
