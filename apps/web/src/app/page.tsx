@@ -7,6 +7,12 @@ export default async function Home() {
   const auth = await currentAuth();
   if (!auth) redirect('/login');
   redirect(
-    auth.role === 'building_manager' || auth.role === 'company_admin' ? '/vehicles' : '/account',
+    auth.role === 'building_manager'
+      ? '/overview'
+      : auth.role === 'company_admin'
+        ? '/vehicles'
+        : auth.role === 'guard'
+          ? '/gate'
+          : '/account',
   );
 }

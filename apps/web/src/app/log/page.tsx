@@ -1,0 +1,161 @@
+import Link from 'next/link';
+import { parseLogFilter } from '../../server/building';
+import { services } from '../../server/container';
+import { requireAuth } from '../../server/session';
+import { Shell } from '../_ui/Shell';
+import { REASON_TEXT, dateTimeText, q1, resultView, showPlate } from '../_ui/format';
+
+export const dynamic = 'force-dynamic';
+
+const RESULT_LABEL: Record<string, string> = {
+  ALLOWED: 'Allowed',
+  ALLOWED_FLAGGED: 'Allowed, flagged',
+  DENIED: 'Denied',
+  TURNED_AWAY: 'Turned away',
+  AUTO_CLOSED: 'Auto closed',
+};
+
+export default async function Log({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const auth = await requireAuth(['building_manager', 'company_admin']);
+  const raw = await searchParams;
+  const flat = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, q1(v)]));
+  const filter = parseLogFilter(flat);
+  const { building, fleet } = services();
+  const [page, companies] = await Promise.all([
+    building.log(auth, filter),
+    fleet.listCompanies(auth),
+  ]);
+
+  const keep = new URLSearchParams();
+  for (const k of ['from', 'to', 'company', 'result', 'flagged'] as const) {
+    const v = flat[k];
+    if (v) keep.set(k, v);
+  }
+  const exportHref = `/log/export?${keep}`;
+  const nextHref = page.next
+    ? `/log?${new URLSearchParams([...keep, ['cursor', page.next]])}`
+    : null;
+
+  return (
+    <Shell
+      auth={auth}
+      current="log"
+      title="Gate log"
+      sub="Every entry, exit and refusal, newest first"
+    >
+      <form className="searchbar" action="/log" role="search">
+        <label className="field" style={{ margin: 0 }}>
+          <span className="hint">From</span>
+          <input className="in" type="date" name="from" defaultValue={flat.from ?? ''} />
+        </label>
+        <label className="field" style={{ margin: 0 }}>
+          <span className="hint">To</span>
+          <input className="in" type="date" name="to" defaultValue={flat.to ?? ''} />
+        </label>
+        {auth.role === 'building_manager' && (
+          <select
+            className="in"
+            name="company"
+            defaultValue={flat.company ?? ''}
+            aria-label="Company"
+          >
+            <option value="">All companies</option>
+            {companies.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <select className="in" name="result" defaultValue={flat.result ?? ''} aria-label="Decision">
+          <option value="">All decisions</option>
+          {Object.entries(RESULT_LABEL).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+        <label style={{ display: 'flex', gap: 6, alignItems: 'center', color: 'var(--t2)' }}>
+          <input type="checkbox" name="flagged" value="1" defaultChecked={flat.flagged === '1'} />{' '}
+          Flagged only
+        </label>
+        <button className="btn" type="submit">
+          Filter
+        </button>
+        <a className="btn quiet" href={exportHref}>
+          Download CSV
+        </a>
+      </form>
+
+      <div className="page">
+        <section aria-label="Gate events">
+          {page.rows.length === 0 ? (
+            <p className="empty">No events match.</p>
+          ) : (
+            <div className="tw">
+              <table>
+                <colgroup>
+                  <col style={{ width: 152 }} />
+                  <col style={{ width: 144 }} />
+                  <col style={{ width: 64 }} />
+                  <col style={{ width: 160 }} />
+                  <col />
+                  <col style={{ width: 112 }} />
+                  <col style={{ width: 144 }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Plate</th>
+                    <th>Way</th>
+                    <th>Company</th>
+                    <th>Reason</th>
+                    <th>Gate</th>
+                    <th>Decision</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {page.rows.map((r) => {
+                    const v = resultView(r.result, r.flagged);
+                    return (
+                      <tr key={r.id}>
+                        <td className="mono mut">{dateTimeText(r.at)}</td>
+                        <td className="mono">{showPlate(r.plate)}</td>
+                        <td className="mut">{r.direction === 'IN' ? 'In' : 'Out'}</td>
+                        <td className="mut">
+                          <span className="c">{r.company ?? 'Visitor'}</span>
+                        </td>
+                        <td className="mut">
+                          <span className="c">{REASON_TEXT[r.reason] ?? r.reason}</span>
+                        </td>
+                        <td className="mut">
+                          <span className="c">{r.gate}</span>
+                        </td>
+                        <td>
+                          <span className={`st ${v.cls} dec`}>
+                            <span>{v.text}</span>
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {nextHref && (
+            <nav className="pager" aria-label="Pages">
+              <Link className="btn" href={nextHref}>
+                Older events
+              </Link>
+            </nav>
+          )}
+        </section>
+      </div>
+    </Shell>
+  );
+}

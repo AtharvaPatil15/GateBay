@@ -75,6 +75,11 @@ const TEXT: Record<string, string> = {
   csv_too_large: 'That file is larger than 1 MB.',
   csv_too_many_rows: 'That file has more than 2000 rows.',
   email_in_use: 'That email address already has an account.',
+  invalid_settings: 'Check the numbers. The timeout must be longer than the escalation time.',
+  invalid_gate_name: 'Enter a gate name of 1 to 60 characters.',
+  gate_name_in_use: 'A gate with that name already exists.',
+  already_blocked: 'That plate is already on the blocklist.',
+  reason_too_long: 'The reason can be at most 200 characters.',
 };
 export function errorText(code: string | undefined): string | null {
   if (!code) return null;
@@ -95,6 +100,8 @@ const OK: Record<string, string> = {
   revoked: 'Revoked.',
   reset_sent: 'If that address has an account, a reset link is on its way.',
   password_set: 'Password set. You can sign in now.',
+  removed: 'Removed.',
+  resolved: 'Marked as resolved.',
 };
 export function okText(key: string | undefined): string | null {
   return key ? (OK[key] ?? null) : null;

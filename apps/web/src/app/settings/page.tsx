@@ -1,0 +1,190 @@
+import { services } from '../../server/container';
+import { requireAuth } from '../../server/session';
+import { addGateAction, renameGateAction, saveSettingsAction } from '../actions';
+import { Flash } from '../_ui/Flash';
+import { Shell } from '../_ui/Shell';
+import { q1 } from '../_ui/format';
+
+export const dynamic = 'force-dynamic';
+
+export default async function Settings({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const auth = await requireAuth(['building_manager']);
+  const q = await searchParams;
+  const { building } = services();
+  const [s, gates] = await Promise.all([building.getSettings(auth), building.listGates(auth)]);
+  const num = (
+    id: string,
+    label: string,
+    name: string,
+    value: number,
+    min: number,
+    max: number,
+    hint?: string,
+  ) => (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        className="in mono"
+        name={name}
+        type="number"
+        min={min}
+        max={max}
+        defaultValue={value}
+        required
+      />
+      {hint ? <span className="hint">{hint}</span> : null}
+    </div>
+  );
+  return (
+    <Shell auth={auth} current="settings" title="Settings" sub="Rules for this building">
+      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <div className="page">
+        <section aria-label="Building rules">
+          <form action={saveSettingsAction}>
+            <input type="hidden" name="csrf" value={auth.csrf} />
+            <div className="row">
+              {num(
+                's-bays',
+                'Total bays',
+                'totalBays',
+                s.totalBays,
+                0,
+                100000,
+                '0 means not set, and the building total is not checked',
+              )}
+              <div className="field">
+                <label htmlFor="s-quota">When a limit is reached</label>
+                <select id="s-quota" className="in" name="quotaMode" defaultValue={s.quotaMode}>
+                  <option value="WARN">Let the vehicle in and flag it</option>
+                  <option value="BLOCK">Ask the guard to stop it</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="s-unknown">Unknown vehicles</label>
+                <select
+                  id="s-unknown"
+                  className="in"
+                  name="unknownPolicy"
+                  defaultValue={s.unknownPolicy}
+                >
+                  <option value="REQUIRE_APPROVAL">Need approval from the company</option>
+                  <option value="ADMIT_AND_FLAG">Let in and flag</option>
+                </select>
+              </div>
+            </div>
+            <div className="row">
+              {num(
+                's-esc',
+                'Escalate after (minutes)',
+                'escalationMinutes',
+                s.escalationMinutes,
+                1,
+                30,
+              )}
+              {num(
+                's-sms',
+                'Send SMS after (minutes)',
+                'smsAfterMinutes',
+                s.smsAfterMinutes,
+                0,
+                30,
+              )}
+              {num(
+                's-hard',
+                'Expire request after (minutes)',
+                'hardTimeoutMinutes',
+                s.hardTimeoutMinutes,
+                5,
+                120,
+                'Longer than the escalation time',
+              )}
+              {num(
+                's-auto',
+                'Close open entries after (hours)',
+                'autoCloseHours',
+                s.autoCloseHours,
+                6,
+                48,
+                'A vehicle still inside after this is recorded as out',
+              )}
+            </div>
+            <button className="btn primary" type="submit">
+              Save settings
+            </button>
+          </form>
+        </section>
+
+        <section aria-label="Gates">
+          <div className="sh">
+            <h2>Gates</h2>
+            <span className="meta">{gates.length} in this building</span>
+          </div>
+          <div className="tw">
+            <table>
+              <colgroup>
+                <col />
+                <col style={{ width: 120 }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {gates.map((g) => (
+                  <tr key={g.id}>
+                    <td colSpan={2} style={{ padding: 0 }}>
+                      <form
+                        action={renameGateAction}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1fr 120px',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <input type="hidden" name="csrf" value={auth.csrf} />
+                        <input type="hidden" name="id" value={g.id} />
+                        <input
+                          className="in"
+                          style={{ maxWidth: 320 }}
+                          name="name"
+                          defaultValue={g.name}
+                          maxLength={60}
+                          aria-label={`Name of ${g.name}`}
+                        />
+                        <button className="btn" type="submit">
+                          Rename
+                        </button>
+                      </form>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <details className="add">
+            <summary>Add a gate</summary>
+            <form className="body" action={addGateAction}>
+              <input type="hidden" name="csrf" value={auth.csrf} />
+              <div className="row">
+                <div className="field">
+                  <label htmlFor="g-name">Name</label>
+                  <input id="g-name" className="in" name="name" required maxLength={60} />
+                </div>
+                <button className="btn primary" type="submit">
+                  Add gate
+                </button>
+              </div>
+            </form>
+          </details>
+        </section>
+      </div>
+    </Shell>
+  );
+}

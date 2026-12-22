@@ -280,3 +280,65 @@ export async function revokeDeviceAction(f: FormData): Promise<void> {
     return 'revoked';
   });
 }
+
+// ------------------------------------------------------------ building: settings, gates, blocklist, sync issues
+
+export async function saveSettingsAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/settings', async () => {
+    const n = (k: string) => Number(str(f, k));
+    await services().building.updateSettings(auth, {
+      totalBays: n('totalBays'),
+      quotaMode: str(f, 'quotaMode'),
+      unknownPolicy: str(f, 'unknownPolicy'),
+      escalationMinutes: n('escalationMinutes'),
+      smsAfterMinutes: n('smsAfterMinutes'),
+      hardTimeoutMinutes: n('hardTimeoutMinutes'),
+      autoCloseHours: n('autoCloseHours'),
+    });
+    return 'saved';
+  });
+}
+
+export async function addGateAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/settings', async () => {
+    await services().building.addGate(auth, str(f, 'name'));
+    return 'added';
+  });
+}
+
+export async function renameGateAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/settings', async () => {
+    await services().building.renameGate(auth, idOf(f, 'id'), str(f, 'name'));
+    return 'saved';
+  });
+}
+
+export async function addBlockAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/blocklist', async () => {
+    await services().building.addToBlocklist(auth, {
+      plate: str(f, 'plate'),
+      reason: str(f, 'reason'),
+    });
+    return 'added';
+  });
+}
+
+export async function removeBlockAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/blocklist', async () => {
+    await services().building.removeFromBlocklist(auth, idOf(f, 'id'));
+    return 'removed';
+  });
+}
+
+export async function resolveIssueAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  await flash('/sync', async () => {
+    await services().building.resolveSyncIssue(auth, idOf(f, 'id'));
+    return 'resolved';
+  });
+}

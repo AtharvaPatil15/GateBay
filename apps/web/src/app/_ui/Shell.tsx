@@ -6,6 +6,45 @@ import { logoutAction } from '../actions';
 import { RailToggle } from './RailToggle';
 
 const ICONS = {
+  overview: (
+    <>
+      <rect x="2" y="2" width="5" height="5" rx="1" />
+      <rect x="9" y="2" width="5" height="5" rx="1" />
+      <rect x="2" y="9" width="5" height="5" rx="1" />
+      <rect x="9" y="9" width="5" height="5" rx="1" />
+    </>
+  ),
+  log: (
+    <>
+      <path d="M3 3h10M3 6.5h10M3 10h10M3 13.5h6" />
+    </>
+  ),
+  blocklist: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M4.2 11.8l7.6-7.6" />
+    </>
+  ),
+  settings: (
+    <>
+      <path d="M3 4.5h10M3 8h10M3 11.5h10" />
+      <circle cx="6" cy="4.5" r="1.5" />
+      <circle cx="10.5" cy="8" r="1.5" />
+      <circle cx="5" cy="11.5" r="1.5" />
+    </>
+  ),
+  sync: (
+    <>
+      <path d="M13.5 6.5A5.5 5.5 0 0 0 3.2 5M2.5 9.5A5.5 5.5 0 0 0 12.8 11" />
+      <path d="M3 2.5V5.2h2.7M13 13.5v-2.7h-2.7" />
+    </>
+  ),
+  gate: (
+    <>
+      <path d="M2 13V5l6-3 6 3v8" />
+      <path d="M5.5 13V8.5h5V13" />
+    </>
+  ),
   vehicles: (
     <>
       <path d="M2 9l1.2-3.4A1.5 1.5 0 0 1 4.6 4.6h6.8a1.5 1.5 0 0 1 1.4 1l1.2 3.4" />
@@ -51,12 +90,20 @@ const LABEL: Record<AuthContext['role'], string> = {
 
 function items(auth: AuthContext): { key: Key; href: string; label: string }[] {
   const out: { key: Key; href: string; label: string }[] = [];
-  if (auth.role === 'building_manager' || auth.role === 'company_admin')
+  if (auth.role === 'guard') out.push({ key: 'gate', href: '/gate', label: 'Gate' });
+  if (auth.role === 'building_manager')
+    out.push({ key: 'overview', href: '/overview', label: 'Overview' });
+  if (auth.role === 'building_manager' || auth.role === 'company_admin') {
+    out.push({ key: 'log', href: '/log', label: 'Gate log' });
     out.push({ key: 'vehicles', href: '/vehicles', label: 'Vehicles' });
+  }
   if (auth.role === 'building_manager') {
+    out.push({ key: 'blocklist', href: '/blocklist', label: 'Blocklist' });
+    out.push({ key: 'sync', href: '/sync', label: 'Sync issues' });
     out.push({ key: 'companies', href: '/companies', label: 'Companies' });
     out.push({ key: 'people', href: '/people', label: 'People' });
     out.push({ key: 'devices', href: '/devices', label: 'Devices' });
+    out.push({ key: 'settings', href: '/settings', label: 'Settings' });
   }
   out.push({ key: 'account', href: '/account', label: 'Account' });
   return out;
