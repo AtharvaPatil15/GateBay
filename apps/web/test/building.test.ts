@@ -124,8 +124,8 @@ describe('blocklist', () => {
     await rejects(building.removeFromBlocklist(mgr, entry.id), 'not_found');
     await rejects(building.removeFromBlocklist(mgr, 'not-a-uuid'), 'not_found');
     const a = await f.admin.query(
-      `SELECT action FROM audit_log WHERE action LIKE 'blocklist.%' AND actor_id = $1 ORDER BY id`,
-      [ID.mgrA],
+      `SELECT action FROM audit_log WHERE subject_id = $1 ORDER BY id`,
+      [entry.id],
     );
     expect(a.rows.map((r) => r.action)).toEqual(['blocklist.added', 'blocklist.removed']);
   });
@@ -275,17 +275,21 @@ describe('gate log', () => {
         gateId: ID.gateA,
         plate: 'MH12CS0001',
       });
+      const exports = async () =>
+        (
+          await f.admin.query(
+            `SELECT count(*)::int AS n FROM audit_log WHERE action = 'log.exported' AND actor_id = $1`,
+            [ID.mgrA],
+          )
+        ).rows[0].n as number;
+      const before = await exports();
       const { csv, truncated } = await building.exportLog(mgr, { result: 'TURNED_AWAY' });
       expect(truncated).toBe(false);
       const lines = csv.trim().split('\r\n');
       expect(lines[0]).toBe('time,direction,plate,company,result,reason,flagged,gate');
       const row = lines.find((l) => l.includes('MH12CS0001'))!;
       expect(row).toContain(`"'=HYPERLINK(""x"")"`);
-      const a = await f.admin.query(
-        `SELECT detail FROM audit_log WHERE action = 'log.exported' AND actor_id = $1`,
-        [ID.mgrA],
-      );
-      expect(a.rowCount).toBe(1);
+      expect(await exports()).toBe(before + 1);
       // A company admin may export their own slice.
       expect((await building.exportLog(admin1, {})).csv).not.toContain('MH12LG0002');
       await rejects(building.exportLog(guard, {}), 'forbidden');
