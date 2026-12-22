@@ -79,6 +79,9 @@ export const ROWS: Record<string, Record<string, string>> = {
   access_request: { A1: u(91), A2: u(92), B1: u(93) },
   approval_token: { A1: u(101), A2: u(102), B1: u(103) },
   gate_event: { A1: u(111), A2: u(112), B1: u(113) },
+  building_occupancy: { A: ID.buildingA, B: ID.buildingB },
+  vehicle_inside: { A1: 'MH12AB1001', A2: 'MH12AB1002', B1: 'MH14CD2001' },
+  gate_sync_issue: { A: u(151), B: u(152) },
   plate_read: { A: u(121), B: u(122) },
   notification: { A1: u(131), A2: u(132), B1: u(133) },
   blocklist_entry: { A: u(141), B: u(142) },
@@ -255,6 +258,29 @@ export async function buildWorld(admin: pg.Pool): Promise<void> {
       ID.gateB,
       v.B1,
     ],
+  );
+  const vi = ROWS.vehicle_inside!;
+  await q(
+    `INSERT INTO vehicle_inside (building_id, plate_norm, gate_event_id, company_id, company_counted, since) VALUES
+    ($1,$2,$3,$4,true,now()),($1,$5,$6,$7,true,now()),($8,$9,$10,$11,true,now())`,
+    [
+      ID.buildingA,
+      vi.A1,
+      e.A1,
+      ID.companyA1,
+      vi.A2,
+      e.A2,
+      ID.companyA2,
+      ID.buildingB,
+      vi.B1,
+      e.B1,
+      ID.companyB1,
+    ],
+  );
+  const si = ROWS.gate_sync_issue!;
+  await q(
+    `INSERT INTO gate_sync_issue (id, building_id, kind, plate_norm) VALUES ($1,$2,'TOO_OLD','MH12AB1001'),($3,$4,'TOO_OLD','MH14CD2001')`,
+    [si.A, ID.buildingA, si.B, ID.buildingB],
   );
   const pr = ROWS.plate_read!;
   await q(

@@ -148,3 +148,7 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 10. **Known issue 19.** A company admin cannot add vehicles while the company is suspended; a manager can. The `plate_in_use` message names no company and stays, because FR-7 needs the answer.
 11. **Tooling.** Playwright and the Vitest coverage plugin become dev dependencies; the 100% branch gate applies to `packages/decision` only. Guard strings use a small typed catalog (en, hi, mr) with Noto Sans Devanagari self-hosted.
 **Consequences.** Roadmap Stage 2 and doc 02 are updated. Known issues 4, 7, 16 and 19 are updated. The owner can overturn any point; points 1 to 3 change the schema, so they are the ones to check.
+
+**Addendum (migrations `20261228000000` and `20261229000000`).** Two refinements made while writing the functions:
+- Deriving "who is inside" from the latest IN and OUT event is fragile when offline events arrive late, so a table `vehicle_inside` (one row per plate; IN inserts, OUT deletes, the primary key stops a second IN) holds the current state. `gate_event` stays append-only. It replaces the `counted_company_id` column named above with `gate_event.company_id` and `company_counted`, which also give the gate log its company filter.
+- `gate_refuse` is a third function: it records `DENIED` (only when the plate is on the blocklist) and `TURNED_AWAY`. A device that was revoked can no longer authenticate, so the quarantine of its queued events needs a separate, device-key-only path; that is listed in known issue 21 and built with the offline sync.

@@ -147,12 +147,30 @@ const EXPECT: Record<string, Partial<Record<CtxName, string[]>>> = {
   notification: { mgrA: ['A1', 'A2'], adminA1: ['A1'], adminA2: ['A2'], mgrB: ['B1'] },
   blocklist_entry: { mgrA: ['A'], guardA: ['A'], mgrB: ['B'] },
   audit_log: { mgrA: ['A'], mgrB: ['B'] },
+  // Stage 2 (ADR-016): counters and who is inside are read-only for the web role.
+  building_occupancy: { mgrA: ['A'], guardA: ['A'], adminA1: ['A'], adminA2: ['A'], mgrB: ['B'] },
+  vehicle_inside: {
+    mgrA: ['A1', 'A2'],
+    guardA: ['A1', 'A2'],
+    adminA1: ['A1'],
+    adminA2: ['A2'],
+    mgrB: ['B1'],
+  },
+  gate_sync_issue: { mgrA: ['A'], mgrB: ['B'] },
 };
 
 /** SQL that returns one label-able key per row. Most tables use id; two differ. */
 const KEY: Record<string, string> = {
   company_occupancy: 'company_id::text',
+  building_occupancy: 'building_id::text',
+  vehicle_inside: 'plate_norm',
   audit_log: `detail->>'label'`,
+};
+/** The column a single row is addressed by in the write tests. */
+const KEYCOL: Record<string, string> = {
+  company_occupancy: 'company_id',
+  building_occupancy: 'building_id',
+  vehicle_inside: 'plate_norm',
 };
 /** Rows created by other tests must not pollute the comparison. */
 const FILTER: Record<string, string> = {
@@ -163,6 +181,8 @@ const FILTER: Record<string, string> = {
 const TOUCH: Record<string, string> = {
   user: 'display_name = display_name',
   company_occupancy: 'inside_count = inside_count',
+  building_occupancy: 'inside_total = inside_total',
+  vehicle_inside: 'since = since',
   audit_log: '',
 };
 /** Tables the app role may not update or delete rows in at all. */
@@ -173,6 +193,8 @@ const NO_DELETE = new Set([
   'gate_event',
   'audit_log',
   'user',
+  'building_occupancy',
+  'vehicle_inside',
 ]);
 
 const admin = new pg.Pool({ connectionString: env('DATABASE_URL_ADMIN'), max: 2 });
@@ -289,7 +311,7 @@ describe('write isolation: crossing a boundary fails', () => {
   const foreignA2 = (table: string) => foreign(table, 'A2') ?? foreign(table, 'adminA2');
 
   for (const table of Object.keys(EXPECT).filter((t) => t !== 'sandbox')) {
-    const keyCol = table === 'company_occupancy' ? 'company_id' : 'id';
+    const keyCol = KEYCOL[table] ?? 'id';
     const touch = TOUCH[table] ?? 'updated_at = updated_at';
 
     it(`${table}: other building's row cannot be updated or deleted by a building A manager`, async () => {
