@@ -102,6 +102,30 @@ describe('auto-close', () => {
     expect(audit.rows[0].n).toBeGreaterThanOrEqual(2);
   });
 
+  it('a company admin sees only their own company auto-closed exits', async () => {
+    const see = async (adminId: string, companyId: string) => {
+      const c = await admin.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL ROLE app_rw');
+        await c.query(
+          `SELECT set_config('app.user_id',$1,true), set_config('app.building_id',$2,true),
+                  set_config('app.company_id',$3,true), set_config('app.role','company_admin',true)`,
+          [adminId, ID.buildingA, companyId],
+        );
+        const r = await c.query(
+          `SELECT plate_norm FROM gate_event WHERE result='AUTO_CLOSED' ORDER BY plate_norm`,
+        );
+        return r.rows.map((x) => x.plate_norm as string);
+      } finally {
+        await c.query('ROLLBACK');
+        c.release();
+      }
+    };
+    expect(await see(ID.adminA1, ID.companyA1)).toEqual(['MH12OLD0001']);
+    expect(await see(ID.adminA2, ID.companyA2)).toEqual([]);
+  });
+
   it('a second run changes nothing', async () => {
     expect((await autoCloseStale(db)).closed).toBe(0);
   });

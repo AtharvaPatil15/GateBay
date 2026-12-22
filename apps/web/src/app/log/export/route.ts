@@ -12,7 +12,7 @@ export async function GET(req: Request): Promise<Response> {
     return new NextResponse('Not allowed', { status: 403 });
   const q = Object.fromEntries(new URL(req.url).searchParams);
   const { csv } = await services().building.exportLog(auth, parseLogFilter(q));
-  return new NextResponse(csv, {
+  return new NextResponse(`\uFEFF${csv}`, {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': 'attachment; filename="gate-log.csv"',

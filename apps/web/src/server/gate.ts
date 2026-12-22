@@ -157,7 +157,8 @@ export class GateService {
     const e = parsed.data;
     const p = normalisePlate(e.plate);
     if (!p.ok) return { clientEventId: e.clientEventId, status: 'invalid', flagged: false };
-    const occurredAt = e.occurredAt ?? this.now();
+    // Only a replayed (offline) event carries the phone's time; an online entry happens now, whatever the phone clock says.
+    const occurredAt = offline ? (e.occurredAt ?? this.now()) : this.now();
     try {
       return await this.db.withContext(toTenant(auth), async (tx) => {
         if (e.direction === 'OUT') {
@@ -240,7 +241,11 @@ export class GateService {
   }
 
   /** The guard turned the vehicle away (after an ASK, a decline, or by choice). */
-  async turnAway(auth: AuthContext, raw: z.input<typeof refusalInput>): Promise<EventResult> {
+  async turnAway(
+    auth: AuthContext,
+    raw: z.input<typeof refusalInput>,
+    replay = false,
+  ): Promise<EventResult> {
     requireGateUser(auth);
     const parsed = refusalInput.safeParse(raw);
     if (!parsed.success) throw invalid('invalid_event');
@@ -255,10 +260,18 @@ export class GateService {
         e.gateId,
         p.plate,
         'TURNED_AWAY',
-        e.occurredAt ?? this.now(),
+        replay ? this.clampTime(e.occurredAt) : this.now(),
       );
       return { clientEventId: e.clientEventId, status, flagged: false };
     });
+  }
+
+  /** A replayed refusal keeps the phone's time, but never later than now or earlier than the 72-hour window. */
+  private clampTime(t: Date | undefined): Date {
+    const now = this.now();
+    if (!t) return now;
+    const lo = new Date(now.getTime() - 72 * 3600_000);
+    return t > now ? now : t < lo ? lo : t;
   }
 
   /** Offline sync: events in the order the device made them. Each is its own transaction, so one bad event never blocks the rest. */
@@ -296,7 +309,9 @@ export class GateService {
   /** Plates a gate phone may keep for offline use: active vehicles of active companies, plate and company name only (PRD FR-13). */
   async offlineCache(auth: AuthContext) {
     requireGateUser(auth);
-    const today = new Date(this.now().toISOString().slice(0, 10));
+    const today = new Date(
+      new Date(this.now().getTime() + 330 * 60_000).toISOString().slice(0, 10),
+    ); // building day, India time
     return this.db.withContext(toTenant(auth), async (tx) => {
       const rows = await tx.vehicle.findMany({
         where: {

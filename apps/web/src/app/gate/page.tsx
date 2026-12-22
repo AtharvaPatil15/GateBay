@@ -16,6 +16,7 @@ export default async function GatePage() {
   return (
     <GateApp
       csrf={auth.csrf}
+      owner={`${auth.userId}:${auth.buildingId}`}
       building={me.building}
       name={me.name}
       gates={board.gates}

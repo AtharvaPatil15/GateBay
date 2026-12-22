@@ -59,6 +59,7 @@ const en = {
   offlineRegistered: 'Registered vehicle. Offline, this may be out of date.',
   offlineUnknown: 'Not in the saved list. Offline, you decide.',
   offlineSaved: 'Saved on this phone, not sent yet',
+  lostEvents: '{n} saved entries could not be recorded {plates}. Tell the building manager',
 
   err_plate_too_short: 'The plate is too short',
   err_plate_too_long: 'The plate is too long',
@@ -71,6 +72,10 @@ const en = {
   err_rejected_over_limit: 'The bay limit is reached',
   err_rejected_basis: 'The approval is no longer valid',
   err_rejected_gate: 'Choose a gate',
+  err_ask: 'Not allowed in',
+  err_denied: 'This plate is refused',
+  err_invalid: 'The entry was not valid. Check the plate',
+  err_rejected_future: 'The phone clock is wrong. Fix the time',
 };
 
 export type Key = keyof typeof en;
@@ -128,6 +133,7 @@ const hi: Catalog = {
   offlineRegistered: 'पंजीकृत वाहन। ऑफ़लाइन होने से जानकारी पुरानी हो सकती है।',
   offlineUnknown: 'सहेजी सूची में नहीं है। ऑफ़लाइन में निर्णय आपका है।',
   offlineSaved: 'इस फ़ोन में सहेजा गया, अभी भेजा नहीं गया',
+  lostEvents: '{n} सहेजी प्रविष्टियाँ दर्ज नहीं हो सकीं {plates}। इमारत के प्रबंधक को बताएँ',
 
   err_plate_too_short: 'नंबर बहुत छोटा है',
   err_plate_too_long: 'नंबर बहुत लंबा है',
@@ -140,6 +146,10 @@ const hi: Catalog = {
   err_rejected_over_limit: 'जगह की सीमा पूरी हो गई है',
   err_rejected_basis: 'मंज़ूरी अब मान्य नहीं है',
   err_rejected_gate: 'गेट चुनें',
+  err_ask: 'अंदर आने की अनुमति नहीं',
+  err_denied: 'यह नंबर मना है',
+  err_invalid: 'प्रविष्टि सही नहीं थी। नंबर जाँचें',
+  err_rejected_future: 'फ़ोन की घड़ी गलत है। समय ठीक करें',
 };
 
 const mr: Catalog = {
@@ -194,6 +204,7 @@ const mr: Catalog = {
   offlineRegistered: 'नोंदणीकृत वाहन. ऑफलाइन असल्याने माहिती जुनी असू शकते.',
   offlineUnknown: 'साठवलेल्या यादीत नाही. ऑफलाइन असताना निर्णय तुमचा आहे.',
   offlineSaved: 'या फोनमध्ये साठवले, अजून पाठवले नाही',
+  lostEvents: '{n} साठवलेल्या नोंदी नोंदवता आल्या नाहीत {plates}. इमारतीच्या व्यवस्थापकाला सांगा',
 
   err_plate_too_short: 'क्रमांक खूप लहान आहे',
   err_plate_too_long: 'क्रमांक खूप मोठा आहे',
@@ -206,6 +217,10 @@ const mr: Catalog = {
   err_rejected_over_limit: 'जागेची मर्यादा पूर्ण झाली आहे',
   err_rejected_basis: 'मंजुरी आता वैध नाही',
   err_rejected_gate: 'गेट निवडा',
+  err_ask: 'आत येण्याची परवानगी नाही',
+  err_denied: 'हा क्रमांक नाकारला आहे',
+  err_invalid: 'नोंद योग्य नव्हती. क्रमांक तपासा',
+  err_rejected_future: 'फोनचे घड्याळ चुकीचे आहे. वेळ दुरुस्त करा',
 };
 
 export const CATALOGS: Record<Lang, Catalog> = { en, hi, mr };

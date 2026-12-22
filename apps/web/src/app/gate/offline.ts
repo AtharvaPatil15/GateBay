@@ -70,18 +70,32 @@ export async function dropExpired(now = Date.now()): Promise<number> {
   return n;
 }
 
+export interface Rejected {
+  plate: string;
+  status: string;
+}
 export interface SendResult {
   sent: number;
+  /** Network or server trouble: the queue is kept and tried again later. */
   failed: boolean;
+  /** The session ended: the guard must sign in again; the queue is kept. */
+  signedOut: boolean;
+  /** Events the server refused for good. They are removed from the queue and shown to the guard. */
+  rejected: Rejected[];
 }
 
+/** Results that mean "try again later" rather than "this event is wrong". */
+const KEEP = new Set(['rejected_conflict']);
+
 /**
- * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so
- * a retry after a lost answer is safe. Turn-aways go one by one. Stops at the first network failure.
+ * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
+ * retry after a lost answer is safe. Each event's own result is read: an event the server refuses for good is taken
+ * out of the queue and reported, so one bad event never blocks the ones behind it. A 401 or 403 stops the run and
+ * keeps everything. Turn-aways go one by one.
  */
 export async function flush(csrf: string): Promise<SendResult> {
   const all = (await pending()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-  let sent = 0;
+  const out: SendResult = { sent: 0, failed: false, signedOut: false, rejected: [] };
   const post = async (url: string, body: unknown) => {
     const res = await fetch(url, {
       method: 'POST',
@@ -89,37 +103,73 @@ export async function flush(csrf: string): Promise<SendResult> {
       body: JSON.stringify(body),
     });
     if (res.status === 401 || res.status === 403) throw new Error('auth');
-    if (!res.ok) throw new Error('server');
-    return res.json();
+    if (res.status >= 500) throw new Error('server');
+    return { ok: res.ok, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
   };
   try {
     for (let i = 0; i < all.length;) {
       const e = all[i]!;
       if (e.kind === 'refusal') {
-        await post('/api/gate/refusals', {
+        const r = await post('/api/gate/refusals', {
           clientEventId: e.clientEventId,
           gateId: e.gateId,
           plate: e.plate,
           occurredAt: e.occurredAt,
+          replay: true,
         });
         await remove(e.seq!);
-        sent++;
+        if (r.ok) out.sent++;
+        else out.rejected.push({ plate: e.plate, status: 'invalid' });
         i++;
         continue;
       }
       const chunk: QueuedEvent[] = [];
       while (i < all.length && all[i]!.kind === 'event' && chunk.length < 100)
         chunk.push(all[i++]!);
-      await post('/api/gate/batch', {
+      const r = await post('/api/gate/batch', {
         events: chunk.map(({ seq: _s, kind: _k, ...rest }) => rest),
       });
-      for (const c of chunk) await remove(c.seq!);
-      sent += chunk.length;
+      const results =
+        (r.ok ? (r.json.results as { status: string }[] | undefined) : undefined) ?? [];
+      for (const [n, c] of chunk.entries()) {
+        const status = r.ok ? (results[n]?.status ?? 'invalid') : 'invalid';
+        if (KEEP.has(status)) {
+          out.failed = true;
+          continue;
+        }
+        await remove(c.seq!);
+        if (status === 'accepted' || status === 'accepted_flagged' || status === 'duplicate')
+          out.sent++;
+        else out.rejected.push({ plate: c.plate, status });
+      }
+      if (out.failed) break;
     }
-    return { sent, failed: false };
-  } catch {
-    return { sent, failed: true };
+  } catch (e) {
+    if ((e as Error).message === 'auth') out.signedOut = true;
+    else out.failed = true;
   }
+  return out;
+}
+
+/** The queue belongs to one person at one building; anyone else signing in on this phone starts clean. */
+export async function claim(owner: string): Promise<void> {
+  const current = await run<string | undefined>(KV, 'readonly', (s) => s.get('owner'));
+  if (current === owner) return;
+  const db = await open();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([EVENTS, KV], 'readwrite');
+    tx.objectStore(EVENTS).clear();
+    tx.objectStore(KV).clear();
+    tx.objectStore(KV).put(owner, 'owner');
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
 }
 
 // ---------------------------------------------------------------- encrypted plate list
@@ -167,5 +217,8 @@ export async function loadCache(): Promise<Map<string, string> | null> {
 
 /** Sign-out and revocation: the key and the list go, so nothing readable stays behind. */
 export async function wipeCache(): Promise<void> {
+  const owner = await run<string | undefined>(KV, 'readonly', (s) => s.get('owner'));
   await run(KV, 'readwrite', (s) => s.clear());
+  // Unsent events stay for the same person's next sign-in; the owner mark keeps anyone else from sending them.
+  if (owner) await run(KV, 'readwrite', (s) => s.put(owner, 'owner'));
 }

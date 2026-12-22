@@ -37,12 +37,17 @@ export async function autoCloseStale(db: Db, now: Date = new Date()): Promise<{ 
 }
 
 async function closeOne(tx: Tx, s: Stale, now: Date): Promise<boolean> {
+  const gate = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM gate WHERE building_id = ${s.building_id}::uuid ORDER BY created_at LIMIT 1`;
+  if (!gate[0]) return false;
   await tx.$queryRaw`SELECT 1 FROM building_occupancy WHERE building_id = ${s.building_id}::uuid FOR UPDATE`;
   const gone = await tx.$queryRaw<
     { id: string; company_id: string | null; company_counted: boolean }[]
   >`
-    DELETE FROM vehicle_inside WHERE building_id = ${s.building_id}::uuid AND plate_norm = ${s.plate_norm}
-    RETURNING gate_event_id AS id, company_id, company_counted`;
+    DELETE FROM vehicle_inside i USING building b
+     WHERE i.building_id = ${s.building_id}::uuid AND i.plate_norm = ${s.plate_norm}
+       AND b.id = i.building_id AND i.since < ${now}::timestamptz - make_interval(hours => b.auto_close_hours)
+    RETURNING i.gate_event_id AS id, i.company_id, i.company_counted`;
   const row = gone[0];
   if (!row) return false; // the vehicle left while the job was working
   await tx.$executeRaw`
@@ -52,9 +57,6 @@ async function closeOne(tx: Tx, s: Stale, now: Date): Promise<boolean> {
     await tx.$executeRaw`
       UPDATE company_occupancy SET inside_count = greatest(inside_count - 1, 0) WHERE company_id = ${row.company_id}::uuid`;
   }
-  const gate = await tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM gate WHERE building_id = ${s.building_id}::uuid ORDER BY created_at LIMIT 1`;
-  if (!gate[0]) return false;
   const ev = await tx.$queryRaw<{ id: string }[]>`
     INSERT INTO gate_event (client_event_id, building_id, gate_id, plate_norm, direction, result, reason_code, flagged,
                             occurred_at, company_id, company_counted)

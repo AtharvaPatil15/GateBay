@@ -48,8 +48,20 @@ const RESULTS = ['ALLOWED', 'ALLOWED_FLAGGED', 'DENIED', 'TURNED_AWAY', 'AUTO_CL
 export function parseLogFilter(q: Record<string, string | undefined>): LogFilter {
   const f: LogFilter = {};
   const day = /^\d{4}-\d{2}-\d{2}$/;
-  if (q.from && day.test(q.from)) f.from = new Date(`${q.from}T00:00:00Z`);
-  if (q.to && day.test(q.to)) f.to = new Date(`${q.to}T23:59:59.999Z`);
+  // Day bounds are in building time (India, +05:30). An impossible date such as 2026-02-31 is dropped.
+  const bound = (v: string, time: string): Date | undefined => {
+    const real = new Date(`${v}T00:00:00Z`);
+    if (Number.isNaN(real.getTime()) || real.toISOString().slice(0, 10) !== v) return undefined;
+    return new Date(`${v}T${time}+05:30`);
+  };
+  if (q.from && day.test(q.from)) {
+    const d = bound(q.from, '00:00:00.000');
+    if (d) f.from = d;
+  }
+  if (q.to && day.test(q.to)) {
+    const d = bound(q.to, '23:59:59.999');
+    if (d) f.to = d;
+  }
   if (q.company && uuid.safeParse(q.company).success) f.companyId = q.company;
   if (q.result && (RESULTS as readonly string[]).includes(q.result))
     f.result = q.result as NonNullable<LogFilter['result']>;

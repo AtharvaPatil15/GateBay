@@ -48,6 +48,7 @@ const clock = (iso: string, lang: Lang) =>
 
 export function GateApp(props: {
   csrf: string;
+  owner: string;
   building: string;
   name: string;
   gates: Gate[];
@@ -84,13 +85,19 @@ export function GateApp(props: {
   }, [csrf]);
 
   const sync = useCallback(async () => {
-    await store.dropExpired();
+    const dropped = await store.dropExpired();
     const r = await store.flush(csrf);
     await refreshQueue();
-    if (!r.failed && r.sent > 0) {
-      setMsg({ text: t(lang, 'synced'), kind: 'ok' });
-      void refreshInside();
+    if (r.signedOut) {
+      setMsg({ text: t(lang, 'err_unauthenticated'), kind: 'err' });
+      return;
     }
+    const lost = dropped + r.rejected.length;
+    if (lost > 0) {
+      const plates = r.rejected.map((x) => x.plate).join(', ');
+      setMsg({ text: t(lang, 'lostEvents', { n: lost, plates }), kind: 'err' });
+    } else if (!r.failed && r.sent > 0) setMsg({ text: t(lang, 'synced'), kind: 'ok' });
+    if (r.sent > 0) void refreshInside();
     setOnline(!r.failed);
   }, [csrf, lang, refreshInside, refreshQueue]);
 
@@ -101,8 +108,9 @@ export function GateApp(props: {
     const g = localStorage.getItem('gb-gate');
     if (g && gates.some((x) => x.id === g)) setGateId(g);
     if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');
-    void store.loadCache().then((c) => (cache.current = c));
     void (async () => {
+      await store.claim(props.owner);
+      cache.current = await store.loadCache();
       await refreshQueue();
       await refreshInside();
       try {
@@ -192,7 +200,11 @@ export function GateApp(props: {
           ...base,
           direction: kind,
         });
-        if (r.status.startsWith('rejected')) {
+        if (
+          r.status !== 'accepted' &&
+          r.status !== 'accepted_flagged' &&
+          r.status !== 'duplicate'
+        ) {
           setMsg({ text: errText(r.status), kind: 'err' });
           setBusy(false);
           return;
@@ -223,6 +235,9 @@ export function GateApp(props: {
     setPlate('');
     setBusy(false);
   }
+
+  const logoutForm = useRef<HTMLFormElement>(null);
+  const wiped = useRef(false);
 
   async function leave() {
     // Nothing readable stays on the phone after sign-out.
@@ -269,7 +284,19 @@ export function GateApp(props: {
               </option>
             ))}
           </select>
-          <form action={props.logout} onSubmit={() => void leave()}>
+          <form
+            ref={logoutForm}
+            action={props.logout}
+            onSubmit={(e) => {
+              if (wiped.current) return;
+              // Clear the phone first, then send the form, so the redirect cannot cut the wipe short.
+              e.preventDefault();
+              void leave().then(() => {
+                wiped.current = true;
+                logoutForm.current?.requestSubmit();
+              });
+            }}
+          >
             <input type="hidden" name="csrf" value={csrf} />
             <button type="submit" className="btn quiet">
               {L('signOut')}
