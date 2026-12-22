@@ -28,7 +28,10 @@
     "dev": "tsx tools/dev.ts",
     "db:generate": "node --env-file-if-exists=.env node_modules/prisma/build/index.js generate --config db/prisma.config.ts",
     "e2e": "playwright test",
-    "worker": "node --env-file=.env --import tsx apps/worker/src/main.ts"
+    "worker": "node --env-file=.env --import tsx apps/worker/src/main.ts",
+    "reader": "node tools/py.mjs services/reader/server.py",
+    "reader:test": "node tools/py.mjs -m unittest discover -s services/reader -p test_*.py",
+    "reader:accuracy": "node tools/py.mjs tools/plates/generate.py --out .local/plates --count 300 --seed 4 && node tools/py.mjs tools/plates/accuracy.py --images .local/plates --out docs/reader-accuracy.md"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

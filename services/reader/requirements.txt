@@ -1,0 +1,4 @@
+# Pinned to what the accuracy report was measured with. All three packages are MIT licensed.
+fast-alpr[onnx]==0.4.0
+numpy
+pillow

@@ -9,3 +9,5 @@ Background jobs, run with `npm run worker` (connects as the worker role).
 - Messages (every 10 s): sends what is due through the fake transports (nothing leaves the machine), cancels messages about answered requests, and moves an SMS forward when the email fails for good.
 
 Retention and sandbox expiry jobs arrive with Stage 5.
+
+Plate photos: every hour the worker deletes stored photos whose `delete_after` has passed (object first, then the key). It needs `APP_SECRET` and `IMAGE_DIR` in the environment, the same as the web app.

@@ -1,0 +1,74 @@
+[
+  {
+    "file": "sample-01.jpg",
+    "text": "KA47K7489",
+    "style": "standard",
+    "tier": "easy"
+  },
+  {
+    "file": "sample-02.jpg",
+    "text": "GJ18X4169",
+    "style": "standard",
+    "tier": "medium"
+  },
+  {
+    "file": "sample-03.jpg",
+    "text": "TS26VD1663",
+    "style": "commercial",
+    "tier": "easy"
+  },
+  {
+    "file": "sample-04.jpg",
+    "text": "WB05LN5588",
+    "style": "commercial",
+    "tier": "medium"
+  },
+  {
+    "file": "sample-05.jpg",
+    "text": "DL21F9097",
+    "style": "twowheeler",
+    "tier": "easy"
+  },
+  {
+    "file": "sample-06.jpg",
+    "text": "TN12KM1027",
+    "style": "twowheeler",
+    "tier": "medium"
+  },
+  {
+    "file": "sample-07.jpg",
+    "text": "25BH1329TC",
+    "style": "bh",
+    "tier": "easy"
+  },
+  {
+    "file": "sample-08.jpg",
+    "text": "25BH5962ZN",
+    "style": "bh",
+    "tier": "medium"
+  },
+  {
+    "file": "sample-09.jpg",
+    "text": "KA19WY4136",
+    "style": "standard",
+    "tier": "easy"
+  },
+  {
+    "file": "sample-10.jpg",
+    "text": "TN08P1972",
+    "style": "standard",
+    "tier": "medium"
+  },
+  {
+    "file": "sample-11.jpg",
+    "text": "WB39X2086",
+    "style": "standard",
+    "tier": "easy"
+  },
+  {
+    "file": "sample-12.jpg",
+    "text": "RJ06B2995",
+    "style": "standard",
+    "tier": "medium"
+  }
+]

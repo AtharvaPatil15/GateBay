@@ -89,7 +89,8 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
   };
 }
 
-export { autoCloseStale, recomputeOccupancy } from './worker-jobs';
+export { autoCloseStale, recomputeOccupancy, retentionImages } from './worker-jobs';
+export { EncryptedFileStore, imageKey, type ImageStore } from './storage';
 export {
   dispatchDue,
   escalateAndExpire,

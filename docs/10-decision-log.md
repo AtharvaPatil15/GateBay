@@ -17,6 +17,8 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 | 011 | Offline guard app with idempotent event sync | Accepted |
 | 012 | Weekly scored slot allocation is out of scope for v1 | Accepted |
 | 016 | Stage 2 plan corrections: occupancy counters, gate writes by definer function, offline key, scope | Accepted |
+| 017 | Stage 3 plan corrections: requests, passes, notifications | Accepted |
+| 018 | Stage 4 plate reading: engine, pipeline, accuracy result (bar not met) | Accepted |
 
 ---
 
@@ -169,3 +171,15 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 **Consequences.** Migrations `20270101000000` and `20270101100000`. The manager is told at escalation, with their own link; they can also answer from the console at any time.
 
 **Addendum to ADR-017 (Stage 3 build).** `pass_create` takes the pass id from the caller (migration `20270101200000`), so the pass token is derived from the id and the server secret and a company can re-open its pass link from the list without storing the token. Link pages send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+
+## ADR-018 · Stage 4 plate reading: engine, pipeline and the accuracy result
+**Context.** ADR-007 chose a `PlateReader` interface with one open-source engine, to be verified. The bar was fixed in doc 07 before any measurement: at least 90% exact match on easy and medium synthetic images, 75% on hard ones.
+**Decisions.**
+1. **Engine: fast-alpr 0.4.0** (detector `yolo-v9-t-384`, OCR `cct-s-v2-global-model`), run as a small Python service (`services/reader`, stdlib HTTP server, 127.0.0.1 only, keeps nothing, logs no plate text). The web app talks to it through `PlateReader` (`HttpPlateReader`; a `CloudPlateReader` stub that is never configured). Licences and open Verify items are in `docs/data-sources.md`.
+2. **Engine tuning, bar untouched.** Three changes made on the same 300 images, each recorded in `docs/reader-accuracy.md`: widen the detector box by 12% (the tight box cost end characters), correct Indian formats after reading (`services/reader/indian.py`: O/0, I/1, valid state codes), and use the larger OCR model. Tuning stopped when remaining errors were dropped characters, to avoid fitting the generator.
+3. **Result: the bar is not met** (easy and medium 51.5%, hard 11.0%). Per ADR-007 the result is reported as it is, the bar is not moved, and typed entry stays the primary way to identify a vehicle. The photo path is an aid: it fills the plate box, shows how sure the reader is, and the guard checks every letter before pressing Check.
+4. **Pipeline.** The app checks the file signature (not the name or declared type), 3 MB, and 4 megapixels from the header, then decodes and re-encodes to a new JPEG with sharp (drops all metadata, applies orientation), stores it encrypted (AES-256-GCM, key derived from `APP_SECRET`, object name bound as additional data, strict object-name pattern) under `building/{id}/`, and only then calls the reader with the new bytes. `plate_read` keeps the text read, confidence, confirmed text and `delete_after` (building `photo_retention_days`). The worker deletes the object first, then clears `image_key` (hourly).
+5. **Degrades, never errors.** A reader that is down, slow (4 s timeout) or sends nonsense gives status `unavailable` and the screen says to type the plate. Only a real bug raises an error.
+6. **Confirm before decide.** The guard screen puts the suggestion in the plate box; the gate lookup runs only when the guard presses Check, with the box's text. The server also records what was confirmed beside what was read.
+7. **Privileges.** `app_rw` can insert a plate read and set text, confidence and confirmed text; it cannot delete a read or change `image_key` or `delete_after` (migration `20270101400000`).
+**Consequences.** New env: `IMAGE_DIR`, `READER_URL`, `READER_TIMEOUT_MS`. Photo storage is local disk; an object-storage adapter behind `ImageStore` is the staging task once a budget exists. The reader needs Python and about 11 MB of models on first start; it is optional.

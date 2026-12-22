@@ -27,7 +27,7 @@ function sameSite(req: Request): boolean {
  */
 export async function api(
   req: Request,
-  opts: { roles: Role[]; write: boolean },
+  opts: { roles: Role[]; write: boolean; binary?: number },
   fn: (auth: AuthContext, body: unknown) => Promise<unknown>,
 ): Promise<Response> {
   try {
@@ -38,6 +38,16 @@ export async function api(
     if (opts.write) {
       if (!sameSite(req)) return json({ error: { code: 'forbidden' } }, 403);
       services().auth.checkCsrf(auth, req.headers.get('x-csrf'));
+      if (opts.binary) {
+        // An image upload: the raw bytes, with a hard size limit checked before and after reading.
+        if (!(req.headers.get('content-type') ?? '').startsWith('image/'))
+          return json({ error: { code: 'invalid_image_type' } }, 415);
+        if (Number(req.headers.get('content-length') ?? 0) > opts.binary)
+          return json({ error: { code: 'image_too_large' } }, 413);
+        const bytes = Buffer.from(await req.arrayBuffer());
+        if (bytes.length > opts.binary) return json({ error: { code: 'image_too_large' } }, 413);
+        return json(await fn(auth, bytes));
+      }
       if (!(req.headers.get('content-type') ?? '').startsWith('application/json'))
         return json({ error: { code: 'invalid' } }, 415);
       const text = await req.text();

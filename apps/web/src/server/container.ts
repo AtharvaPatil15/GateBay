@@ -1,5 +1,5 @@
 import 'server-only';
-import { createDb, type Db } from '@gatebay/db';
+import { EncryptedFileStore, createDb, type Db } from '@gatebay/db';
 import { AuthService } from './auth/service';
 import { loadConfig, type Config } from './config';
 import { DirectoryService } from './directory';
@@ -8,6 +8,8 @@ import { GateService } from './gate';
 import { BuildingService } from './building';
 import { RequestService } from './requests';
 import { PassService } from './passes';
+import { PlateService } from './plates';
+import { HttpPlateReader } from './reader';
 import { createMailer, type FakeMailer } from './mail';
 
 export interface Services {
@@ -20,6 +22,7 @@ export interface Services {
   building: BuildingService;
   requests: RequestService;
   passes: PassService;
+  plates: PlateService;
   directory: DirectoryService;
 }
 
@@ -41,6 +44,11 @@ export function services(): Services {
       building: new BuildingService(db),
       requests: new RequestService(db, config.APP_URL),
       passes: new PassService(db, config.APP_SECRET, config.APP_URL),
+      plates: new PlateService(
+        db,
+        new EncryptedFileStore(config.IMAGE_DIR, config.APP_SECRET),
+        new HttpPlateReader(config.READER_URL, config.READER_TIMEOUT_MS),
+      ),
       directory: new DirectoryService(db),
     };
   }

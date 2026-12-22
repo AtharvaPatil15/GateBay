@@ -49,6 +49,26 @@ async function call<T>(csrf: string, path: string, body?: unknown): Promise<T> {
   return json as T;
 }
 
+/** Shrinks a phone photo to at most 1280 px on the long side. A convenience only: the server checks and re-encodes. */
+async function shrink(file: File): Promise<Blob> {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k);
+  c.height = Math.round(bmp.height * k);
+  c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return new Promise((ok, no) =>
+    c.toBlob((b) => (b ? ok(b) : no(new Error('image_unreadable'))), 'image/jpeg', 0.85),
+  );
+}
+
+interface PhotoRead {
+  status: 'ok' | 'none' | 'unavailable';
+  plateReadId: string;
+  candidates: { text: string; confidence: number }[];
+}
+
 const clock = (iso: string, lang: Lang) =>
   new Date(iso).toLocaleTimeString(lang === 'en' ? 'en-IN' : `${lang}-IN`, {
     hour: '2-digit',
@@ -76,6 +96,8 @@ export function GateApp(props: {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
   const acting = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [photoId, setPhotoId] = useState<string | null>(null);
   const [req, setReq] = useState<Req | null>(null);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
@@ -184,7 +206,11 @@ export function GateApp(props: {
     if (!p) return setMsg({ text: L('err_plate_empty'), kind: 'err' });
     setBusy(true);
     try {
-      const look = await call<Lookup>(csrf, '/api/gate/lookup', { plate: p, gateId });
+      const look = await call<Lookup>(csrf, '/api/gate/lookup', {
+        plate: p,
+        gateId,
+        ...(photoId ? { plateReadId: photoId } : {}),
+      });
       setShown({ look, offline: false });
       setOnline(true);
     } catch (err) {
@@ -210,6 +236,41 @@ export function GateApp(props: {
         });
       }
     } finally {
+      setPhotoId(null);
+      setBusy(false);
+    }
+  }
+
+  /** A photo of the plate. The reader only suggests: the text lands in the plate box and the guard presses Check. */
+  async function readPhoto(file: File | undefined) {
+    if (!file) return;
+    setMsg(null);
+    setShown(null);
+    setBusy(true);
+    try {
+      const body = await shrink(file);
+      const res = await fetch('/api/plates/read', {
+        method: 'POST',
+        headers: { 'content-type': 'image/jpeg', 'x-csrf': csrf },
+        body,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
+      const r = json as PhotoRead;
+      setPhotoId(r.plateReadId);
+      const top = r.candidates[0];
+      if (r.status === 'ok' && top) {
+        setPlate(top.text);
+        setMsg({
+          text: L('photoRead', { pct: String(Math.round(top.confidence * 100)) }),
+          kind: 'ok',
+        });
+      } else setMsg({ text: L(r.status === 'none' ? 'photoNone' : 'photoDown'), kind: 'ok' });
+    } catch (err) {
+      const code = (err as { api?: boolean }).api ? (err as Error).message : 'image_unreadable';
+      setMsg({ text: errText(code), kind: 'err' });
+    } finally {
+      if (fileInput.current) fileInput.current.value = '';
       setBusy(false);
     }
   }
@@ -475,11 +536,29 @@ export function GateApp(props: {
               setPlate('');
               setShown(null);
               setMsg(null);
+              setPhotoId(null);
             }}
           >
             {L('clear')}
           </button>
         </div>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          hidden
+          aria-label={L('photo')}
+          onChange={(e) => void readPhoto(e.target.files?.[0])}
+        />
+        <button
+          type="button"
+          className="btn big"
+          disabled={busy || !online}
+          onClick={() => fileInput.current?.click()}
+        >
+          {L('photo')}
+        </button>
       </form>
 
       {msg ? (

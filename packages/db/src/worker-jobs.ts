@@ -1,5 +1,6 @@
 import { appendAudit } from './context-calls';
 import type { Db, Tx } from './index';
+import type { ImageStore } from './storage';
 
 /**
  * Background jobs that run as the worker role (cross-tenant by design, doc 03 section 4). They go through the same
@@ -138,4 +139,40 @@ async function recomputeBuilding(tx: Tx, buildingId: string, now: Date): Promise
       detail: { drift },
     });
   return drift.length;
+}
+
+/**
+ * Retention for plate photos (doc 03 section 7): when `delete_after` has passed, the stored object is deleted first
+ * and only then is `image_key` cleared, so a crash in between leaves a key that points at nothing, never an object
+ * that nothing points at. The row stays (text read and confirmed, no image).
+ */
+export async function retentionImages(
+  db: Db,
+  store: ImageStore,
+  now: Date = new Date(),
+): Promise<{ deleted: number; failed: number }> {
+  const due = await db.withContext(
+    WORKER,
+    (tx) =>
+      tx.$queryRaw<{ id: string; image_key: string }[]>`
+      SELECT id, image_key FROM plate_read
+       WHERE image_key IS NOT NULL AND delete_after < ${now}::timestamptz
+       ORDER BY delete_after LIMIT ${BATCH}`,
+  );
+  let deleted = 0;
+  let failed = 0;
+  for (const r of due) {
+    try {
+      await store.delete(r.image_key);
+      await db.withContext(
+        WORKER,
+        (tx) =>
+          tx.$executeRaw`UPDATE plate_read SET image_key = NULL, updated_at = now() WHERE id = ${r.id}::uuid AND image_key = ${r.image_key}`,
+      );
+      deleted++;
+    } catch {
+      failed++;
+    }
+  }
+  return { deleted, failed };
 }

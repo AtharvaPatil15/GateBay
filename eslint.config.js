@@ -8,6 +8,7 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/.next/**',
       '.github/modernize/**',
+      '.local/**',
       '**/dist/**',
       '**/coverage/**',
       'db/generated/**',

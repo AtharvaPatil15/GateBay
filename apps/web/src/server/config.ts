@@ -9,6 +9,10 @@ const schema = z.object({
   NOTIFY_MODE: z.literal('fake').default('fake'),
   // Set to 'true' only when a proxy you control sits in front and overwrites X-Forwarded-For.
   TRUSTED_PROXY: z.enum(['true', 'false']).default('false'),
+  // Plate photos: encrypted files in this folder, and the optional reader service (ADR-007, FR-26 to FR-28).
+  IMAGE_DIR: z.string().default('.local/images'),
+  READER_URL: z.string().url().default('http://127.0.0.1:8090'),
+  READER_TIMEOUT_MS: z.coerce.number().int().min(200).max(30000).default(4000),
   NODE_ENV: z.string().default('development'),
 });
 export type Config = z.infer<typeof schema>;
