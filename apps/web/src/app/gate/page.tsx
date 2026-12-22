@@ -1,0 +1,25 @@
+import { redirect } from 'next/navigation';
+import { services } from '../../server/container';
+import { requireAuth } from '../../server/session';
+import { logoutAction } from '../actions';
+import { GateApp } from './GateApp';
+
+export const dynamic = 'force-dynamic';
+
+export default async function GatePage() {
+  const auth = await requireAuth(['guard', 'building_manager']);
+  if (!auth.buildingId) redirect('/account');
+  const [board, me] = await Promise.all([
+    services().gate.board(auth),
+    services().directory.me(auth),
+  ]);
+  return (
+    <GateApp
+      csrf={auth.csrf}
+      building={me.building}
+      name={me.name}
+      gates={board.gates}
+      logout={logoutAction}
+    />
+  );
+}

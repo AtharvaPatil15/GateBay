@@ -1,0 +1,447 @@
+'use client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CATALOGS, LANGS, LANG_NAME, isLang, t, type Key, type Lang } from './i18n';
+import * as store from './offline';
+
+interface Gate {
+  id: string;
+  name: string;
+}
+interface Lookup {
+  plate: string;
+  outcome: 'ALLOW' | 'ASK' | 'DENY';
+  reason: string;
+  flagged: boolean;
+  alreadyInside: boolean;
+  company: { id: string; name: string } | null;
+  usage: { buildingInside: number; totalBays: number };
+}
+interface Inside {
+  plate: string;
+  since: string;
+  company: string | null;
+}
+interface Shown {
+  look: Lookup;
+  offline: boolean;
+  note?: Key;
+}
+
+const LAST_SYNC_MS = 60_000;
+
+async function call<T>(csrf: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', 'x-csrf': csrf },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
+  return json as T;
+}
+
+const clock = (iso: string, lang: Lang) =>
+  new Date(iso).toLocaleTimeString(lang === 'en' ? 'en-IN' : `${lang}-IN`, {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+export function GateApp(props: {
+  csrf: string;
+  building: string;
+  name: string;
+  gates: Gate[];
+  logout: (f: FormData) => Promise<void>;
+}) {
+  const { csrf, gates } = props;
+  const [lang, setLang] = useState<Lang>('en');
+  const [gateId, setGateId] = useState(gates[0]?.id ?? '');
+  const [plate, setPlate] = useState('');
+  const [shown, setShown] = useState<Shown | null>(null);
+  const [inside, setInside] = useState<Inside[]>([]);
+  const [count, setCount] = useState<{ inside: number; bays: number } | null>(null);
+  const [online, setOnline] = useState(true);
+  const [queued, setQueued] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
+  const cache = useRef<Map<string, string> | null>(null);
+  const L = (k: Key, v?: Record<string, string | number>) => t(lang, k, v);
+
+  const refreshQueue = useCallback(async () => setQueued((await store.pending()).length), []);
+
+  const refreshInside = useCallback(async () => {
+    try {
+      const [i, b] = await Promise.all([
+        call<{ inside: Inside[] }>(csrf, '/api/gate/inside'),
+        call<{ inside: number; totalBays: number }>(csrf, '/api/gate/board'),
+      ]);
+      setInside(i.inside);
+      setCount({ inside: b.inside, bays: b.totalBays });
+      setOnline(true);
+    } catch {
+      setOnline(false);
+    }
+  }, [csrf]);
+
+  const sync = useCallback(async () => {
+    await store.dropExpired();
+    const r = await store.flush(csrf);
+    await refreshQueue();
+    if (!r.failed && r.sent > 0) {
+      setMsg({ text: t(lang, 'synced'), kind: 'ok' });
+      void refreshInside();
+    }
+    setOnline(!r.failed);
+  }, [csrf, lang, refreshInside, refreshQueue]);
+
+  // Startup: remembered language and gate, the service worker, the saved plate list, then the first sync.
+  useEffect(() => {
+    const l = localStorage.getItem('gb-lang');
+    if (isLang(l)) setLang(l);
+    const g = localStorage.getItem('gb-gate');
+    if (g && gates.some((x) => x.id === g)) setGateId(g);
+    if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');
+    void store.loadCache().then((c) => (cache.current = c));
+    void (async () => {
+      await refreshQueue();
+      await refreshInside();
+      try {
+        const c = await call<{ plates: { plate: string; company: string }[] }>(
+          csrf,
+          '/api/gate/cache',
+        );
+        await store.saveCache(c.plates);
+        cache.current = new Map(c.plates.map((p) => [p.plate, p.company]));
+      } catch {
+        /* keep the older saved list */
+      }
+      await sync();
+    })();
+    const iv = setInterval(() => void sync(), LAST_SYNC_MS);
+    const up = () => void sync();
+    const down = () => setOnline(false);
+    window.addEventListener('online', up);
+    window.addEventListener('offline', down);
+    return () => {
+      clearInterval(iv);
+      window.removeEventListener('online', up);
+      window.removeEventListener('offline', down);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    localStorage.setItem('gb-lang', lang);
+  }, [lang]);
+
+  const errText = (code: string): string => {
+    const k = `err_${code}` as Key;
+    return k in CATALOGS.en ? L(k) : L('err_generic');
+  };
+
+  async function check(e: React.FormEvent) {
+    e.preventDefault();
+    setMsg(null);
+    setShown(null);
+    const p = plate.trim();
+    if (!p) return setMsg({ text: L('err_plate_empty'), kind: 'err' });
+    setBusy(true);
+    try {
+      const look = await call<Lookup>(csrf, '/api/gate/lookup', { plate: p, gateId });
+      setShown({ look, offline: false });
+      setOnline(true);
+    } catch (err) {
+      if ((err as { api?: boolean }).api)
+        setMsg({ text: errText((err as Error).message), kind: 'err' });
+      else {
+        // No network: the saved list is a hint, and the guard decides.
+        setOnline(false);
+        const norm = p.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const company = cache.current?.get(norm) ?? null;
+        setShown({
+          offline: true,
+          note: company ? 'offlineRegistered' : 'offlineUnknown',
+          look: {
+            plate: norm,
+            outcome: 'ALLOW',
+            reason: company ? 'REG_ACTIVE_OK' : 'UNKNOWN_ASK',
+            flagged: !company,
+            alreadyInside: inside.some((v) => v.plate === norm),
+            company: company ? { id: '', name: company } : null,
+            usage: { buildingInside: count?.inside ?? 0, totalBays: count?.bays ?? 0 },
+          },
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /** Records an entry, exit or turn-away. Without a network the event waits on the phone under the same id. */
+  async function act(kind: 'IN' | 'OUT' | 'AWAY', plateText: string) {
+    setBusy(true);
+    setMsg(null);
+    const id = crypto.randomUUID();
+    const at = new Date().toISOString();
+    const base = { clientEventId: id, gateId, plate: plateText, occurredAt: at };
+    try {
+      if (!navigator.onLine) throw new TypeError('offline');
+      if (kind === 'AWAY') await call(csrf, '/api/gate/refusals', base);
+      else {
+        const r = await call<{ status: string; flagged: boolean }>(csrf, '/api/gate/events', {
+          ...base,
+          direction: kind,
+        });
+        if (r.status.startsWith('rejected')) {
+          setMsg({ text: errText(r.status), kind: 'err' });
+          setBusy(false);
+          return;
+        }
+      }
+      setMsg({
+        text: L(kind === 'IN' ? 'recordedIn' : kind === 'OUT' ? 'recordedOut' : 'recordedAway'),
+        kind: 'ok',
+      });
+      setOnline(true);
+      void refreshInside();
+    } catch (err) {
+      if ((err as { api?: boolean }).api) {
+        setMsg({ text: errText((err as Error).message), kind: 'err' });
+        setBusy(false);
+        return;
+      }
+      await store.enqueue({
+        ...base,
+        direction: kind === 'OUT' ? 'OUT' : 'IN',
+        kind: kind === 'AWAY' ? 'refusal' : 'event',
+      });
+      await refreshQueue();
+      setOnline(false);
+      setMsg({ text: L('offlineSaved'), kind: 'ok' });
+    }
+    setShown(null);
+    setPlate('');
+    setBusy(false);
+  }
+
+  async function leave() {
+    // Nothing readable stays on the phone after sign-out.
+    await store.wipeCache();
+    if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+  }
+
+  const v = shown?.look;
+  const tone = !v
+    ? ''
+    : v.outcome === 'ALLOW'
+      ? v.flagged
+        ? 'flag'
+        : 'ok'
+      : v.outcome === 'ASK'
+        ? 'ask'
+        : 'deny';
+  const headline = !v
+    ? ''
+    : v.alreadyInside
+      ? L('alreadyInside')
+      : v.outcome === 'ALLOW'
+        ? L(v.flagged ? 'allowedFlagged' : 'allowed')
+        : v.outcome === 'ASK'
+          ? L('notYet')
+          : L('refused');
+
+  return (
+    <div className="gapp">
+      <header className="ghead">
+        <div className="gtitle">
+          <b>{props.building || 'GateBay'}</b>
+          <span>{props.name}</span>
+        </div>
+        <div className="gtools">
+          <select
+            aria-label={L('language')}
+            value={lang}
+            onChange={(e) => setLang(e.target.value as Lang)}
+          >
+            {LANGS.map((l) => (
+              <option key={l} value={l}>
+                {LANG_NAME[l]}
+              </option>
+            ))}
+          </select>
+          <form action={props.logout} onSubmit={() => void leave()}>
+            <input type="hidden" name="csrf" value={csrf} />
+            <button type="submit" className="btn quiet">
+              {L('signOut')}
+            </button>
+          </form>
+        </div>
+      </header>
+
+      {!online ? (
+        <div className="gbanner" role="status">
+          {L('offlineBanner')}
+        </div>
+      ) : null}
+      {queued > 0 ? (
+        <div className="gbanner warn" role="status">
+          {L('notSynced', { n: queued })}
+        </div>
+      ) : null}
+
+      <section className="gcount" aria-live="polite">
+        <span className="gv">{count?.inside ?? inside.length}</span>
+        <span className="gc">
+          {L('inside')}
+          {count && count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
+        </span>
+      </section>
+
+      <form className="gform" onSubmit={check}>
+        <label className="glabel" htmlFor="gate-pick">
+          {L('gate')}
+        </label>
+        <select
+          id="gate-pick"
+          value={gateId}
+          onChange={(e) => {
+            setGateId(e.target.value);
+            localStorage.setItem('gb-gate', e.target.value);
+          }}
+        >
+          {gates.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+        <label className="glabel" htmlFor="gate-plate">
+          {L('plate')}
+        </label>
+        <input
+          id="gate-plate"
+          className="gplate mono"
+          inputMode="text"
+          autoCapitalize="characters"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          maxLength={20}
+          placeholder={L('platePlaceholder')}
+          value={plate}
+          onChange={(e) => setPlate(e.target.value.toUpperCase())}
+        />
+        <div className="grow">
+          <button type="submit" className="btn primary big" disabled={busy || !gateId}>
+            {busy ? L('loading') : L('check')}
+          </button>
+          <button
+            type="button"
+            className="btn big"
+            onClick={() => {
+              setPlate('');
+              setShown(null);
+              setMsg(null);
+            }}
+          >
+            {L('clear')}
+          </button>
+        </div>
+      </form>
+
+      {msg ? (
+        <p className={`gmsg ${msg.kind}`} role={msg.kind === 'err' ? 'alert' : 'status'}>
+          {msg.text}
+        </p>
+      ) : null}
+
+      {v ? (
+        <section className={`gresult ${tone}`} aria-live="assertive">
+          <div className="gh">{headline}</div>
+          <div className="gp mono">{v.plate}</div>
+          <p className="gwhy">
+            {t(lang, `reason_${v.reason}` as Key)}
+            {v.company ? ` · ${v.company.name}` : ''}
+          </p>
+          {shown?.note ? <p className="gwhy">{L(shown.note)}</p> : null}
+          {v.outcome === 'ASK' && !shown?.offline ? <p className="gwhy">{L('askNote')}</p> : null}
+          <div className="grow">
+            {v.alreadyInside ? (
+              <button
+                className="btn primary big"
+                disabled={busy}
+                onClick={() => void act('OUT', v.plate)}
+              >
+                {L('checkOut')}
+              </button>
+            ) : v.outcome === 'ALLOW' ? (
+              <>
+                <button
+                  className="btn primary big"
+                  disabled={busy}
+                  onClick={() => void act('IN', v.plate)}
+                >
+                  {L('letIn')}
+                </button>
+                <button
+                  className="btn big"
+                  disabled={busy}
+                  onClick={() => void act('AWAY', v.plate)}
+                >
+                  {L('turnAway')}
+                </button>
+              </>
+            ) : v.outcome === 'ASK' ? (
+              <button
+                className="btn primary big"
+                disabled={busy}
+                onClick={() => void act('AWAY', v.plate)}
+              >
+                {L('turnAway')}
+              </button>
+            ) : (
+              <button
+                className="btn primary big"
+                onClick={() => {
+                  setShown(null);
+                  setPlate('');
+                }}
+              >
+                {L('done')}
+              </button>
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="glist">
+        <div className="gl-h">
+          <h2>{L('insideList')}</h2>
+          <button className="btn quiet" onClick={() => void refreshInside()}>
+            {L('refresh')}
+          </button>
+        </div>
+        {inside.length === 0 ? (
+          <p className="mut">{L('insideEmpty')}</p>
+        ) : (
+          <ul>
+            {inside.map((i) => (
+              <li key={i.plate}>
+                <div>
+                  <span className="mono">{i.plate}</span>
+                  <span className="mut">
+                    {' '}
+                    {i.company ?? L('visitor')} · {L('since', { t: clock(i.since, lang) })}
+                  </span>
+                </div>
+                <button className="btn" disabled={busy} onClick={() => void act('OUT', i.plate)}>
+                  {L('checkOut')}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1039,3 +1039,179 @@ html[data-rail='c'] .railfoot {
     flex-basis: 100%;
   }
 }
+
+/* ---- guard screen (mobile first) ---- */
+.gapp {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 12px 16px 48px;
+  font-family: 'IBM Plex Sans', 'Noto Sans Devanagari', system-ui, sans-serif;
+}
+.gapp:lang(hi),
+.gapp:lang(mr) {
+  font-family: 'Noto Sans Devanagari', 'IBM Plex Sans', system-ui, sans-serif;
+}
+.ghead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 12px;
+}
+.gtitle {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.gtitle b {
+  font-weight: 500;
+}
+.gtitle span {
+  color: var(--t3);
+  font-size: 13px;
+}
+.gtools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gtools select {
+  height: 36px;
+}
+.gbanner {
+  background: var(--sunken);
+  border: 1px solid #0000001a;
+  border-radius: var(--r);
+  padding: 8px 12px;
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.gbanner.warn {
+  color: var(--ask);
+}
+.gcount {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 0 16px;
+}
+.gcount .gv {
+  font:
+    500 32px/1 'IBM Plex Mono',
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+.gcount .gc {
+  color: var(--t2);
+}
+.gform {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gform select,
+.gform input {
+  height: 48px;
+  font-size: 16px;
+  padding: 0 12px;
+  border: 1px solid #00000024;
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--t1);
+}
+.glabel {
+  font-size: 13px;
+  color: var(--t2);
+  margin-top: 8px;
+}
+.gplate {
+  font-size: 24px !important;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.grow {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.grow .btn {
+  flex: 1;
+}
+.btn.big {
+  height: 52px;
+  font-size: 17px;
+}
+.gmsg {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  font-size: 15px;
+}
+.gmsg.ok {
+  background: #1f7a4514;
+  color: var(--ok);
+}
+.gmsg.err {
+  background: #b4231814;
+  color: var(--deny);
+}
+.gresult {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid #0000001f;
+  border-left-width: 6px;
+  border-radius: var(--r);
+  background: var(--surface);
+}
+.gresult.ok {
+  border-left-color: var(--ok);
+}
+.gresult.flag {
+  border-left-color: var(--flag);
+}
+.gresult.ask {
+  border-left-color: var(--ask);
+}
+.gresult.deny {
+  border-left-color: var(--deny);
+}
+.gresult .gh {
+  font-size: 20px;
+  font-weight: 500;
+}
+.gresult .gp {
+  font-size: 28px;
+  letter-spacing: 0.08em;
+  margin: 4px 0;
+}
+.gresult .gwhy {
+  margin: 4px 0;
+  color: var(--t2);
+}
+.glist {
+  margin-top: 28px;
+}
+.gl-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.gl-h h2 {
+  font-size: 16px;
+  font-weight: 500;
+  margin: 0;
+}
+.glist ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.glist li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid #00000014;
+  min-height: 56px;
+}

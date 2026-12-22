@@ -46,9 +46,9 @@ export default tseslint.config(
       ],
     },
   },
-  // Tests build fixtures with a superuser connection; they never ship, so the pg import is allowed there.
+  // Tests and end-to-end specs build fixtures with a superuser connection; they never ship, so the pg import is allowed there.
   {
-    files: ['**/test/**/*.ts', '**/*.test.ts'],
+    files: ['**/test/**/*.ts', '**/*.test.ts', 'e2e/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',

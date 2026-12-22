@@ -293,6 +293,25 @@ export class GateService {
     });
   }
 
+  /** Plates a gate phone may keep for offline use: active vehicles of active companies, plate and company name only (PRD FR-13). */
+  async offlineCache(auth: AuthContext) {
+    requireGateUser(auth);
+    const today = new Date(this.now().toISOString().slice(0, 10));
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const rows = await tx.vehicle.findMany({
+        where: {
+          active: true,
+          company: { status: 'ACTIVE' },
+          OR: [{ valid_until: null }, { valid_until: { gte: today } }],
+        },
+        select: { plate_norm: true, company: { select: { name: true } } },
+        orderBy: { plate_norm: 'asc' },
+        take: 20_000,
+      });
+      return rows.map((r) => ({ plate: r.plate_norm, company: r.company.name }));
+    });
+  }
+
   /** Gates and live counters for the guard screen header. */
   async board(auth: AuthContext) {
     requireGateUser(auth);

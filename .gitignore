@@ -16,3 +16,5 @@ db/generated/
 apps/web/AGENTS.md
 apps/web/next-env.d.ts
 *.tsbuildinfo
+test-results/
+playwright-report/
