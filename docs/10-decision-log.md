@@ -167,3 +167,5 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 8. **Approval window** (FR-18, default 3 hours) becomes a building setting, `approval_window_minutes` (15 to 1440).
 9. **A guard reads company admins through `request_recipients`**, which returns only id, name, email and phone of the active admins of one company, because a guard cannot read memberships or users.
 **Consequences.** Migrations `20270101000000` and `20270101100000`. The manager is told at escalation, with their own link; they can also answer from the console at any time.
+
+**Addendum to ADR-017 (Stage 3 build).** `pass_create` takes the pass id from the caller (migration `20270101200000`), so the pass token is derived from the id and the server secret and a company can re-open its pass link from the list without storing the token. Link pages send `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
