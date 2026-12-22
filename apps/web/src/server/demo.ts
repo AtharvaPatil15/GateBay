@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { isIPv6 } from 'node:net';
 import { join } from 'node:path';
 import type { Db, DemoCaps, OutboxRow } from '@gatebay/db';
 import { AppError, forbidden, hmac, safeEqual } from '@gatebay/shared';
@@ -20,6 +21,29 @@ export const DEMO_PURPOSES = [
 export const POW_BITS = 16;
 const POW_TTL_MS = 10 * 60_000;
 const SAMPLE_PLATES = 4; // the first four sample photos belong to registered cars; the rest are unknown cars
+
+/** The part of an address that stands for one client: the IPv4 address, or the first 64 bits of an IPv6 one. */
+export function networkOf(ip: string): string | null {
+  const v4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(ip); // includes IPv4-mapped IPv6
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    return parts.every((n) => n <= 255) ? parts.join('.') : null;
+  }
+  if (!isIPv6(ip)) return null;
+  const [head = '', tail] = ip.split('::') as [string, string | undefined];
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const missing = 8 - left.length - right.length;
+  const groups =
+    tail === undefined
+      ? left
+      : [...left, ...Array<string>(Math.max(missing, 0)).fill('0'), ...right];
+  if (groups.length !== 8) return null;
+  return groups
+    .slice(0, 4)
+    .map((g) => g.toLowerCase().padStart(4, '0'))
+    .join(':');
+}
 
 function bitsOk(hash: Buffer, bits: number): boolean {
   let left = bits;
@@ -51,7 +75,7 @@ export class DemoService {
       reserve: this.cfg.DEMO_RESERVED,
       perBucket: this.cfg.DEMO_PER_BUCKET,
       perBucketHour: this.cfg.DEMO_PER_BUCKET_HOUR,
-      idleHours: 24,
+      idleHours: 2, // a sandbox nobody touches goes after 2 hours; use stretches it to 24 (demo_target)
       totalHours: 72,
     };
   }
@@ -66,9 +90,10 @@ export class DemoService {
     return { challenge: `${exp}.${rand}.${sig}`, bits: POW_BITS };
   }
   private verifyWork(challenge: string, nonce: string): void {
-    const [exp, rand, sig] = challenge.split('.');
+    const parts = challenge.split('.');
+    const [exp, rand, sig] = parts;
     const now = Date.now();
-    if (!exp || !rand || !sig || !/^\d{1,16}$/.test(exp) || nonce.length > 40)
+    if (parts.length !== 3 || !exp || !rand || !sig || !/^\d{1,16}$/.test(exp) || nonce.length > 40)
       throw new AppError('demo_check_failed', 400);
     if (!safeEqual(sig, hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`)) || Number(exp) < now)
       throw new AppError('demo_check_failed', 400);
@@ -89,8 +114,9 @@ export class DemoService {
   }
   private inviteOk(token: string | undefined): boolean {
     if (!token) return false;
-    const [exp, rand, sig] = token.split('.');
-    if (!exp || !rand || !sig || !/^\d{1,16}$/.test(exp)) return false;
+    const parts = token.split('.');
+    const [exp, rand, sig] = parts;
+    if (parts.length !== 3 || !exp || !rand || !sig || !/^\d{1,16}$/.test(exp)) return false;
     return (
       Number(exp) > Date.now() &&
       safeEqual(sig, hmac(this.cfg.APP_SECRET, `demo-invite:${exp}.${rand}`))
@@ -99,11 +125,14 @@ export class DemoService {
 
   // ------------------------------------------------------------ making a sandbox
 
-  /** IPv4 as is, IPv6 grouped by its /64, then hashed. Undefined when no trustworthy address exists. */
+  /**
+   * IPv4 as is, IPv6 reduced to its /64 (the first four groups of the fully written address), then hashed.
+   * Undefined or unparseable when no trustworthy address exists.
+   */
   bucketOf(ip: string | undefined): string | null {
     if (!ip) return null;
-    const grouped = ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
-    return hmac(this.cfg.APP_SECRET, `demo-bucket:${grouped}`).slice(0, 24);
+    const grouped = networkOf(ip.trim());
+    return grouped ? hmac(this.cfg.APP_SECRET, `demo-bucket:${grouped}`).slice(0, 24) : null;
   }
 
   /** Creates a sandbox and signs the visitor in as the guard. */
@@ -205,9 +234,10 @@ export class DemoService {
               .update(readFileSync(join(dir, l.file)))
               .digest('hex'),
           );
-      this.sampleHashes = set;
+      if (set.size > 0) this.sampleHashes = set; // never remember an empty set (folder not found)
+      return set.has(createHash('sha256').update(bytes).digest('hex'));
     }
-    return this.sampleHashes.has(createHash('sha256').update(bytes).digest('hex'));
+    return this.sampleHashes!.has(createHash('sha256').update(bytes).digest('hex'));
   }
 
   async switchRole(auth: Parameters<AuthService['demoSwitch']>[0], role: string) {

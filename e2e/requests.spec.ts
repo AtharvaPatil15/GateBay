@@ -68,7 +68,11 @@ test.describe.configure({ mode: 'serial' });
 let original = '';
 let building = '';
 test.beforeAll(async () => {
-  building = (await db.query('SELECT id FROM building LIMIT 1')).rows[0].id as string;
+  building = (
+    await db.query(
+      'SELECT b.id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE o.sandbox_id IS NULL ORDER BY b.created_at LIMIT 1',
+    )
+  ).rows[0].id as string;
   original = (await db.query('SELECT unknown_policy FROM building WHERE id=$1', [building])).rows[0]
     .unknown_policy as string;
   await db.query("UPDATE building SET unknown_policy='REQUIRE_APPROVAL' WHERE id=$1", [building]);

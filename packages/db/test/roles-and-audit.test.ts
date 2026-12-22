@@ -303,3 +303,16 @@ describe('deleting a sandbox', () => {
     ).toBe(1);
   });
 });
+
+describe('worker heartbeat', () => {
+  it('can be read by the web role, and changed only by the worker', async () => {
+    expect((await app.query('SELECT beat_at FROM worker_heartbeat')).rowCount).toBe(1);
+    for (const sql of [
+      'UPDATE worker_heartbeat SET beat_at = now()',
+      'DELETE FROM worker_heartbeat',
+      'INSERT INTO worker_heartbeat (id) VALUES (2)',
+    ])
+      expect(await denied(app, sql)).toBe(true);
+    await worker.query('UPDATE worker_heartbeat SET beat_at = now()');
+  });
+});

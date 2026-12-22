@@ -14,13 +14,37 @@ export async function POST(req: Request): Promise<Response> {
     if (!demo.enabled) return reply({ error: { code: 'not_found' } }, 404);
     const origin = req.headers.get('origin');
     const host = req.headers.get('host');
-    if (!origin || !host || new URL(origin).host !== host)
-      return reply({ error: { code: 'forbidden' } }, 403);
+    let sameOrigin = false;
+    try {
+      sameOrigin = !!origin && !!host && new URL(origin).host === host;
+    } catch {
+      /* Origin: null and the like */
+    }
+    if (!sameOrigin) return reply({ error: { code: 'forbidden' } }, 403);
     if (!(req.headers.get('content-type') ?? '').startsWith('application/json'))
       return reply({ error: { code: 'invalid' } }, 415);
-    const text = await req.text();
-    if (text.length > 2000) return reply({ error: { code: 'too_large' } }, 413);
-    const b = JSON.parse(text) as { challenge?: unknown; nonce?: unknown; invite?: unknown };
+    if (Number(req.headers.get('content-length') ?? 0) > 2000)
+      return reply({ error: { code: 'too_large' } }, 413);
+    // Read as a stream with a running count so a body that hides its length is cut off at the limit.
+    const reader = req.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    if (reader)
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > 2000) {
+          await reader.cancel();
+          return reply({ error: { code: 'too_large' } }, 413);
+        }
+        chunks.push(value);
+      }
+    const text = Buffer.concat(chunks).toString('utf8');
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      return reply({ error: { code: 'invalid' } }, 400);
+    const b = parsed as { challenge?: unknown; nonce?: unknown; invite?: unknown };
     const s = (v: unknown) => (typeof v === 'string' ? v : undefined);
     const ip = await clientIp();
     const r = await demo.start({

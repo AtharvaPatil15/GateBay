@@ -45,6 +45,7 @@ async function guarded(name: string, fn: () => Promise<unknown>): Promise<void> 
   }
 }
 
+await db.worker.beat();
 await guarded('recompute', () => recomputeOccupancy(db));
 await guarded('auto-close', () => autoCloseStale(db));
 await guarded('photos', () => retentionImages(db, images));
@@ -54,6 +55,7 @@ const sandboxes = () =>
     : Promise.resolve('skipped: DATABASE_URL_AUDIT_RETENTION is not set');
 await guarded('sandboxes', sandboxes);
 const timers = [
+  setInterval(() => void db.worker.beat().catch(() => undefined), 30_000),
   setInterval(
     () => void guarded('timeouts', () => escalateAndExpire(db, appUrl)),
     TIMEOUTS_EVERY_MS,

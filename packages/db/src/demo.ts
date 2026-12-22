@@ -41,6 +41,8 @@ export interface DemoApi {
   /** The person holding `role` in the caller's own sandbox, or null. The sandbox is read from the session. */
   target(sessionId: string, role: string): Promise<DemoTarget | null>;
   outbox(sessionId: string, limit: number): Promise<OutboxRow[]>;
+  /** Live sandboxes, for the health page. */
+  count(): Promise<number>;
   /** The sandbox tablet of a building just created (used once, to start the first guard session). */
   deviceOf(buildingId: string): Promise<string | null>;
 }
@@ -83,6 +85,10 @@ export function demoApi(db: PrismaClient): DemoApi {
             role: r.role,
           }
         : null;
+    },
+    async count() {
+      const r = await db.$queryRaw<{ n: number }[]>`SELECT demo_live_count() AS n`;
+      return r[0]?.n ?? 0;
     },
     async deviceOf(buildingId) {
       const rows = await db.$queryRaw<
@@ -128,60 +134,92 @@ export async function expireSandboxes(
   images: ImageStore,
   auditUrl: string,
   now: Date = new Date(),
+  /** Sandboxes that failed earlier in this process: tried again only after a pause, so one bad one cannot starve the rest. */
+  backoff: Map<string, number> = new Map(),
 ): Promise<{ deleted: number; photos: number; auditRows: number; failed: number }> {
+  const skip = [...backoff.entries()]
+    .filter(([, until]) => until > now.getTime())
+    .map(([id]) => id);
   const due = await db.withContext(
     WORKER,
     (tx) =>
       tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM sandbox
-       WHERE expires_at < ${now}::timestamptz OR hard_expires_at < ${now}::timestamptz
+       WHERE (expires_at < ${now}::timestamptz OR hard_expires_at < ${now}::timestamptz)
+         AND id <> ALL(${skip}::uuid[])
        ORDER BY expires_at LIMIT 50`,
   );
   const out = { deleted: 0, photos: 0, auditRows: 0, failed: 0 };
-  for (const s of due) {
-    const info = await db.withContext(WORKER, async (tx) => {
-      const buildings = await tx.$queryRaw<{ id: string }[]>`
-        SELECT b.id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE o.sandbox_id = ${s.id}::uuid`;
-      const ids = buildings.map((b) => b.id);
-      const keys = ids.length
-        ? await tx.$queryRaw<{ image_key: string }[]>`
-            SELECT image_key FROM plate_read WHERE building_id = ANY(${ids}::uuid[]) AND image_key IS NOT NULL`
-        : [];
-      return { ids, keys: keys.map((k) => k.image_key) };
-    });
-    let photoFailed = false;
-    for (const key of info.keys) {
+  const audit = new pg.Pool({ connectionString: auditUrl, max: 1 });
+  try {
+    for (const s of due) {
       try {
-        await images.delete(key);
-        out.photos++;
+        const done = await expireOne(db, images, audit, s.id, now);
+        if (!done) continue; // used again since it was listed: leave it
+        out.deleted++;
+        out.photos += done.photos;
+        out.auditRows += done.auditRows;
       } catch {
-        photoFailed = true;
+        out.failed++;
+        backoff.set(s.id, now.getTime() + 10 * 60_000);
       }
     }
-    if (photoFailed) {
-      out.failed++;
-      continue;
-    }
-    await db.withContext(WORKER, async (tx) => {
+  } finally {
+    await audit.end();
+  }
+  return out;
+}
+
+async function expireOne(
+  db: Db,
+  images: ImageStore,
+  audit: pg.Pool,
+  id: string,
+  now: Date,
+): Promise<{ photos: number; auditRows: number } | null> {
+  const info = await db.withContext(WORKER, async (tx) => {
+    const buildings = await tx.$queryRaw<{ id: string }[]>`
+      SELECT b.id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE o.sandbox_id = ${id}::uuid`;
+    const ids = buildings.map((b) => b.id);
+    const keys = ids.length
+      ? await tx.$queryRaw<{ image_key: string }[]>`
+          SELECT image_key FROM plate_read WHERE building_id = ANY(${ids}::uuid[]) AND image_key IS NOT NULL`
+      : [];
+    return { ids, keys: keys.map((k) => k.image_key) };
+  });
+  // Storage first. If any object cannot be deleted this throws and the sandbox stays, to be tried again.
+  for (const key of info.keys) await images.delete(key);
+  const gone = await db
+    .withContext(WORKER, async (tx) => {
+      // One conditional delete: only if it is still past its limit, and no photo was stored since the keys were listed.
+      const now2 = await tx.$queryRaw<{ image_key: string }[]>`
+      SELECT image_key FROM plate_read
+       WHERE building_id = ANY(${info.ids}::uuid[]) AND image_key IS NOT NULL`;
+      const listed = new Set(info.keys);
+      if (now2.some((k) => !listed.has(k.image_key))) return false; // a photo arrived after the list was made
       // The marker lets the audit retention role clean up this building's log at once (see the migration).
       for (const b of info.ids)
         await tx.$executeRaw`
-          INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id)
-          VALUES (${b}::uuid, 'SYSTEM', 'demo.sandbox_deleted', 'sandbox', ${s.id}::uuid)`;
-      await tx.$executeRaw`DELETE FROM sandbox WHERE id = ${s.id}::uuid`;
+        INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id)
+        VALUES (${b}::uuid, 'SYSTEM', 'demo.sandbox_deleted', 'sandbox', ${id}::uuid)`;
+      const n = await tx.$executeRaw`
+      DELETE FROM sandbox WHERE id = ${id}::uuid
+         AND (expires_at < ${now}::timestamptz OR hard_expires_at < ${now}::timestamptz)`;
+      if (n === 0) throw new Error('sandbox_in_use'); // rolls the marker back
+      return true;
+    })
+    .catch((e: unknown) => {
+      if (e instanceof Error && e.message === 'sandbox_in_use') return false;
+      throw e;
     });
-    out.deleted++;
-    if (info.ids.length) {
-      const pool = new pg.Pool({ connectionString: auditUrl, max: 1 });
-      try {
-        const r = await pool.query('DELETE FROM audit_log WHERE building_id = ANY($1::uuid[])', [
-          info.ids,
-        ]);
-        out.auditRows += r.rowCount ?? 0;
-      } finally {
-        await pool.end();
-      }
-    }
+  if (!gone) return null;
+  let auditRows = 0;
+  if (info.ids.length) {
+    // If this fails the rows stay behind with their marker; the one-day rule for a gone building removes them later.
+    const r = await audit
+      .query('DELETE FROM audit_log WHERE building_id = ANY($1::uuid[])', [info.ids])
+      .catch(() => null);
+    auditRows = r?.rowCount ?? 0;
   }
-  return out;
+  return { photos: info.keys.length, auditRows };
 }

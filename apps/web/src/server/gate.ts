@@ -1,9 +1,10 @@
 import type { Db, Tx } from '@gatebay/db';
 import { dbErrorCode } from '@gatebay/db';
 import { decide, type Basis, type Facts, type Result } from '@gatebay/decision';
-import { forbidden, invalid, normalisePlate } from '@gatebay/shared';
+import { AppError, forbidden, invalid, normalisePlate } from '@gatebay/shared';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
+import { MemoryThrottle } from './throttle';
 
 /** An offline device may send events up to this old (PRD FR-13). The database enforces the same limit. */
 export const BATCH_MAX = 200;
@@ -112,6 +113,7 @@ const ADMIT_REASON = new Set([
 ]);
 
 export class GateService {
+  private readonly lookups = new MemoryThrottle(120, 60_000);
   constructor(
     private readonly db: Db,
     private readonly now: () => Date = () => new Date(),
@@ -123,6 +125,10 @@ export class GateService {
     input: { plate: string; gateId: string; requestId?: string; passId?: string },
   ): Promise<Lookup> {
     requireGateUser(auth);
+    // 120 checks a minute per tablet (or per person without one): far above a busy gate, far below a script (doc 05).
+    const lk = `lookup:${auth.deviceId ?? auth.userId}`;
+    if (this.lookups.blocked(lk)) throw new AppError('too_many_checks', 429);
+    this.lookups.fail(lk);
     const p = normalisePlate(input.plate);
     if (!p.ok) throw invalid(`plate_${p.reason}`);
     if (!uuid.safeParse(input.gateId).success) throw invalid('invalid_gate');

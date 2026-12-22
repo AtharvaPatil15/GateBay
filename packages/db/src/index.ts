@@ -27,6 +27,8 @@ export interface Db {
   anonymous: AnonymousApi;
   /** Demo sandboxes: create, who-is-who in my sandbox, outbox. Definer functions only. */
   demo: DemoApi;
+  /** Worker heartbeat, for the health page. */
+  worker: { lastBeat(): Promise<Date | null>; beat(): Promise<void> };
   disconnect(): Promise<void>;
 }
 
@@ -89,6 +91,17 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
       }),
     anonymous: anonymousApi(base),
     demo: demoApi(base),
+    worker: {
+      async lastBeat() {
+        const r = await base.$queryRaw<
+          { beat_at: Date }[]
+        >`SELECT beat_at FROM worker_heartbeat WHERE id = 1`;
+        return r[0]?.beat_at ?? null;
+      },
+      async beat() {
+        await base.$executeRaw`UPDATE worker_heartbeat SET beat_at = now() WHERE id = 1`;
+      },
+    },
     disconnect: () => base.$disconnect(),
   };
 }

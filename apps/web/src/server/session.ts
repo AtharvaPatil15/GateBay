@@ -5,8 +5,11 @@ import { AppError } from '@gatebay/shared';
 import type { AuthContext, Role } from './auth/types';
 import { services } from './container';
 
-export const SESSION_COOKIE = 'gb_session';
-export const CHALLENGE_COOKIE = 'gb_challenge';
+// The __Host- prefix makes the browser refuse the cookie unless it is Secure, set for the whole site and has no Domain,
+// so a sibling subdomain cannot plant one. It needs https, so it applies to production only.
+const PREFIX = process.env.NODE_ENV === 'production' ? '__Host-' : '';
+export const SESSION_COOKIE = `${PREFIX}gb_session`;
+export const CHALLENGE_COOKIE = `${PREFIX}gb_challenge`;
 
 export async function setSessionCookie(token: string, expiresAt: Date): Promise<void> {
   const c = await cookies();

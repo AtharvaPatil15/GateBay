@@ -277,3 +277,20 @@ describe('two entries racing for the last bay', () => {
     }
   });
 });
+
+describe('lookup rate limit', () => {
+  it('allows 120 checks a minute per tablet and then asks the guard to wait', async () => {
+    const fresh = new GateService(f.db); // its own counter, so other tests are not counted
+    for (let i = 0; i < 120; i++)
+      await fresh.lookup(guard, { plate: 'MH12ZZ0001', gateId: ID.gateA });
+    await rejects(
+      fresh.lookup(guard, { plate: 'MH12ZZ0001', gateId: ID.gateA }),
+      'too_many_checks',
+    );
+    // another tablet is not affected
+    const other = { ...guard, deviceId: randomUUID() };
+    await expect(
+      fresh.lookup(other, { plate: 'MH12ZZ0001', gateId: ID.gateA }),
+    ).resolves.toBeDefined();
+  }, 60_000);
+});

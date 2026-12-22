@@ -1,0 +1,208 @@
+import { readFileSync } from 'node:fs';
+import { expect, test, type Browser, type Page } from '@playwright/test';
+
+/**
+ * Stage 6: the manual attack list from doc 05 section 5, run against the real app as a visitor with a sandbox:
+ * approval link reuse, a guard on manager pages, one sandbox reading another's messages, bad uploads, missing
+ * CSRF and origin checks, headers, and error answers that must not leak internals.
+ */
+const BASE = process.env.SEC_BASE ?? 'http://127.0.0.1:3000';
+
+async function sandbox(browser: Browser) {
+  const ctx = await browser.newContext({ baseURL: BASE });
+  const page = await ctx.newPage();
+  await page.goto('/demo');
+  await page.getByRole('button', { name: 'Start the demo' }).click();
+  await page.waitForURL(/\/gate/, { timeout: 30_000 });
+  const csrf = (await page.locator('input[name=csrf]').first().getAttribute('value'))!;
+  const board = await (await ctx.request.get('/api/gate/board')).json();
+  return {
+    ctx,
+    page,
+    csrf,
+    gateId: board.gates[0].id as string,
+    companyId: board.companies[0].id as string,
+  };
+}
+const json = { 'content-type': 'application/json' };
+
+async function askForUnknownCar(s: Awaited<ReturnType<typeof sandbox>>, plate: string) {
+  const h = { ...json, 'x-csrf': s.csrf, origin: BASE };
+  const r = await s.ctx.request.post('/api/requests', {
+    headers: h,
+    data: { plate, companyId: s.companyId, purpose: 'Meeting' },
+  });
+  expect(r.ok()).toBe(true);
+}
+async function linkFor(page: Page, plate: string): Promise<string> {
+  await page.goto('/demo/outbox');
+  const email = page
+    .locator('pre')
+    .filter({ hasText: 'approve or decline' })
+    .filter({ hasText: plate })
+    .first();
+  return (await email.innerText())
+    .match(/https?:\/\/\S+\/r\/\S+/)![0]
+    .replace('localhost', '127.0.0.1');
+}
+
+test('an approval link works once; reuse and a second answer change nothing', async ({
+  browser,
+}) => {
+  const s = await sandbox(browser);
+  const plate = 'MH01AA' + Math.floor(1000 + Math.random() * 9000);
+  await askForUnknownCar(s, plate);
+  const link = await linkFor(s.page, plate);
+  const anon = await browser.newContext();
+  const p = await anon.newPage();
+  await p.goto(link);
+  await p.getByRole('button', { name: 'Approve' }).click();
+  await expect(p.getByText(/approved/i).first()).toBeVisible();
+  // The same link again: no buttons, and a decline cannot undo the approval.
+  await p.goto(link);
+  await expect(p.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  await expect(p.getByRole('button', { name: 'Decline' })).toHaveCount(0);
+  const board = await (await s.ctx.request.get('/api/gate/board')).json();
+  expect(board).toBeDefined();
+  await anon.close();
+  await s.ctx.close();
+});
+
+test('a guard cannot open manager pages, and a link with a changed token is refused', async ({
+  browser,
+}) => {
+  const s = await sandbox(browser);
+  for (const path of [
+    '/overview',
+    '/people',
+    '/devices',
+    '/settings',
+    '/companies',
+    '/blocklist',
+  ]) {
+    await s.page.goto(path);
+    expect(new URL(s.page.url()).pathname, path).toBe('/account');
+  }
+  const anon = await browser.newContext({ baseURL: BASE });
+  const p = await anon.newPage();
+  const res = await p.goto('/r/' + 'A'.repeat(43));
+  expect(res!.status()).toBeLessThan(500);
+  await expect(p.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+  await anon.close();
+  await s.ctx.close();
+});
+
+test('one sandbox cannot see another sandbox’s messages or requests', async ({ browser }) => {
+  const a = await sandbox(browser);
+  const b = await sandbox(browser);
+  const plate = 'MH02BB' + Math.floor(1000 + Math.random() * 9000);
+  await askForUnknownCar(a, plate);
+  await b.page.goto('/demo/outbox');
+  await expect(b.page.locator('main, body')).not.toContainText(plate);
+  // B cannot use A's csrf token or answer for A's building
+  const mine = await (await b.ctx.request.get('/api/gate/board')).text();
+  expect(mine).not.toContain(plate);
+  const r = await b.ctx.request.post('/api/requests', {
+    headers: { ...json, 'x-csrf': a.csrf, origin: BASE },
+    data: { plate: 'MH02ZZ0001', companyId: a.companyId },
+  });
+  expect(r.status()).toBe(403); // A's token does not belong to B's session
+  await a.ctx.close();
+  await b.ctx.close();
+});
+
+test('uploads: wrong type, too large, and anything but the sample photos are refused', async ({
+  browser,
+}) => {
+  const s = await sandbox(browser);
+  const h = { 'x-csrf': s.csrf, origin: BASE };
+  const text = await s.ctx.request.post('/api/plates/read', {
+    headers: { ...h, 'content-type': 'text/plain' },
+    data: 'hello',
+  });
+  expect(text.status()).toBe(415);
+  const big = await s.ctx.request.post('/api/plates/read', {
+    headers: { ...h, 'content-type': 'image/jpeg' },
+    data: Buffer.alloc(3 * 1024 * 1024 + 10, 1),
+  });
+  expect(big.status()).toBe(413);
+  const notSample = await s.ctx.request.post('/api/plates/read', {
+    headers: { ...h, 'content-type': 'image/jpeg' },
+    data: Buffer.from('/9j/4AAQSkZJRg==', 'base64'),
+  });
+  expect(notSample.status()).toBe(403);
+  expect((await notSample.json()).error.code).toBe('demo_samples_only');
+  const sample = await s.ctx.request.post('/api/plates/read', {
+    headers: { ...h, 'content-type': 'image/jpeg' },
+    data: readFileSync('apps/web/public/demo-plates/sample-01.jpg'),
+  });
+  expect(sample.ok()).toBe(true);
+  await s.ctx.close();
+});
+
+test('changes need the session token and a request from this site', async ({ browser }) => {
+  const s = await sandbox(browser);
+  const body = { gateId: s.gateId, plate: 'KA47K7489' };
+  const noCsrf = await s.ctx.request.post('/api/gate/lookup', {
+    headers: { ...json, origin: BASE },
+    data: body,
+  });
+  expect(noCsrf.status()).toBe(403);
+  const wrongOrigin = await s.ctx.request.post('/api/gate/lookup', {
+    headers: { ...json, 'x-csrf': s.csrf, origin: 'http://evil.example' },
+    data: body,
+  });
+  expect(wrongOrigin.status()).toBe(403);
+  const noOrigin = await s.ctx.request.post('/api/gate/lookup', {
+    headers: { ...json, 'x-csrf': s.csrf },
+    data: body,
+  });
+  expect(noOrigin.status()).toBe(403);
+  const ok = await s.ctx.request.post('/api/gate/lookup', {
+    headers: { ...json, 'x-csrf': s.csrf, origin: BASE },
+    data: body,
+  });
+  expect(ok.status()).toBe(200);
+  const anon = await browser.newContext({ baseURL: BASE });
+  const r = await anon.request.post('/api/gate/lookup', {
+    headers: { ...json, origin: BASE, 'x-csrf': 'x' },
+    data: body,
+  });
+  expect(r.status()).toBe(401);
+  await anon.close();
+  await s.ctx.close();
+});
+
+test('headers, cookies and error answers do not leak', async ({ browser }) => {
+  const s = await sandbox(browser);
+  const res = await s.ctx.request.get('/login');
+  const h = res.headers();
+  expect(h['content-security-policy']).toMatch(/script-src 'self' 'nonce-[^']+' 'strict-dynamic'/);
+  expect(h['content-security-policy']).toContain("frame-ancestors 'none'");
+  expect(h['x-frame-options']).toBe('DENY');
+  expect(h['x-content-type-options']).toBe('nosniff');
+  expect(h['referrer-policy']).toBe('same-origin');
+  expect(h['permissions-policy']).toContain('camera=()');
+  const cookie = (await s.ctx.cookies()).find((c) => /gb_session/.test(c.name))!;
+  expect(cookie.httpOnly).toBe(true);
+  expect(cookie.sameSite).toBe('Lax');
+  // errors: typed JSON, no stack, no file paths
+  for (const [method, path, data] of [
+    ['post', '/api/gate/lookup', '{bad json'],
+    ['post', '/api/requests', '[]'],
+    ['get', '/api/does-not-exist', undefined],
+  ] as const) {
+    const r = await s.ctx.request.fetch(path, {
+      method,
+      headers: { ...json, 'x-csrf': s.csrf, origin: BASE },
+      data,
+    });
+    const text = await r.text();
+    // Our own errors are small JSON with a code; the framework's 404 page is HTML and is judged by status only.
+    if ((r.headers()['content-type'] ?? '').includes('json')) {
+      expect(text, path).toMatch(/^\{"error":\{"code":"[a-z_]+"\}\}$/);
+    }
+    expect(r.status()).toBeLessThan(500);
+  }
+  await s.ctx.close();
+});

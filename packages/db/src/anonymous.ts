@@ -17,6 +17,8 @@ export interface SessionRow {
   isPlatformAdmin: boolean;
   /** True when a one-time code was verified for this session. */
   mfaPassed: boolean;
+  /** When the session was last used (recorded at most every five minutes). */
+  lastSeenAt: Date;
 }
 export interface LoginRow {
   id: string;
@@ -74,6 +76,8 @@ export type OtpOutcome = 'ok' | 'bad_code' | 'locked' | 'closed' | 'unknown';
 export interface AnonymousApi {
   authLookupUser(email: string): Promise<LoginRow | null>;
   resolveSession(tokenHash: string): Promise<SessionRow | null>;
+  /** Records that the session is in use (the database ignores calls more often than every five minutes). */
+  touchSession(sessionId: string): Promise<void>;
   resolveDevice(keyHmac: string): Promise<DeviceRow | null>;
   resolvePassToken(tokenHash: string): Promise<{ passId: string; buildingId: string } | null>;
   resolveApprovalToken(tokenHash: string): Promise<ApprovalTokenRow | null>;
@@ -130,6 +134,7 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
           company_id: string | null;
           is_platform_admin: boolean;
           mfa_passed: boolean;
+          last_seen_at: Date;
         }[]
       >`SELECT * FROM resolve_session(${tokenHash})`;
       const r = rows[0];
@@ -146,8 +151,12 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
             companyId: r.company_id,
             isPlatformAdmin: r.is_platform_admin,
             mfaPassed: r.mfa_passed,
+            lastSeenAt: r.last_seen_at,
           }
         : null;
+    },
+    async touchSession(sessionId) {
+      await db.$executeRaw`SELECT session_touch(${sessionId}::uuid)`;
     },
     async resolveDevice(keyHmac) {
       const rows = await db.$queryRaw<

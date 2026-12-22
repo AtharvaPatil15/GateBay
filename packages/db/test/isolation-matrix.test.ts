@@ -247,7 +247,8 @@ describe('the matrix covers every tenant table', () => {
       `SELECT relname FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace
          AND relname NOT LIKE '\\_prisma%' ORDER BY relname`,
     );
-    const tables = rows.map((r) => r.relname);
+    // worker_heartbeat holds one row of no tenant data (see its own test in roles-and-audit.test.ts).
+    const tables = rows.map((r) => r.relname).filter((t) => t !== 'worker_heartbeat');
     expect(Object.keys(EXPECT).sort()).toEqual(tables.sort());
   });
 

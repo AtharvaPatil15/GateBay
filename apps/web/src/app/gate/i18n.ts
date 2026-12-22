@@ -24,6 +24,7 @@ const en = {
   err_image_empty: 'The photo is empty',
   err_rate_limited: 'Too many photos too fast. Wait a moment or type the plate',
   err_demo_samples_only: 'In the demo only the sample photos can be read',
+  err_too_many_checks: 'Too many checks in a minute. Wait a moment and try again',
   err_network: 'No connection. Type the plate',
 
   clear: 'Clear',
@@ -127,6 +128,7 @@ const hi: Catalog = {
   err_image_empty: 'फ़ोटो खाली है',
   err_rate_limited: 'बहुत जल्दी बहुत सारी फ़ोटो। थोड़ा रुकें या नंबर लिखें',
   err_demo_samples_only: 'डेमो में केवल नमूना फ़ोटो पढ़ी जा सकती हैं',
+  err_too_many_checks: 'एक मिनट में बहुत ज़्यादा जाँच। थोड़ा रुककर फिर कोशिश करें',
   err_network: 'कनेक्शन नहीं है। नंबर लिखें',
 
   clear: 'मिटाएँ',
@@ -227,6 +229,7 @@ const mr: Catalog = {
   err_image_empty: 'फोटो रिकामा आहे',
   err_rate_limited: 'खूप फोटो खूप लवकर. थोडा थांबा किंवा क्रमांक लिहा',
   err_demo_samples_only: 'डेमोमध्ये फक्त नमुना फोटो वाचता येतात',
+  err_too_many_checks: 'एका मिनिटात खूप तपासण्या. थोडा थांबून पुन्हा प्रयत्न करा',
   err_network: 'कनेक्शन नाही. क्रमांक लिहा',
 
   clear: 'पुसा',

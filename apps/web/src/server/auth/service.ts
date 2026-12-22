@@ -33,6 +33,8 @@ import { MemoryThrottle, type Throttle } from '../throttle';
 import { toTenant, type AuthContext, type Role } from './types';
 
 const SESSION_HOURS = 12;
+/** Managers and company admins are signed out after this long without use (doc 05). Guards on a tablet are not. */
+export const ADMIN_IDLE_MS = 30 * 60_000;
 const OTP_MINUTES = 10;
 const INVITE_DAYS = 7;
 const RESET_HOURS = 1;
@@ -273,6 +275,13 @@ export class AuthService {
     const role: Role | null = s.role ?? (s.isPlatformAdmin ? 'platform_admin' : null);
     if (!role) return null;
     const sandbox = await this.isSandboxSession(s.sessionId);
+    // Idle limit for privileged roles on a normal session (a demo sandbox has its own 24 hour idle rule).
+    if (!sandbox && !s.deviceId && PRIVILEGED.has(role)) {
+      const idle = this.now().getTime() - s.lastSeenAt.getTime();
+      if (idle > ADMIN_IDLE_MS) return null;
+      if (idle > 5 * 60_000)
+        await this.d.db.anonymous.touchSession(s.sessionId).catch(() => undefined);
+    }
     return {
       ...(sandbox ? { sandbox: true } : {}),
       userId: s.userId,
@@ -422,6 +431,8 @@ export class AuthService {
     const name = z.string().trim().min(1).max(100).safeParse(a.displayName);
     if (!email.success || !name.success) throw invalid('invalid_invite');
     if (!auth.buildingId && auth.role !== 'platform_admin') throw forbidden();
+    // A person invited from a sandbox would be a real account (no sandbox_id) that outlives the sandbox. Not allowed.
+    if (auth.sandbox) throw forbidden('forbidden');
     const buildingId = auth.buildingId;
     if (!buildingId) throw invalid('building_required');
     if (a.role === 'company_admin' && !a.companyId) throw invalid('company_required');

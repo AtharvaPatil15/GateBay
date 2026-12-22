@@ -1,3 +1,4 @@
+import { plainInSandbox } from './demo-text';
 import { appendAudit, dbErrorCode, type Db, type Prisma, type Tx } from '@gatebay/db';
 import {
   AppError,
@@ -166,6 +167,7 @@ export class FleetService {
     const buildingId = requireManager(auth);
     const p = companyInput.safeParse(input);
     if (!p.success) throw invalid('invalid_company');
+    plainInSandbox(auth.sandbox, p.data.name, 'invalid_company');
     return this.db.withContext(toTenant(auth), async (tx) => {
       const c = await tx.company.create({
         data: { building_id: buildingId, name: p.data.name, bay_limit: p.data.bayLimit },
@@ -195,6 +197,7 @@ export class FleetService {
       .extend({ status: z.enum(['ACTIVE', 'SUSPENDED']).optional() })
       .safeParse(patch);
     if (!p.success) throw invalid('invalid_company');
+    if (p.data.name !== undefined) plainInSandbox(auth.sandbox, p.data.name, 'invalid_company');
     await this.db.withContext(toTenant(auth), async (tx) => {
       const r = await tx.company.updateMany({
         where: { id },

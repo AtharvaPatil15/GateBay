@@ -42,7 +42,11 @@ async function checkIn(page: Page, plate: string) {
 }
 
 test('twenty entries, six of them offline', async ({ page, context }) => {
-  const b = (await db.query('SELECT id FROM building LIMIT 1')).rows[0].id as string;
+  const b = (
+    await db.query(
+      'SELECT b.id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE o.sandbox_id IS NULL ORDER BY b.created_at LIMIT 1',
+    )
+  ).rows[0].id as string;
   const original = (await db.query('SELECT unknown_policy FROM building WHERE id=$1', [b])).rows[0]
     .unknown_policy as string;
   const blocked = stranger();

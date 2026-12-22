@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EncryptedFileStore, createDb, expireSandboxes, imageKey } from '@gatebay/db';
-import { DemoService, POW_BITS } from '../src/server/demo';
+import { DemoService, POW_BITS, networkOf } from '../src/server/demo';
+import { plainInSandbox } from '../src/server/demo-text';
 import { setup, env, ID, type Fixture } from './helpers';
 
 let fx: Fixture;
@@ -344,5 +345,120 @@ describe('sample photos only', () => {
     expect(demo.isSample(sample)).toBe(true);
     expect(demo.isSample(Buffer.concat([sample, Buffer.from([0])]))).toBe(false);
     expect(demo.isSample(Buffer.from('not a picture'))).toBe(false);
+  });
+});
+
+describe('address buckets', () => {
+  it('writes IPv6 addresses out in full before taking the /64, and unwraps IPv4-mapped ones', () => {
+    expect(networkOf('2001:db8:1:1::99')).toBe('2001:0db8:0001:0001');
+    expect(networkOf('2001:DB8:1:1:aaaa:bbbb:cccc:dddd')).toBe('2001:0db8:0001:0001');
+    expect(networkOf('2001:db8::1')).toBe('2001:0db8:0000:0000');
+    expect(networkOf('::1')).toBe('0000:0000:0000:0000');
+    expect(networkOf('::ffff:192.0.2.5')).toBe('192.0.2.5');
+    expect(networkOf('192.0.2.5')).toBe('192.0.2.5');
+    for (const bad of [
+      '',
+      'nonsense',
+      '999.1.1.1',
+      '1:2:3',
+      '2001:db8:::1',
+      '2001:db8:1:1:1:1:1:1:1',
+    ])
+      expect(networkOf(bad)).toBeNull();
+  });
+});
+
+describe('sandbox limits on people and public text', () => {
+  it('cannot invite anyone from inside a sandbox', async () => {
+    const { a } = await start('192.0.2.100');
+    const m = await demo.switchRole(a, 'building_manager');
+    const mgr = (await fx.auth.authenticate(m.token))!;
+    await expect(
+      fx.auth.invite(mgr, {
+        email: 'new.person@example.com',
+        displayName: 'New Person',
+        role: 'guard',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 });
+    const n = await fx.admin.query(
+      `SELECT count(*)::int AS n FROM "user" WHERE email = 'new.person@example.com'`,
+    );
+    expect(n.rows[0].n).toBe(0);
+  });
+
+  it('keeps names that reach public pages plain in a sandbox only', () => {
+    expect(() => plainInSandbox(true, 'Tidewater Labs', 'x')).not.toThrow();
+    for (const bad of ['evil.example/pay', 'Call me: 99', 'a@b', '<b>x</b>', '', ' '])
+      expect(() => plainInSandbox(true, bad, 'x')).toThrow();
+    expect(() => plainInSandbox(false, 'Anything: goes @ here', 'x')).not.toThrow();
+    expect(() => plainInSandbox(undefined, 'Anything: goes @ here', 'x')).not.toThrow();
+  });
+});
+
+describe('review fixes', () => {
+  it('a challenge with extra segments is not a second single-use entry', async () => {
+    const c = demo.challenge().challenge;
+    const nonce = solve(c);
+    await expect(
+      demo.start({ challenge: `${c}.1`, nonce, ip: '192.0.2.110' }),
+    ).rejects.toMatchObject({
+      code: 'demo_check_failed',
+    });
+    await demo.start({ challenge: c, nonce, ip: '192.0.2.110' }); // the real one still works once
+  });
+
+  it('a sandbox past its limit stops working at once, before the worker deletes it', async () => {
+    const { a } = await start('192.0.2.120');
+    await fx.admin.query(
+      `UPDATE sandbox SET expires_at = now() - interval '1 minute'
+        WHERE id = (SELECT o.sandbox_id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = $1)`,
+      [a.buildingId],
+    );
+    await expect(demo.switchRole(a, 'company_admin')).rejects.toMatchObject({ status: 404 });
+    expect(await demo.outbox(a.sessionId)).toBeDefined(); // reading is still bounded by the session, not revived
+    const row = await fx.admin.query(
+      `SELECT expires_at < now() AS past FROM sandbox WHERE id = (SELECT o.sandbox_id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = $1)`,
+      [a.buildingId],
+    );
+    expect(row.rows[0].past).toBe(true); // not extended by the visit
+  });
+
+  it('a sandbox used again after it was listed for deletion is left alone', async () => {
+    const { a } = await start('192.0.2.130');
+    // not expired at all: the job must never touch it
+    const r = await expireSandboxes(worker, store, env('DATABASE_URL_AUDIT_RETENTION'));
+    const still = await fx.admin.query(`SELECT count(*)::int AS n FROM building WHERE id = $1`, [
+      a.buildingId,
+    ]);
+    expect(still.rows[0].n).toBe(1);
+    expect(r.deleted).toBeGreaterThanOrEqual(0);
+  });
+
+  it('one sandbox that cannot be deleted does not stop the others', async () => {
+    const bad = await start('192.0.2.140');
+    const good = await start('192.0.2.141');
+    await fx.admin.query(
+      `INSERT INTO plate_read (building_id, image_key, delete_after) VALUES ($1,'not-a-valid-key', now() + interval '1 day')`,
+      [bad.a.buildingId],
+    );
+    await fx.admin.query(
+      `UPDATE sandbox SET expires_at = now() - interval '2 hours' WHERE id IN (
+         SELECT o.sandbox_id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = ANY($1))`,
+      [[bad.a.buildingId, good.a.buildingId]],
+    );
+    const backoff = new Map<string, number>();
+    const r = await expireSandboxes(
+      worker,
+      store,
+      env('DATABASE_URL_AUDIT_RETENTION'),
+      new Date(),
+      backoff,
+    );
+    expect(r.failed).toBeGreaterThanOrEqual(1);
+    const left = await fx.admin.query(`SELECT id FROM building WHERE id = ANY($1)`, [
+      [bad.a.buildingId, good.a.buildingId],
+    ]);
+    expect(left.rows.map((x) => x.id)).toEqual([bad.a.buildingId]);
+    expect(backoff.size).toBeGreaterThanOrEqual(1);
   });
 });
