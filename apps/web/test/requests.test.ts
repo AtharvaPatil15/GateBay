@@ -317,7 +317,10 @@ describe('visitor passes', () => {
     if (r.existing) throw new Error('unexpected');
     const id = await passes.resolve(guard, { code: r.code });
     expect(id).toBe(r.id);
-    expect(await passes.resolve(guard, { code: '000000' })).toBeNull();
+    // codes are random, so another live pass in the shared test database could own any given
+    // six digits: a wrong code must simply never open this pass
+    const wrong = r.code === '000000' ? '000001' : '000000';
+    expect(await passes.resolve(guard, { code: wrong })).not.toBe(r.id);
     expect(await passes.resolve(guard, { code: 'abc' })).toBeNull();
     expect(await passes.resolve(guard, { token: r.link.split('/p/')[1]! })).toBe(r.id);
     await rejects(passes.resolve(ca1, { code: r.code }), 'forbidden');
