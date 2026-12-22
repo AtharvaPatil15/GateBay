@@ -222,7 +222,7 @@ Full findings: `docs/security-review.md`.
 
 ## ADR-022 · Known-issues pass (Stage 7)
 
-Fixed or reduced 22 of the 56 known issues (statuses in `docs/known-issues.md`). Choices worth recording:
+This pass fixed, reduced or closed 16 known issues: 10, 11, 14, 16, 24, 25, 26 (part), 30, 31 (part), 32 (part), 33, 34 (part), 48, 49, 50 and 53. Statuses are in `docs/known-issues.md`. Choices worth recording:
 
 - **Limits stay in memory.** New limits (pass codes, new requests, link lookups, invitation uses) use the same in-process limiter as the sign-in limit. Moving all of them to the database (issues 12 and 47) is one piece of work for the day a second instance exists. Alternative rejected: a database counter for each now, which adds a write to every gate check.
 - **Audit by trigger, not by code.** Membership changes are audited by a database trigger, so a direct SQL change by the web role is covered too. Only changes made inside a signed-in context are recorded.
