@@ -174,6 +174,13 @@ export class GateService {
           );
           return { clientEventId: e.clientEventId, status: r.status, flagged: r.flagged };
         }
+        // A retry of an entry that already went through is a duplicate, not "already inside".
+        const seen = await tx.gate_event.findFirst({
+          where: { client_event_id: e.clientEventId },
+          select: { flagged: true },
+        });
+        if (seen)
+          return { clientEventId: e.clientEventId, status: 'duplicate', flagged: seen.flagged };
         const facts = await this.facts(tx, p.plate, e, true);
         const result = decide(facts);
         if (!offline) {
