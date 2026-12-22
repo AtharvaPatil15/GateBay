@@ -24,5 +24,4 @@ Found while implementing. Each entry says where, what, and how it was handled. C
 | 18 | Stage 1 invitations | `invite` answers `email_unavailable` for any address that already has an account, which reveals that it exists. Only managers can call it. | Accepted for now. |
 | 19 | Stage 1 vehicles | A suspended company can still add vehicles; a company admin learns that a plate is taken by someone else (`plate_in_use`). | Decided in ADR-016: a company admin cannot add vehicles while the company is suspended (a manager can); the `plate_in_use` message names no company and is accepted because FR-7 needs it. |
 | 20 | Dev outbox | `/dev/outbox` has no sign-in and lists codes and links; it is 404 in production and the dev server listens on 127.0.0.1 only. | Accepted for local development. |
-
 | 21 | Stage 2 offline sync | A revoked device is rejected on every request, so the events it queued cannot reach the server to be quarantined (PRD FR-3, FR-13). | Open. Needs a device-key-only upload path that stores events as `gate_sync_issue` rows of kind `REVOKED_DEVICE` and nothing else. Built with the offline sync. |
