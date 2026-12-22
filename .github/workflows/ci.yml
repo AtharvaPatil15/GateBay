@@ -68,6 +68,8 @@ jobs:
       DATABASE_URL_ADMIN: postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay
       NOTIFY_MODE: fake
       DEMO_MODE: 'true'
+      # The production build refuses a public demo without a trusted proxy (known issue 15); no proxy exists in this job.
+      TRUSTED_PROXY: 'true'
       APP_SECRET: ci-only-secret-0123456789abcdef0123456789
       APP_URL: http://127.0.0.1:3000
     steps:
