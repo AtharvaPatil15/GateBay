@@ -22,6 +22,8 @@ const en = {
   err_invalid_image_type: 'Use a JPEG, PNG or WebP photo',
   err_image_unreadable: 'The photo could not be opened. Try again or type the plate',
   err_image_empty: 'The photo is empty',
+  err_rate_limited: 'Too many photos too fast. Wait a moment or type the plate',
+  err_network: 'No connection. Type the plate',
 
   clear: 'Clear',
   inside: 'Inside now',
@@ -122,6 +124,8 @@ const hi: Catalog = {
   err_invalid_image_type: 'JPEG, PNG या WebP फ़ोटो का उपयोग करें',
   err_image_unreadable: 'फ़ोटो खुल नहीं सकी। फिर कोशिश करें या नंबर लिखें',
   err_image_empty: 'फ़ोटो खाली है',
+  err_rate_limited: 'बहुत जल्दी बहुत सारी फ़ोटो। थोड़ा रुकें या नंबर लिखें',
+  err_network: 'कनेक्शन नहीं है। नंबर लिखें',
 
   clear: 'मिटाएँ',
   inside: 'अभी अंदर',
@@ -219,6 +223,8 @@ const mr: Catalog = {
   err_invalid_image_type: 'JPEG, PNG किंवा WebP फोटो वापरा',
   err_image_unreadable: 'फोटो उघडता आला नाही. पुन्हा प्रयत्न करा किंवा क्रमांक लिहा',
   err_image_empty: 'फोटो रिकामा आहे',
+  err_rate_limited: 'खूप फोटो खूप लवकर. थोडा थांबा किंवा क्रमांक लिहा',
+  err_network: 'कनेक्शन नाही. क्रमांक लिहा',
 
   clear: 'पुसा',
   inside: 'आत्ता आत',

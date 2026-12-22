@@ -150,29 +150,34 @@ export async function retentionImages(
   db: Db,
   store: ImageStore,
   now: Date = new Date(),
-): Promise<{ deleted: number; failed: number }> {
-  const due = await db.withContext(
-    WORKER,
-    (tx) =>
-      tx.$queryRaw<{ id: string; image_key: string }[]>`
-      SELECT id, image_key FROM plate_read
-       WHERE image_key IS NOT NULL AND delete_after < ${now}::timestamptz
-       ORDER BY delete_after LIMIT ${BATCH}`,
-  );
+): Promise<{ deleted: number; missing: number; failed: number }> {
   let deleted = 0;
-  let failed = 0;
-  for (const r of due) {
-    try {
-      await store.delete(r.image_key);
-      await db.withContext(
-        WORKER,
-        (tx) =>
-          tx.$executeRaw`UPDATE plate_read SET image_key = NULL, updated_at = now() WHERE id = ${r.id}::uuid AND image_key = ${r.image_key}`,
-      );
-      deleted++;
-    } catch {
-      failed++;
+  let missing = 0;
+  const skip: string[] = []; // rows that failed this run, so one bad row cannot block the rest of the queue
+  for (let round = 0; round < 20; round++) {
+    const due = await db.withContext(
+      WORKER,
+      (tx) =>
+        tx.$queryRaw<{ id: string; image_key: string }[]>`
+        SELECT id, image_key FROM plate_read
+         WHERE image_key IS NOT NULL AND delete_after < ${now}::timestamptz
+           AND id <> ALL(${skip}::uuid[])
+         ORDER BY delete_after, id LIMIT ${BATCH}`,
+    );
+    if (due.length === 0) break;
+    for (const r of due) {
+      try {
+        if (await store.delete(r.image_key)) deleted++;
+        else missing++; // nothing on disk under that key: say so, then clear it
+        await db.withContext(
+          WORKER,
+          (tx) =>
+            tx.$executeRaw`UPDATE plate_read SET image_key = NULL, updated_at = now() WHERE id = ${r.id}::uuid AND image_key = ${r.image_key}`,
+        );
+      } catch {
+        skip.push(r.id);
+      }
     }
   }
-  return { deleted, failed };
+  return { deleted, missing, failed: skip.length };
 }

@@ -27,6 +27,16 @@ def font(size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(os.path.join(d, "DejaVuSans-Bold.ttf"), size)
 
 
+def fit(d: ImageDraw.ImageDraw, text: str, size: int, max_width: int) -> ImageFont.FreeTypeFont:
+    """The largest font, up to `size`, in which the text fits inside the plate with a margin."""
+    while size > 20:
+        f = font(size)
+        if d.textlength(text, font=f) <= max_width:
+            return f
+        size -= 2
+    return font(size)
+
+
 def make_text(rng: random.Random, style: str) -> str:
     if style == "bh":
         return f"{rng.randint(21, 27)}BH{rng.randint(1000, 9999)}{rng.choice(LETTERS)}{rng.choice(LETTERS)}"
@@ -44,16 +54,16 @@ def draw_plate(text: str, style: str) -> Image.Image:
         d = ImageDraw.Draw(img)
         d.rounded_rectangle((3, 3, 326, 226), 14, outline="#111", width=5)
         for i, t in enumerate((top, bottom)):
-            f = font(96)
+            f = fit(d, t, 96, 290)
             w = d.textlength(t, font=f)
             d.text(((330 - w) / 2, 18 + i * 100), t, fill=fg, font=f)
         return img
     img = Image.new("RGB", (560, 130), bg)
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((3, 3, 556, 126), 12, outline="#111", width=5)
-    f = font(84)
+    f = fit(d, text, 84, 500)
     w = d.textlength(text, font=f)
-    d.text(((560 - w) / 2, 18), text, fill=fg, font=f)
+    d.text(((560 - w) / 2, 65 - f.size * 0.62), text, fill=fg, font=f)
     return img
 
 

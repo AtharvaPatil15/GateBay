@@ -1,182 +1,210 @@
 # Plate reader accuracy report
 
-Run on 2026-12-22. Engine: fast-alpr 0.4.0 (detector yolo-v9-t-384-license-plate-end2end, OCR cct-s-v2-global-model), onnxruntime 1.32.0. Images: 300 synthetic plates made by
-`tools/plates/generate.py` (seed 4), labelled with the true text.
+Run on 2026-12-22. Engine: fast-alpr 0.4.0 (detector yolo-v9-t-384-license-plate-end2end, OCR cct-s-v2-global-model) + Awiros-ANPR-OCR (Indian plates), onnxruntime 1.32.0.
+Images: 300 synthetic plates per set, made by `tools/plates/generate.py` and labelled with the true text. The
+**held-out set** (seed 99) was never used to choose or tune anything and decides the verdict. The **tuning set**
+(seed 4) is what the engine setup was chosen on.
 
 **Bar (written in doc 07 before the first run, not moved afterwards):** at least 90% exact match on easy and medium
 images together, at least 75% on hard images (night, glare, heavy blur, dirt).
 
+**Verdict on the held-out set: bar MET on easy and medium, NOT MET on hard.** Typed entry stays the primary way to identify a vehicle either way; the
+guard always confirms the text before any decision runs.
+
+## Held-out set (seed 99): the verdict
+
 | Result | Rate | Bar | |
 |--------|------|-----|---|
-| Easy and medium | 51.5% (103/200) | 90% | not met |
-| Hard | 11.0% (11/100) | 75% | not met |
+| Easy and medium | 94.5% (189/200) | 90% | met |
+| Hard | 40.0% (40/100) | 75% | not met |
 
-**Verdict: bar NOT MET.** Typed entry stays the primary way to identify a vehicle either way; the guard always
-confirms the text before any decision runs.
-
-Reading time per image on this machine (CPU only): median 124 ms, p95 204 ms
+Reading time per image on this machine (CPU only): median 2225 ms, p95 4704 ms
 (NFR-2 asks for p95 under 4 s).
 
-## By difficulty
+By difficulty
+
 | Tier | Exact | Rate |
 |------|-------|------|
-| easy | 55/100 | 55% |
-| hard | 11/100 | 11% |
-| medium | 48/100 | 48% |
+| easy | 95/100 | 95% |
+| hard | 40/100 | 40% |
+| medium | 94/100 | 94% |
 
-## By plate style
+By plate style
+
 | Style | Exact | Rate |
 |-------|-------|------|
-| bh | 8/60 | 13% |
-| commercial | 32/60 | 53% |
-| standard | 54/120 | 45% |
-| twowheeler | 20/60 | 33% |
+| bh | 37/60 | 62% |
+| commercial | 47/60 | 78% |
+| standard | 101/120 | 84% |
+| twowheeler | 44/60 | 73% |
 
-## By effect (an image can have several)
+By effect (an image can have several)
+
 | Effect | Exact | Rate |
 |--------|-------|------|
-| blur | 48/100 | 48% |
-| dirt | 8/53 | 15% |
-| glare | 3/47 | 6% |
-| heavy-blur | 4/51 | 8% |
-| night | 7/49 | 14% |
-| noise | 48/100 | 48% |
-| slight-blur | 55/100 | 55% |
+| blur | 94/100 | 94% |
+| dirt | 34/58 | 59% |
+| glare | 11/46 | 24% |
+| heavy-blur | 19/47 | 40% |
+| night | 16/49 | 33% |
+| noise | 94/100 | 94% |
+| slight-blur | 95/100 | 95% |
 
-## Misses
+All 71 misses on this set
+
 | File | True text | Read | Kind |
 |------|-----------|------|------|
-| 003.jpg | TS46AK6107 | NAA6A00 | hard, standard |
-| 004.jpg | KA19WY4136 | AI99WY413 | easy, standard |
-| 006.jpg | WB27GH9059 | V827GH90 | hard, standard |
-| 007.jpg | TS26VD1663 | FS26VD1663 | easy, commercial |
-| 008.jpg | WB05LN5588 | WB05LN558 | medium, commercial |
-| 009.jpg | TS17A2898 | TS17Z2898 | hard, commercial |
-| 011.jpg | TN12KM1027 | TN12M102 | medium, twowheeler |
-| 012.jpg | KA39EP3358 | (nothing) | hard, twowheeler |
-| 014.jpg | 25BH5962ZN | SBH596622 | medium, bh |
-| 015.jpg | 21BH5117FU | 11H51177 | hard, bh |
-| 018.jpg | UP10T4523 | (nothing) | hard, standard |
-| 021.jpg | KA16XL6177 | (nothing) | hard, standard |
-| 023.jpg | TS26KN1557 | SZ26KN155 | medium, commercial |
-| 024.jpg | UP21PX4443 | UP207M44 | hard, commercial |
-| 025.jpg | WB49YG2868 | WB49C6886 | easy, twowheeler |
-| 027.jpg | GJ46Y9091 | 3J6999 | hard, twowheeler |
-| 028.jpg | 25BH1890CS | P5BH1890CS | easy, bh |
-| 029.jpg | 22BH5678HP | 22BH5678H | medium, bh |
-| 030.jpg | 27BH4226SS | 77HHA2265 | hard, bh |
-| 032.jpg | UP44G2311 | (nothing) | medium, standard |
-| 033.jpg | KL41CC6546 | 341CC654 | hard, standard |
-| 034.jpg | MH11W1707 | MH11W170 | easy, standard |
-| 036.jpg | KA15L6382 | KA56338 | hard, standard |
-| 037.jpg | WB25FC9601 | WB25FC960 | easy, commercial |
-| 039.jpg | TN34S6811 | N346681 | hard, commercial |
-| 041.jpg | KA40YX5116 | KA40X511 | medium, twowheeler |
-| 042.jpg | WB46E8012 | WB46G8012 | hard, twowheeler |
-| 043.jpg | 25BH5456AD | E5BH5456AL | easy, bh |
-| 044.jpg | 23BH1522GG | 3BH1522G | medium, bh |
-| 045.jpg | 24BH5464JE | 24BH5464I | hard, bh |
-| 046.jpg | UP48VA3111 | JP48VA3111 | easy, standard |
-| 048.jpg | RJ17CX9864 | 111XC98 | hard, standard |
-| 050.jpg | KA17VF1280 | KA17VF1286 | medium, standard |
-| 051.jpg | WB12TW3055 | BI12TW305 | hard, standard |
-| 054.jpg | MH34LV4480 | (nothing) | hard, commercial |
-| 057.jpg | UP29GC8461 | UP29C846 | hard, twowheeler |
-| 059.jpg | 26BH5461GF | 26BH5461G | medium, bh |
-| 060.jpg | 26BH5765YP | (nothing) | hard, bh |
-| 063.jpg | DL39S7369 | DL95789 | hard, standard |
-| 066.jpg | RJ33EY9242 | 33339Y242 | hard, standard |
-| 070.jpg | KL16EP4320 | KL16P432 | easy, twowheeler |
-| 071.jpg | GJ17XY5126 | GJ17Y5122 | medium, twowheeler |
-| 072.jpg | TS10F2941 | TS102941 | hard, twowheeler |
-| 073.jpg | 22BH6179CV | 22BH6179C | easy, bh |
-| 074.jpg | 24BH8926DV | 44BH8926D | medium, bh |
-| 075.jpg | 27BH2233EZ | 7JH2233E | hard, bh |
-| 077.jpg | UP33LW7423 | JP33LW7423 | medium, standard |
-| 078.jpg | TN49DE2066 | N49DE006 | hard, standard |
-| 081.jpg | KA01C6635 | KAOC6635 | hard, standard |
-| 085.jpg | DL15KB8692 | DL15B8669 | easy, twowheeler |
-| 087.jpg | DL19WC2696 | DL19VC269 | hard, twowheeler |
-| 088.jpg | 23BH7818MZ | 3BH7B188M | easy, bh |
-| 089.jpg | 27BH6894LW | 7BH6B9441 | medium, bh |
-| 090.jpg | 25BH6750MT | BH3750M | hard, bh |
-| 093.jpg | RJ02FZ8227 | RGFE824 | hard, standard |
-| 096.jpg | DL37PN6674 | (nothing) | hard, standard |
-| 099.jpg | KL12YL1284 | LI2YL1284 | hard, commercial |
-| 102.jpg | UP49J8371 | UP49371 | hard, twowheeler |
-| 104.jpg | 23BH2491VT | 3BH2491V | medium, bh |
-| 105.jpg | 26BH1855DF | 6BM18550 | hard, bh |
-| 107.jpg | MH40HV9828 | JH40HV982 | medium, standard |
-| 108.jpg | TN05PR5354 | NO5PR5535 | hard, standard |
-| 109.jpg | UP39ZG9594 | JP39ZG9594 | easy, standard |
-| 110.jpg | UP36J4335 | UP36I4335 | medium, standard |
-| 111.jpg | WB19B4920 | V9198492 | hard, standard |
-| 114.jpg | KL17F9129 | KL7F9129 | hard, commercial |
-| 115.jpg | DL18V9115 | DL18W9115 | easy, twowheeler |
-| 116.jpg | GJ30GV6072 | GJ30SV607 | medium, twowheeler |
-| 118.jpg | 25BH2903ZN | P5BH2903ZN | easy, bh |
-| 119.jpg | 22BH7167EG | 22BH7167EC | medium, bh |
-| 120.jpg | 27BH3878LH | BH3878LH | hard, bh |
-| 123.jpg | UP37XL2747 | (nothing) | hard, standard |
-| 124.jpg | TN35SE5874 | FN35SE5874 | easy, standard |
-| 126.jpg | TN35W4890 | 35W4890 | hard, standard |
-| 127.jpg | KL31NC2081 | KL31NC208 | easy, commercial |
-| 128.jpg | KL46KY4987 | KL46KY498 | medium, commercial |
-| 129.jpg | DL41GL5000 | DAG05004 | hard, commercial |
-| 130.jpg | TS21BH2708 | TS21H270 | easy, twowheeler |
-| 131.jpg | KA16T2483 | KA16O2483 | medium, twowheeler |
-| 132.jpg | WB13GX8405 | NB137840 | hard, twowheeler |
-| 133.jpg | 25BH6096SU | E5BH6096SQ | easy, bh |
-| 134.jpg | 22BH7896LH | 22BH7896LF | medium, bh |
-| 135.jpg | 27BH2516UP | (nothing) | hard, bh |
-| 137.jpg | KL40GD6254 | KL40G0625 | medium, standard |
-| 138.jpg | TS03U8572 | 76330857 | hard, standard |
-| 142.jpg | MH42JC9431 | MH42JC943 | easy, commercial |
-| 144.jpg | UP31AD3229 | 23AA3322 | hard, commercial |
-| 145.jpg | DL09AR8390 | DL09R8339 | easy, twowheeler |
-| 149.jpg | 27BH1225SY | 27BH1225S | medium, bh |
-| 150.jpg | 24BH4541YK | AH45411Y | hard, bh |
-| 151.jpg | WB29HJ5419 | WB29HJ541 | easy, standard |
-| 152.jpg | KL06MF2512 | KL06MF251 | medium, standard |
-| 153.jpg | RJ31ED6431 | I31ED6431 | hard, standard |
-| 154.jpg | TN31AU1490 | FN31AU1490 | easy, standard |
-| 155.jpg | RJ37VH1393 | 3J37VH139E | medium, standard |
-| 156.jpg | UP22PG5398 | JP226539 | hard, standard |
-| 159.jpg | UP11G7394 | UPD07799 | hard, commercial |
-| 160.jpg | WB31NB4206 | WB31J8420 | easy, twowheeler |
-| 162.jpg | RJ08UK2952 | RJ08K295 | hard, twowheeler |
-| 163.jpg | 23BH9130FR | 23BH9130FF | easy, bh |
-| 164.jpg | 25BH9230VM | SBH9Z30VN | medium, bh |
-| 165.jpg | 26BH2352UV | 74 | hard, bh |
-| 167.jpg | KL01EV6104 | KL01EV610 | medium, standard |
-| 168.jpg | MH23TH7859 | 23TH785 | hard, standard |
-| 170.jpg | MH07YL1321 | MH07Y1132 | medium, standard |
-| 174.jpg | DL39W3460 | (nothing) | hard, commercial |
-| 175.jpg | RJ13PG8189 | RJ13G8188 | easy, twowheeler |
-| 177.jpg | UP27ET1109 | UP27T110 | hard, twowheeler |
-| 179.jpg | 23BH7294RK | 3BH77Z94RW | medium, bh |
-| 180.jpg | 24BH2615BB | (nothing) | hard, bh |
-| 182.jpg | WB24NA1710 | WB24NA171 | medium, standard |
-| 185.jpg | TN09XR2102 | N99XRR2103 | medium, standard |
-| 186.jpg | DL26M6065 | (nothing) | hard, standard |
-| 18
+| 008.jpg | GJ14M5482 | (nothing) | medium, commercial |
+| 009.jpg | WB05L6500 | WB60L6500 | hard, commercial |
+| 012.jpg | DL48K2820 | DL48Z2880 | hard, twowheeler |
+| 015.jpg | 27BH2645PW | 2H2451 | hard, bh |
+| 024.jpg | KA47ZZ9998 | KA47Z9998 | hard, commercial |
+| 027.jpg | MH47KW1534 | 1471534 | hard, twowheeler |
+| 030.jpg | 26BH6218XF | 2BH62188F | hard, bh |
+| 036.jpg | TN21VJ4917 | (nothing) | hard, standard |
+| 039.jpg | RJ12LC6095 | II21C6095 | hard, commercial |
+| 042.jpg | DL34T7868 | DL34T7668 | hard, twowheeler |
+| 045.jpg | 26BH8573JB | (nothing) | hard, bh |
+| 048.jpg | KA16H9729 | Q18 | hard, standard |
+| 057.jpg | KA30DD3824 | KA30PA824 | hard, twowheeler |
+| 060.jpg | 24BH5826FR | 24BH5826R | hard, bh |
+| 066.jpg | UP24MH9218 | 7 | hard, standard |
+| 069.jpg | TS49ZL6638 | TS49Z6638 | hard, commercial |
+| 072.jpg | DL38T5605 | DI85 | hard, twowheeler |
+| 075.jpg | 25BH1432XX | (nothing) | hard, bh |
+| 078.jpg | TN27S4817 | (nothing) | hard, standard |
+| 084.jpg | WB41Y9763 | WR41Y9763 | hard, commercial |
+| 096.jpg | WB31VW6382 | (nothing) | hard, standard |
+| 099.jpg | WB28Z4352 | WB22Z4352 | hard, commercial |
+| 105.jpg | 27BH7005MV | (nothing) | hard, bh |
+| 111.jpg | MH31BM8709 | ML21 | hard, standard |
+| 114.jpg | UP10M4731 | UP10DM4731 | hard, commercial |
+| 120.jpg | 26BH6417BT | 2BH64178 | hard, bh |
+| 123.jpg | KA20W7630 | KA23MW7630 | hard, standard |
+| 132.jpg | RJ08FK2445 | MH08FJH445 | hard, twowheeler |
+| 133.jpg | 24BH6557SM | 24BH6575M | easy, bh |
+| 134.jpg | 22BH1093DM | 22BH0930MM | medium, bh |
+| 135.jpg | 21BH6845WS | HRPH45 | hard, bh |
+| 138.jpg | TN27G3807 | (nothing) | hard, standard |
+| 141.jpg | GJ05H8086 | GJ55H8086 | hard, standard |
+| 146.jpg | WB04DR6244 | MB04DR244 | medium, twowheeler |
+| 150.jpg | 25BH4639YX | 25BH4639K | hard, bh |
+| 159.jpg | KA15J6721 | KA15I6721 | hard, commercial |
+| 162.jpg | DL39SE4154 | DL39S154 | hard, twowheeler |
+| 165.jpg | 23BH1983AF | 23BH1983A | hard, bh |
+| 168.jpg | RJ31L7394 | (nothing) | hard, standard |
+| 171.jpg | MH03D1282 | (nothing) | hard, standard |
+| 177.jpg | TN08BL2317 | TN08BL3317 | hard, twowheeler |
+| 192.jpg | RJ18P9298 | RJ18J298 | hard, twowheeler |
+| 195.jpg | 27BH2340NT | 27BH2340TN | hard, bh |
+| 207.jpg | MH32Z7245 | MH3 | hard, twowheeler |
+| 208.jpg | 27BH5368UP | 27BH5368P | easy, bh |
+| 210.jpg | 23BH7074JY | 23BH7074Y | hard, bh |
+| 213.jpg | TS22PL9672 | MH2BA9472J | hard, standard |
+| 216.jpg | RJ14S9501 | RU14S9501 | hard, standard |
+| 222.jpg | KA01J5402 | KA01I5402 | hard, twowheeler |
+| 224.jpg | 22BH5087YV | 22BH5087Y | medium, bh |
+| 225.jpg | 26BH6099YS | (nothing) | hard, bh |
+| 231.jpg | DL07G6125 | 0 | hard, standard |
+| 237.jpg | MH20ZP2175 | MH20P2175 | hard, twowheeler |
+| 240.jpg | 24BH1905GR | 24BH19050R | hard, bh |
+| 243.jpg | RJ28W9333 | RJ28UW9333 | hard, standard |
+| 248.jpg | KA08HV9110 | (nothing) | medium, commercial |
+| 250.jpg | TN02HG6508 | TN02H6658 | easy, twowheeler |
+| 258.jpg | RJ16G5380 | RJ16G5380D | hard, standard |
+| 261.jpg | MH39M5152 | (nothing) | hard, standard |
+| 264.jpg | TS15MK4733 | TH18BK4732 | hard, commercial |
+| 270.jpg | 24BH8950VC | D6MHMKK | hard, bh |
+| 273.jpg | KL43P5414 | KA43P5414 | hard, standard |
+| 275.jpg | WB42YJ1713 | WB42V1713 | medium, standard |
+| 279.jpg | DL06KD2164 | DL16KD2164 | hard, commercial |
+| 282.jpg | TS20WR1214 | TS20MTS234 | hard, twowheeler |
+| 283.jpg | 25BH5063HE | 25BH5063E | easy, bh |
+| 285.jpg | 22BH4900BJ | 2H49008J | hard, bh |
+| 294.jpg | TN30M6720 | TN30DH6720 | hard, commercial |
+| 297.jpg | KL48KX8120 | KL48XMZ0 | hard, twowheeler |
+| 298.jpg | 23BH9862SJ | 23BH9862J | easy, bh |
+| 300.jpg | 26BH3470EU | 2BH3700 | hard, bh |
 
-## Runs, in order
-All on the same 300 images, with the bar fixed in advance. Each change was a change to the engine's setup, never to the bar.
+## Tuning set (seed 4): for comparison
 
-| Run | Setup | Easy and medium | Hard |
-|-----|-------|-----------------|------|
-| 1 | fast-alpr defaults (detector `yolo-v9-t-384`, OCR `cct-xs-v2-global-model`) | 20.0% | 7.0% |
-| 2 | + the detector box widened by 12% on each side before reading (the tight box cost first and last characters) | 36.5% | 9.0% |
-| 3 | + Indian format correction (O/0, I/1, state code snapped to a valid one; `services/reader/indian.py`) | 46.5% | 12.0% |
-| 4 | + larger OCR model `cct-s-v2-global-model` (chosen on a 40-image easy subset: 25/40 against 19/40; the `global-plates-mobile-vit-v2-model` read 0/40, the v1 models 6 to 7/40) | 51.5% | 11.0% |
+| Result | Rate | Bar | |
+|--------|------|-----|---|
+| Easy and medium | 94.0% (188/200) | 90% | met |
+| Hard | 36.0% (36/100) | 75% | not met |
 
-Run 4 is the engine that ships. Tuning stopped there: the remaining misses are mostly a dropped first or last
-character and letters the model has not seen in this font, and chasing the bar further on synthetic images would
-tune to the generator rather than to plates.
+Reading time per image on this machine (CPU only): median 2672 ms, p95 6897 ms
+(NFR-2 asks for p95 under 4 s).
+
+By difficulty
+
+| Tier | Exact | Rate |
+|------|-------|------|
+| easy | 98/100 | 98% |
+| hard | 36/100 | 36% |
+| medium | 90/100 | 90% |
+
+By plate style
+
+| Style | Exact | Rate |
+|-------|-------|------|
+| bh | 34/60 | 57% |
+| commercial | 50/60 | 83% |
+| standard | 95/120 | 79% |
+| twowheeler | 45/60 | 75% |
+
+By effect (an image can have several)
+
+| Effect | Exact | Rate |
+|--------|-------|------|
+| blur | 90/100 | 90% |
+| dirt | 22/53 | 42% |
+| glare | 14/47 | 30% |
+| heavy-blur | 15/51 | 29% |
+| night | 21/49 | 43% |
+| noise | 90/100 | 90% |
+| slight-blur | 98/100 | 98% |
+
+## How the engine got here
+The bar was fixed first. Everything below changed the engine's setup, never the bar. The order is the order things
+happened, mistakes included.
+
+1. **First measurements were unfair, and withdrawn.** The first four runs (global OCR model alone, then a wider
+   detector box, then Indian format correction, then a larger global model) scored 20.0%, 36.5%, 46.5% and 51.5% on
+   easy and medium images and 7% to 12% on hard ones. While investigating why BH-series plates scored 7%, the images
+   turned out to be wrong: **the generator drew 10-character plates wider than the plate, so the last character was cut
+   off.** Those numbers are not valid and are not used anywhere. The generator now shrinks the text to fit.
+2. **Re-measured on corrected images** (every fourth image of the tuning set, 75 images): the global model alone, with
+   the wider box and the format correction, scored 96% on easy and medium and 16% on hard.
+3. **Other engines were looked for** (web search, then tried): RapidOCR (PaddleOCR models through ONNX, Apache-2.0)
+   read fewer plates than the global model on a 40-image check. **Awiros-ANPR-OCR** (Apache-2.0 on its model card; a
+   PP-OCRv5 recogniser fine-tuned for Indian plates) did better on hard images, so it was added as the main reader with
+   the global model as a second opinion, over three crop widths with a vote and a preference for plate-shaped text:
+   94% on easy and medium, 32% on hard.
+4. **Contrast enhancement was tried for night and glare and dropped:** no gain, and slower. The hard images hide
+   characters behind a glare band or dirt, which no enhancement can bring back.
+5. **Speed:** reading the first crop alone and adding two more only when the answer is not clearly right brought the
+   median from 1.7 s to 0.7 s and the 95th percentile from 5.2 s to 2.9 s, with the same accuracy.
+6. **Then the setup was frozen** and measured once on a new set of images (seed 99) that nothing was tuned on. That set
+   decides the verdict above.
+7. **Speed on a quiet machine** (50 held-out images, nothing else running): median 0.8 s, 95th percentile 4.2 s. The
+   timings in the tables above were taken while other work was using the processor, so they are higher. The
+   95th percentile is just over the 4 s target in NFR-2 on this laptop CPU (hard images trigger the second pass);
+   demo hardware is still to be measured. The app waits up to 6 s for the reader and then says to type the plate.
+
+A review of the first version also found that the format-correction layer could rewrite a correct Delhi-style plate
+such as `DL1SAB1234` into a different valid-looking one. It now leaves any text that already has a valid plate shape
+alone (apart from snapping a state code that does not exist), and `TG` (Telangana) was added.
 
 ## Limits
-Synthetic images are cleaner and more regular than guard-phone photos: a flat drawn car back, one font, no motion
-blur from a moving car, no dirt texture, no foreign plates. These numbers say the pipeline works and show which
-effects hurt most. They do not predict accuracy on real plates in India. The engine's models were not trained on this
-generator's font, and its published models are global, not Indian-specific (see `docs/data-sources.md`).
+- Synthetic images are cleaner and more regular than guard-phone photos: a flat drawn car back, one font, no motion
+  blur from a moving car, no dirt texture, no foreign plates. All 300 images are 1280 by 960 with the plate 260 to 430 px
+  wide. A phone photo from further away gives a much smaller plate, and the script does not test that.
+- The script calls the engine directly; it does not go through the app's upload checks or the phone's resize.
+- "Hard" images hide characters behind a glare band or dirt blobs. A reader cannot read what is covered, so the hard
+  figure measures how well it guesses around occlusion, not how well it reads.
+- The Indian-format layer (`services/reader/indian.py`) matches the shapes the generator makes (two-letter state, one
+  or two series letters, four final digits); real plates also include other shapes. It leaves a text that already has a
+  valid shape alone, apart from snapping an impossible state code.
+- These numbers say the pipeline works and which effects hurt most. They do not predict accuracy on real plates in
+  India. The Awiros model's own report (98.4% on its held-out Indian plates) is the authors' figure, not ours.

@@ -31,7 +31,8 @@
     "worker": "node --env-file=.env --import tsx apps/worker/src/main.ts",
     "reader": "node tools/py.mjs services/reader/server.py",
     "reader:test": "node tools/py.mjs -m unittest discover -s services/reader -p test_*.py",
-    "reader:accuracy": "node tools/py.mjs tools/plates/generate.py --out .local/plates --count 300 --seed 4 && node tools/py.mjs tools/plates/accuracy.py --images .local/plates --out docs/reader-accuracy.md"
+    "reader:accuracy": "node tools/py.mjs tools/plates/generate.py --out .local/plates --count 300 --seed 4 && node tools/py.mjs tools/plates/generate.py --out .local/plates-heldout --count 300 --seed 99 && node tools/py.mjs tools/plates/accuracy.py --heldout .local/plates-heldout --tuning .local/plates --out docs/reader-accuracy.md",
+    "reader:models": "node tools/py.mjs services/reader/fetch_models.py"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

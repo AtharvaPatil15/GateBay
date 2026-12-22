@@ -69,8 +69,32 @@ describe('encrypted file store', () => {
       await expect(store.put(k, Buffer.from('x'))).rejects.toThrow('bad_image_key');
   });
 
-  it('deleting something that is not there is fine', async () => {
-    await expect(store.delete(newKey())).resolves.toBeUndefined();
+  it('deleting says whether there was a file, and a missing one is not an error', async () => {
+    const k = newKey();
+    await store.put(k, Buffer.from('x'));
+    expect(await store.delete(k)).toBe(true);
+    expect(await store.delete(k)).toBe(false);
+  });
+
+  it('refuses a file that is too short to hold its header', async () => {
+    const k = newKey();
+    await store.put(k, Buffer.from('x'));
+    await writeFile(join(dir, ...k.split('/')), Buffer.alloc(10));
+    await expect(store.get(k)).rejects.toThrow('image_file_truncated');
+  });
+
+  it('a relative folder means the same place for every process started from one npm run', async () => {
+    const before = process.env.INIT_CWD;
+    process.env.INIT_CWD = dir;
+    try {
+      const rel = new EncryptedFileStore('rel-images', SECRET);
+      const k = newKey();
+      await rel.put(k, Buffer.from('where am i'));
+      expect((await readFile(join(dir, 'rel-images', ...k.split('/')))).length).toBeGreaterThan(0);
+    } finally {
+      if (before === undefined) delete process.env.INIT_CWD;
+      else process.env.INIT_CWD = before;
+    }
   });
 });
 
@@ -93,7 +117,8 @@ describe('photo retention job', () => {
     const noObject = await plateRead('-1 minute', false);
     const r = await retentionImages(db, store);
     expect(r.failed).toBe(0);
-    expect(r.deleted).toBeGreaterThanOrEqual(2);
+    expect(r.deleted).toBeGreaterThanOrEqual(1);
+    expect(r.missing).toBeGreaterThanOrEqual(1); // the row with no file on disk is reported, then cleared
 
     const rows = await admin.query(
       'SELECT id, image_key, text_confirmed FROM plate_read WHERE id = ANY($1)',
@@ -106,6 +131,25 @@ describe('photo retention job', () => {
     expect(by[later.id].image_key).toBe(later.k);
     await expect(store.get(due.k)).rejects.toThrow();
     expect((await store.get(later.k)).toString()).toBe('photo');
+  });
+
+  it('a row that cannot be deleted does not stop the others, and is reported', async () => {
+    const bad = randomUUID();
+    await admin.query(
+      `INSERT INTO plate_read (id, building_id, image_key, delete_after) VALUES ($1,$2,'not-a-valid-key', now() - interval '10 days')`,
+      [bad, ID.buildingA],
+    );
+    const good = await plateRead('-1 hour', true);
+    const r = await retentionImages(db, store);
+    expect(r.failed).toBe(1);
+    expect(r.deleted).toBeGreaterThanOrEqual(1);
+    const rows = await admin.query('SELECT id, image_key FROM plate_read WHERE id = ANY($1)', [
+      [bad, good.id],
+    ]);
+    const by = Object.fromEntries(rows.rows.map((x) => [x.id, x.image_key]));
+    expect(by[good.id]).toBeNull();
+    expect(by[bad]).toBe('not-a-valid-key');
+    await admin.query('DELETE FROM plate_read WHERE id=$1', [bad]);
   });
 
   it('the web role can annotate a read but cannot delete one or move its delete date', async () => {

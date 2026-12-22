@@ -5,7 +5,7 @@ India), so it confuses O with 0, I with 1 and so on. Indian plates have a fixed 
   standard   SS DD L{1,2} DDDD     state code, district number, series letters, four digits (9 or 10 characters)
   BH series  DD BH DDDD L{1,2}     year, BH, four digits, one or two letters
 
-Only texts of 9 or 10 characters are corrected (shorter ones lost a character; guessing it would be inventing).
+Only texts of 9 or 10 characters that are not already a valid plate shape are corrected (shorter ones lost a character; guessing it would be inventing).
 The first two letters are snapped to a valid state or union territory code when exactly one valid code differs by a
 single letter.
 """
@@ -14,6 +14,7 @@ STATES = {
     "AN", "AP", "AR", "AS", "BR", "CG", "CH", "DD", "DL", "DN", "GA", "GJ", "HP", "HR", "JH", "JK", "KA", "KL",
     "LA", "LD", "MH", "ML", "MN", "MP", "MZ", "NL", "OD", "OR", "PB", "PY", "RJ", "SK", "TN", "TR", "TS", "UK",
     "UP", "WB",
+    "TG",
 }
 TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8", "G": "6"}
 TO_LETTER = {"0": "O", "1": "I", "2": "Z", "5": "S", "8": "B", "6": "G", "4": "A"}
@@ -42,8 +43,27 @@ def _state(two: str) -> str:
     return near[0] if len(near) == 1 else two
 
 
+import re
+
+# Shapes of a plate as issued: state, district, series letters, four digits; or the BH series.
+STRICT = re.compile(r"^(?:[A-Z]{2}\d{2}[A-Z]{1,2}\d{4}|\d{2}BH\d{4}[A-Z]{1,2})$")
+# Older and special plates: one-digit district (Delhi style `DL1SAB1234`), up to three letters, shorter numbers.
+LOOSE = re.compile(r"^[A-Z]{2}\d{1,2}[A-Z]{1,3}\d{1,4}$")
+
+
+def is_strict(text: str) -> bool:
+    return bool(STRICT.match(text))
+
+
 def fix(text: str) -> str:
+    """Repairs look-alike characters. A text that already has a valid plate shape keeps its digits and letters; only
+    a state code that does not exist is snapped to a close one."""
     t = "".join(ch for ch in text.upper() if ch.isalnum())
+    if t[2:4] == "BH" and STRICT.match(t):
+        return t
+    if LOOSE.match(t) or STRICT.match(t):
+        # Already shaped like a plate: only a state code that does not exist is repaired.
+        return _state(t[:2]) + t[2:]
     if len(t) not in (9, 10):
         return t
     if t[2:4] == "BH" or (t[2] == "8" and t[3] == "H"):

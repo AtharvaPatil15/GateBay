@@ -248,17 +248,24 @@ export function GateApp(props: {
     setShown(null);
     setBusy(true);
     try {
-      const body = await shrink(file);
+      let body: Blob;
+      try {
+        body = await shrink(file);
+      } catch {
+        throw new Error('image_unreadable');
+      }
       const res = await fetch('/api/plates/read', {
         method: 'POST',
         headers: { 'content-type': 'image/jpeg', 'x-csrf': csrf },
         body,
+      }).catch(() => {
+        throw Object.assign(new Error('network'), { api: true });
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
       const r = json as PhotoRead;
-      setPhotoId(r.plateReadId);
       const top = r.candidates[0];
+      setPhotoId(r.status === 'ok' ? r.plateReadId : null);
       if (r.status === 'ok' && top) {
         setPlate(top.text);
         setMsg({
@@ -267,7 +274,7 @@ export function GateApp(props: {
         });
       } else setMsg({ text: L(r.status === 'none' ? 'photoNone' : 'photoDown'), kind: 'ok' });
     } catch (err) {
-      const code = (err as { api?: boolean }).api ? (err as Error).message : 'image_unreadable';
+      const code = (err as Error).message;
       setMsg({ text: errText(code), kind: 'err' });
     } finally {
       if (fileInput.current) fileInput.current.value = '';
@@ -554,6 +561,7 @@ export function GateApp(props: {
         <button
           type="button"
           className="btn big"
+          style={{ width: '100%' }}
           disabled={busy || !online}
           onClick={() => fileInput.current?.click()}
         >

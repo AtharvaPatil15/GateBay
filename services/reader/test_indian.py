@@ -1,6 +1,6 @@
 import unittest
 
-from indian import fix
+from indian import fix, is_strict
 
 
 class Fix(unittest.TestCase):
@@ -24,6 +24,17 @@ class Fix(unittest.TestCase):
 
     def test_unknown_state_stays(self):
         self.assertEqual(fix("XX12AB1234"), "XX12AB1234")
+
+    def test_valid_shapes_are_never_rewritten(self):
+        # One-digit district (Delhi style): the S is a series letter, not a 5.
+        self.assertEqual(fix("DL1SAB1234"), "DL1SAB1234")
+        self.assertEqual(fix("TG09AB1234"), "TG09AB1234")
+
+    def test_strict_shape(self):
+        self.assertTrue(is_strict("MH12AB1234"))
+        self.assertTrue(is_strict("22BH1234AA"))
+        self.assertFalse(is_strict("MH12AB123"))
+        self.assertFalse(is_strict("DL1SAB1234"))
 
     def test_clean_plate_unchanged(self):
         self.assertEqual(fix("MH12AB1234"), "MH12AB1234")

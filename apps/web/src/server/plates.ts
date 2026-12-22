@@ -1,8 +1,9 @@
 import { imageKey, type Db, type ImageStore } from '@gatebay/db';
-import { forbidden, invalid, normalisePlate } from '@gatebay/shared';
+import { AppError, forbidden, invalid, normalisePlate } from '@gatebay/shared';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
+import { MemoryThrottle } from './throttle';
 import { prepareImage } from './reader/image';
 import { ReaderUnavailable, type PlateCandidate, type PlateReader } from './reader';
 
@@ -21,6 +22,10 @@ export type ReadResult =
  * separately, and only the confirmed text is ever sent to the gate lookup.
  */
 export class PlateService {
+  // Each photo costs a decode, a file write and a reader run: 20 a minute per user, 120 a minute per building.
+  private readonly perUser = new MemoryThrottle(20, 60_000);
+  private readonly perBuilding = new MemoryThrottle(120, 60_000);
+
   constructor(
     private readonly db: Db,
     private readonly store: ImageStore,
@@ -30,6 +35,12 @@ export class PlateService {
   async read(auth: AuthContext, upload: Buffer): Promise<ReadResult> {
     if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
       throw forbidden();
+    const uk = `u:${auth.userId}`;
+    const bk = `b:${auth.buildingId}`;
+    if (this.perUser.blocked(uk) || this.perBuilding.blocked(bk))
+      throw new AppError('rate_limited', 429);
+    this.perUser.fail(uk);
+    this.perBuilding.fail(bk);
     const image = await prepareImage(upload);
     const id = randomUUID();
     const key = imageKey(auth.buildingId, id);

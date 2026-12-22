@@ -117,6 +117,27 @@ describe('reading a photo', () => {
   });
 });
 
+describe('limits and isolation', () => {
+  it('too many photos in a minute from one guard are refused', async () => {
+    answer = async () => [];
+    const own = new PlateService(f.db, new EncryptedFileStore(dir, f.config.APP_SECRET), reader);
+    const img = await photo(64, 64);
+    for (let i = 0; i < 20; i++) await own.read(guard, img);
+    await rejects(own.read(guard, img), 'rate_limited');
+  });
+
+  it("another building's manager cannot confirm a read it cannot see", async () => {
+    answer = async () => [{ text: 'MH12AB1234', confidence: 0.6 }];
+    const r = await plates.read(guard, await photo());
+    const other = (await signIn(f, 'mgr.b@example.com')).ctx;
+    await plates.confirm(other, r.plateReadId, 'MH12AB9999');
+    const row = (
+      await f.admin.query('SELECT text_confirmed FROM plate_read WHERE id=$1', [r.plateReadId])
+    ).rows[0];
+    expect(row.text_confirmed).toBeNull();
+  });
+});
+
 describe('image checks', () => {
   it('refuses a file by its content, not its name or declared type', async () => {
     await rejects(prepareImage(Buffer.from('<html>not a picture</html>')), 'invalid_image_type');
