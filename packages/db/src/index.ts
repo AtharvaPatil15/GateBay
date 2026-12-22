@@ -1,6 +1,7 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '../../../db/generated/client';
 import { anonymousApi, type AnonymousApi } from './anonymous';
+import { demoApi, type DemoApi } from './demo';
 
 /**
  * Tenant context for one database call (doc 03 section 3.2).
@@ -24,6 +25,8 @@ export interface Db {
   withContext<T>(ctx: TenantContext, fn: (tx: Tx) => Promise<T>): Promise<T>;
   /** The few lookups that must run before any context exists (login, cookie, token links). Definer functions only. */
   anonymous: AnonymousApi;
+  /** Demo sandboxes: create, who-is-who in my sandbox, outbox. Definer functions only. */
+  demo: DemoApi;
   disconnect(): Promise<void>;
 }
 
@@ -85,6 +88,7 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
         return fn(tx);
       }),
     anonymous: anonymousApi(base),
+    demo: demoApi(base),
     disconnect: () => base.$disconnect(),
   };
 }
@@ -99,3 +103,10 @@ export {
   type Recipient,
   type Transport,
 } from './notify';
+export {
+  expireSandboxes,
+  type DemoApi,
+  type DemoCaps,
+  type DemoTarget,
+  type OutboxRow,
+} from './demo';

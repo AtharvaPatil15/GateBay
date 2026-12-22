@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { AuthContext } from '../../server/auth/types';
 import { services } from '../../server/container';
 import { logoutAction } from '../actions';
+import { DemoBar } from '../demo/DemoBar';
 import { RailToggle } from './RailToggle';
 
 const ICONS = {
@@ -175,6 +176,7 @@ export async function Shell(props: {
         </div>
       </aside>
       <main>
+        <DemoBar auth={auth} />
         <header className="top">
           <div className="title">
             <h1>{props.title}</h1>

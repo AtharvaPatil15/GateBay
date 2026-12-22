@@ -1,0 +1,348 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EncryptedFileStore, createDb, expireSandboxes, imageKey } from '@gatebay/db';
+import { DemoService, POW_BITS } from '../src/server/demo';
+import { setup, env, ID, type Fixture } from './helpers';
+
+let fx: Fixture;
+let demo: DemoService;
+let dir: string;
+let store: EncryptedFileStore;
+const worker = createDb(env('DATABASE_URL_WORKER'), { poolMax: 2 });
+const made: string[] = [];
+
+/** Spends the work the entry check asks for, the way the browser does. */
+function solve(challenge: string): string {
+  for (let n = 0; ; n++) {
+    const nonce = n.toString(36);
+    const h = createHash('sha256').update(`${challenge}:${nonce}`).digest();
+    let ok = true;
+    for (let i = 0; i < POW_BITS; i++)
+      if ((h[i >> 3]! >> (7 - (i & 7))) & 1) {
+        ok = false;
+        break;
+      }
+    if (ok) return nonce;
+  }
+}
+const entry = (ip = '203.0.113.7') => {
+  const c = demo.challenge().challenge;
+  return { challenge: c, nonce: solve(c), ip };
+};
+
+beforeAll(async () => {
+  fx = await setup();
+  demo = new DemoService(fx.db, fx.auth, {
+    ...fx.config,
+    DEMO_MODE: 'true',
+    DEMO_PER_BUCKET: 2,
+    DEMO_PER_BUCKET_HOUR: 2,
+  });
+  dir = await mkdtemp(join(tmpdir(), 'gatebay-demo-'));
+  store = new EncryptedFileStore(dir, fx.config.APP_SECRET);
+});
+afterAll(async () => {
+  await fx.admin
+    .query('DELETE FROM sandbox WHERE created_ip_bucket LIKE $1', ['%'])
+    .catch(() => undefined);
+  await worker.disconnect();
+  await fx.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+async function start(ip?: string) {
+  const r = await demo.start(entry(ip));
+  const a = await fx.auth.authenticate(r.token);
+  expect(a).not.toBeNull();
+  made.push(a!.buildingId!);
+  return { r, a: a! };
+}
+
+describe('entry check', () => {
+  it('accepts solved work once, and refuses reuse, a wrong answer, and a tampered or missing challenge', async () => {
+    const e = entry('198.51.100.1');
+    await demo.start(e);
+    await expect(demo.start(e)).rejects.toMatchObject({ code: 'demo_check_failed' });
+    const c = demo.challenge().challenge;
+    await expect(
+      demo.start({ challenge: c, nonce: 'definitely-not', ip: '198.51.100.2' }),
+    ).rejects.toMatchObject({
+      code: 'demo_check_failed',
+    });
+    const t = demo.challenge().challenge.replace(/.$/, (x) => (x === 'a' ? 'b' : 'a'));
+    await expect(
+      demo.start({ challenge: t, nonce: solve(t), ip: '198.51.100.3' }),
+    ).rejects.toMatchObject({
+      code: 'demo_check_failed',
+    });
+    await expect(demo.start({ ip: '198.51.100.4' })).rejects.toMatchObject({
+      code: 'demo_check_failed',
+    });
+  });
+
+  it('an owner invitation skips the work, a forged or expired one does not', async () => {
+    const good = DemoService.makeInvite(fx.config.APP_SECRET, 1);
+    await demo.start({ invite: good, ip: '198.51.100.9' });
+    const forged = DemoService.makeInvite('another secret that is long enough 0123456789', 1);
+    await expect(demo.start({ invite: forged, ip: '198.51.100.9' })).rejects.toMatchObject({
+      code: 'demo_check_failed',
+    });
+    const old = DemoService.makeInvite(fx.config.APP_SECRET, -1);
+    await expect(demo.start({ invite: old, ip: '198.51.100.9' })).rejects.toMatchObject({
+      code: 'demo_check_failed',
+    });
+  });
+
+  it('is off unless demo mode is on', async () => {
+    const off = new DemoService(fx.db, fx.auth, { ...fx.config, DEMO_MODE: 'false' });
+    await expect(off.start({ ip: '198.51.100.5' })).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('a new sandbox', () => {
+  it('is a seeded building the visitor enters as the guard, with no passwords and no second step', async () => {
+    const { a } = await start('192.0.2.10');
+    expect(a.role).toBe('guard');
+    expect(a.sandbox).toBe(true);
+    expect(a.deviceId).not.toBeNull();
+    const { rows } = await fx.admin.query(
+      `SELECT count(*)::int AS users, count(password_hash)::int AS hashed, bool_or(mfa_enabled) AS mfa
+         FROM "user" WHERE sandbox_id = (SELECT o.sandbox_id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = $1)`,
+      [a.buildingId],
+    );
+    expect(rows[0].users).toBe(1 + 2 + 5);
+    expect(rows[0].hashed).toBe(0);
+    expect(rows[0].mfa).toBe(false);
+    const v = await fx.admin.query(
+      `SELECT plate_norm FROM vehicle WHERE building_id = $1 AND plate_norm = ANY($2)`,
+      [a.buildingId, ['KA47K7489', 'GJ18X4169', 'TS26VD1663', 'WB05LN5588']],
+    );
+    expect(v.rowCount).toBe(4); // the four known-car samples
+    const unknown = await fx.admin.query(
+      `SELECT 1 FROM vehicle WHERE building_id = $1 AND plate_norm = ANY($2)`,
+      [a.buildingId, ['DL21F9097', 'TN12K5309']],
+    );
+    expect(unknown.rowCount).toBe(0);
+  });
+
+  it('gives two visitors separate buildings and different people', async () => {
+    const x = await start('192.0.2.20');
+    const y = await start('192.0.2.21');
+    expect(x.a.buildingId).not.toBe(y.a.buildingId);
+    const { rows } = await fx.admin.query(
+      `SELECT count(DISTINCT email)::int AS n FROM "user" WHERE sandbox_id IS NOT NULL AND created_at > now() - interval '5 minutes'`,
+    );
+    expect(rows[0].n).toBeGreaterThanOrEqual(16);
+  });
+});
+
+describe('caps', () => {
+  it('limits sandboxes per address, but lets an invitation through', async () => {
+    const ip = '192.0.2.30';
+    await start(ip);
+    await start(ip);
+    await expect(demo.start(entry(ip))).rejects.toMatchObject({ code: 'demo_limit', status: 429 });
+    // IPv6 addresses in the same /64 share a bucket.
+    await start('2001:db8:1:1:aaaa::1');
+    await start('2001:db8:1:1:bbbb::2');
+    await expect(demo.start(entry('2001:db8:1:1::99'))).rejects.toMatchObject({
+      code: 'demo_limit',
+    });
+    const inv = await demo.start({ invite: DemoService.makeInvite(fx.config.APP_SECRET, 1), ip });
+    expect(inv.token.length).toBeGreaterThan(20);
+  });
+
+  it('stops at the global cap, keeping a reserve for invitations', async () => {
+    const { rows } = await fx.admin.query(
+      `SELECT count(*)::int AS n FROM sandbox WHERE hard_expires_at > now()`,
+    );
+    const n = rows[0].n as number;
+    const tight = new DemoService(fx.db, fx.auth, {
+      ...fx.config,
+      DEMO_MODE: 'true',
+      DEMO_MAX_SANDBOXES: n + 1,
+      DEMO_RESERVED: 1,
+      DEMO_PER_BUCKET: 50,
+      DEMO_PER_BUCKET_HOUR: 50,
+    });
+    const c = tight.challenge().challenge;
+    await expect(
+      tight.start({ challenge: c, nonce: solve(c), ip: '192.0.2.40' }),
+    ).rejects.toMatchObject({
+      code: 'demo_full',
+      status: 503,
+    });
+    const inv = await tight.start({
+      invite: DemoService.makeInvite(fx.config.APP_SECRET, 1),
+      ip: '192.0.2.40',
+    });
+    expect(inv.token.length).toBeGreaterThan(20);
+  });
+});
+
+describe('role switching', () => {
+  it('moves between the three people of the visitor\u2019s own sandbox and ends the old session', async () => {
+    const { a } = await start('192.0.2.50');
+    const admin = await demo.switchRole(a, 'company_admin');
+    const aAdmin = (await fx.auth.authenticate(admin.token))!;
+    expect(aAdmin.role).toBe('company_admin');
+    expect(aAdmin.buildingId).toBe(a.buildingId);
+    expect(aAdmin.sandbox).toBe(true);
+    expect(
+      await fx.auth.authenticate((await fx.db.anonymous.resolveSession('x'), 'x'.repeat(30))),
+    ).toBeNull();
+    const mgr = await demo.switchRole(aAdmin, 'building_manager');
+    const aMgr = (await fx.auth.authenticate(mgr.token))!;
+    expect(aMgr.role).toBe('building_manager');
+    // the first guard session is no longer valid
+    const old = await fx.admin.query('SELECT revoked_at FROM session WHERE id = $1', [a.sessionId]);
+    expect(old.rows[0].revoked_at).not.toBeNull();
+    const back = await demo.switchRole(aMgr, 'guard');
+    expect((await fx.auth.authenticate(back.token))!.deviceId).toBe(a.deviceId);
+  });
+
+  it('refuses roles that are not on the list, and anyone who is not in a sandbox', async () => {
+    const { a } = await start('192.0.2.60');
+    await expect(demo.switchRole(a, 'platform_admin')).rejects.toBeTruthy();
+    await expect(demo.switchRole(a, "guard'; --")).rejects.toBeTruthy();
+    const real = { ...a, sandbox: false };
+    await expect(demo.switchRole(real, 'guard')).rejects.toMatchObject({ status: 403 });
+    // Claiming the flag does not help: the sandbox is read from the session in the database.
+    const fake = { ...a, sessionId: randomUUID(), sandbox: true };
+    await expect(demo.switchRole(fake, 'guard')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('never opens a real account without a password', async () => {
+    const mgr = await fx.admin.query(`SELECT email FROM "user" WHERE id = $1`, [ID.mgrA]);
+    await expect(fx.auth.startDemoSession(mgr.rows[0].email, null, null)).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(fx.auth.startDemoSession('nobody@example.com', null, null)).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+});
+
+describe('outbox', () => {
+  it('shows only the caller\u2019s own sandbox messages', async () => {
+    const x = await start('192.0.2.70');
+    const y = await start('192.0.2.71');
+    await fx.admin.query(
+      `INSERT INTO notification (building_id, channel, template, recipient_address, body_rendered, status)
+       VALUES ($1,'EMAIL','approval_needed','someone@example.com','message for X','SUPPRESSED_DEMO')`,
+      [x.a.buildingId],
+    );
+    const ox = await demo.outbox(x.a.sessionId);
+    const oy = await demo.outbox(y.a.sessionId);
+    expect(ox.map((m) => m.body)).toContain('message for X');
+    expect(oy.map((m) => m.body)).not.toContain('message for X');
+    // a real (non-sandbox) session gets nothing
+    const mgrSession = randomUUID();
+    expect(await demo.outbox(mgrSession)).toEqual([]);
+  });
+});
+
+describe('expiry', () => {
+  it('deletes the photos first, then every row, and leaves nothing behind', async () => {
+    const { a } = await start('192.0.2.80');
+    const sb = (
+      await fx.admin.query(
+        `SELECT o.sandbox_id AS id, o.id AS org FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = $1`,
+        [a.buildingId],
+      )
+    ).rows[0];
+    // activity: a photo with a stored object, a message, a request would also hang off the building
+    const key = imageKey(a.buildingId!, randomUUID());
+    await store.put(key, Buffer.from('photo'));
+    await fx.admin.query(
+      `INSERT INTO plate_read (building_id, image_key, text_read, delete_after) VALUES ($1,$2,'KA47K7489', now() + interval '1 day')`,
+      [a.buildingId, key],
+    );
+    await fx.admin.query(
+      `INSERT INTO notification (building_id, channel, template, recipient_address, body_rendered) VALUES ($1,'EMAIL','t','x@example.com','hello')`,
+      [a.buildingId],
+    );
+    expect((await demo.outbox(a.sessionId)).length).toBe(1);
+    await fx.admin.query(
+      `UPDATE sandbox SET expires_at = now() - interval '1 minute' WHERE id = $1`,
+      [sb.id],
+    );
+
+    const r = await expireSandboxes(worker, store, env('DATABASE_URL_AUDIT_RETENTION'));
+    expect(r.deleted).toBeGreaterThanOrEqual(1);
+    expect(r.photos).toBeGreaterThanOrEqual(1);
+    await expect(stat(join(dir, ...key.split('/')))).rejects.toThrow();
+
+    // zero rows anywhere that refers to the sandbox, its organisation, building or people
+    const tables = await fx.admin.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name IN ('building_id','organisation_id','sandbox_id','user_id')`,
+    );
+    for (const t of tables.rows) {
+      const val =
+        t.column_name === 'building_id'
+          ? a.buildingId
+          : t.column_name === 'sandbox_id'
+            ? sb.id
+            : t.column_name === 'organisation_id'
+              ? sb.org
+              : null;
+      if (!val) continue;
+      const c = await fx.admin.query(
+        `SELECT count(*)::int AS n FROM "${t.table_name}" WHERE ${t.column_name} = $1`,
+        [val],
+      );
+      expect(`${t.table_name}.${t.column_name}=${c.rows[0].n}`).toBe(
+        `${t.table_name}.${t.column_name}=0`,
+      );
+    }
+    const u = await fx.admin.query(`SELECT count(*)::int AS n FROM "user" WHERE id = $1`, [
+      a.userId,
+    ]);
+    expect(u.rows[0].n).toBe(0);
+    const s = await fx.admin.query(`SELECT count(*)::int AS n FROM session WHERE id = $1`, [
+      a.sessionId,
+    ]);
+    expect(s.rows[0].n).toBe(0);
+  });
+
+  it('leaves a sandbox alone when a photo cannot be deleted, and tries again later', async () => {
+    const { a } = await start('192.0.2.90');
+    await fx.admin.query(
+      `INSERT INTO plate_read (building_id, image_key, delete_after) VALUES ($1,'not-a-valid-key', now() + interval '1 day')`,
+      [a.buildingId],
+    );
+    await fx.admin.query(
+      `UPDATE sandbox SET expires_at = now() - interval '1 minute' WHERE id = (SELECT o.sandbox_id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = $1)`,
+      [a.buildingId],
+    );
+    const r = await expireSandboxes(worker, store, env('DATABASE_URL_AUDIT_RETENTION'));
+    expect(r.failed).toBeGreaterThanOrEqual(1);
+    const still = await fx.admin.query(`SELECT count(*)::int AS n FROM building WHERE id = $1`, [
+      a.buildingId,
+    ]);
+    expect(still.rows[0].n).toBe(1);
+  });
+
+  it('keeps a sandbox that is still in use', async () => {
+    const { a } = await start('192.0.2.95');
+    await expireSandboxes(worker, store, env('DATABASE_URL_AUDIT_RETENTION'));
+    const still = await fx.admin.query(`SELECT count(*)::int AS n FROM building WHERE id = $1`, [
+      a.buildingId,
+    ]);
+    expect(still.rows[0].n).toBe(1);
+  });
+});
+
+describe('sample photos only', () => {
+  it('accepts the committed sample files and nothing else', async () => {
+    const { readFileSync } = await import('node:fs');
+    const sample = readFileSync('apps/web/public/demo-plates/sample-01.jpg');
+    expect(demo.isSample(sample)).toBe(true);
+    expect(demo.isSample(Buffer.concat([sample, Buffer.from([0])]))).toBe(false);
+    expect(demo.isSample(Buffer.from('not a picture'))).toBe(false);
+  });
+});

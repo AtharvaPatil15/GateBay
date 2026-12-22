@@ -62,6 +62,7 @@ Scope as revised by ADR-016 (read it first):
 - Sandbox creation with proof-of-work and invitation pool, role switcher, seed, expiry job (storage first, then rows), caps and rate limits, definer functions.
 - Outbox viewer, banner, guided tour, "architecture and docs" page.
 - **Done when:** a new visitor completes the unknown-car scenario in under 2 minutes in a usability check with 3 people; sandbox deletion leaves zero rows and zero stored objects. Demo sample images that need the reader are generated in Stage 4 (Stage 5 uses typed plates until then).
+- **Status:** built and tested; the three-person usability check is open (known issue 40). See ADR-019.
 
 ## Stage 6 · Hardening and independent review (M)
 - Security checklist in doc 05 completed; ZAP baseline; manual attack list.

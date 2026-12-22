@@ -3,6 +3,7 @@ import {
   createDb,
   dispatchDue,
   escalateAndExpire,
+  expireSandboxes,
   EncryptedFileStore,
   recomputeOccupancy,
   retentionImages,
@@ -25,11 +26,13 @@ if (!secret || secret.length < 32) {
   process.exit(1);
 }
 const images = new EncryptedFileStore(process.env.IMAGE_DIR ?? '.local/images', secret);
+const auditUrl = process.env.DATABASE_URL_AUDIT_RETENTION;
 const appUrl = process.env.APP_URL ?? 'http://localhost:3000';
 const TIMEOUTS_EVERY_MS = 15_000;
 const DISPATCH_EVERY_MS = 10_000;
 const AUTO_CLOSE_EVERY_MS = 10 * 60_000;
 const IMAGES_EVERY_MS = 3600_000;
+const SANDBOX_EVERY_MS = 10 * 60_000;
 const RECOMPUTE_EVERY_MS = 24 * 3600_000;
 
 async function guarded(name: string, fn: () => Promise<unknown>): Promise<void> {
@@ -45,6 +48,11 @@ async function guarded(name: string, fn: () => Promise<unknown>): Promise<void> 
 await guarded('recompute', () => recomputeOccupancy(db));
 await guarded('auto-close', () => autoCloseStale(db));
 await guarded('photos', () => retentionImages(db, images));
+const sandboxes = () =>
+  auditUrl
+    ? expireSandboxes(db, images, auditUrl)
+    : Promise.resolve('skipped: DATABASE_URL_AUDIT_RETENTION is not set');
+await guarded('sandboxes', sandboxes);
 const timers = [
   setInterval(
     () => void guarded('timeouts', () => escalateAndExpire(db, appUrl)),
@@ -53,6 +61,7 @@ const timers = [
   setInterval(() => void guarded('messages', () => dispatchDue(db)), DISPATCH_EVERY_MS),
   setInterval(() => void guarded('auto-close', () => autoCloseStale(db)), AUTO_CLOSE_EVERY_MS),
   setInterval(() => void guarded('photos', () => retentionImages(db, images)), IMAGES_EVERY_MS),
+  setInterval(() => void guarded('sandboxes', sandboxes), SANDBOX_EVERY_MS),
   setInterval(() => void guarded('recompute', () => recomputeOccupancy(db)), RECOMPUTE_EVERY_MS),
 ];
 

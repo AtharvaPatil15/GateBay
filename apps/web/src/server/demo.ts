@@ -1,0 +1,226 @@
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Db, DemoCaps, OutboxRow } from '@gatebay/db';
+import { AppError, forbidden, hmac, safeEqual } from '@gatebay/shared';
+import { generateTestWorld, type TestWorld } from '@gatebay/seed';
+import type { AuthService } from './auth/service';
+import type { Config } from './config';
+import samples from '../../public/demo-plates/labels.json';
+
+/** The wording a sandbox may put on a request, so the demo domain cannot carry text an attacker wrote (DEMO-9). */
+export const DEMO_PURPOSES = [
+  'Meeting',
+  'Delivery',
+  'Interview',
+  'Maintenance visit',
+  'Client visit',
+] as const;
+
+export const POW_BITS = 16;
+const POW_TTL_MS = 10 * 60_000;
+const SAMPLE_PLATES = 4; // the first four sample photos belong to registered cars; the rest are unknown cars
+
+function bitsOk(hash: Buffer, bits: number): boolean {
+  let left = bits;
+  for (const byte of hash) {
+    if (left <= 0) return true;
+    if (left >= 8) {
+      if (byte !== 0) return false;
+      left -= 8;
+    } else return byte >> (8 - left) === 0;
+  }
+  return left <= 0;
+}
+
+/** The part of a sandbox's life the visitor sees: a private building seeded with invented data. */
+export class DemoService {
+  private readonly used = new Map<string, number>();
+  constructor(
+    private readonly db: Db,
+    private readonly auth: AuthService,
+    private readonly cfg: Config,
+  ) {}
+
+  get enabled(): boolean {
+    return this.cfg.DEMO_MODE === 'true';
+  }
+  caps(): DemoCaps {
+    return {
+      globalCap: this.cfg.DEMO_MAX_SANDBOXES,
+      reserve: this.cfg.DEMO_RESERVED,
+      perBucket: this.cfg.DEMO_PER_BUCKET,
+      perBucketHour: this.cfg.DEMO_PER_BUCKET_HOUR,
+      idleHours: 24,
+      totalHours: 72,
+    };
+  }
+
+  // ------------------------------------------------------------ the entry check (a speed bump, not a lock)
+
+  /** A signed challenge the browser must spend a moment on before a sandbox is made. */
+  challenge(): { challenge: string; bits: number } {
+    const exp = Date.now() + POW_TTL_MS;
+    const rand = randomBytes(12).toString('base64url');
+    const sig = hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`);
+    return { challenge: `${exp}.${rand}.${sig}`, bits: POW_BITS };
+  }
+  private verifyWork(challenge: string, nonce: string): void {
+    const [exp, rand, sig] = challenge.split('.');
+    const now = Date.now();
+    if (!exp || !rand || !sig || !/^\d{1,16}$/.test(exp) || nonce.length > 40)
+      throw new AppError('demo_check_failed', 400);
+    if (!safeEqual(sig, hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`)) || Number(exp) < now)
+      throw new AppError('demo_check_failed', 400);
+    if (this.used.has(challenge)) throw new AppError('demo_check_failed', 400);
+    const h = createHash('sha256').update(`${challenge}:${nonce}`).digest();
+    if (!bitsOk(h, POW_BITS)) throw new AppError('demo_check_failed', 400);
+    for (const [k, v] of this.used) if (v < now) this.used.delete(k);
+    this.used.set(challenge, Number(exp));
+  }
+
+  // ------------------------------------------------------------ owner invitations (the reserved pool)
+
+  /** An invitation link token: expiry, random part, signature. Made by `npm run demo:invite`, never by the web. */
+  static makeInvite(secret: string, days: number): string {
+    const exp = Date.now() + days * 86_400_000;
+    const rand = randomBytes(9).toString('base64url');
+    return `${exp}.${rand}.${hmac(secret, `demo-invite:${exp}.${rand}`)}`;
+  }
+  private inviteOk(token: string | undefined): boolean {
+    if (!token) return false;
+    const [exp, rand, sig] = token.split('.');
+    if (!exp || !rand || !sig || !/^\d{1,16}$/.test(exp)) return false;
+    return (
+      Number(exp) > Date.now() &&
+      safeEqual(sig, hmac(this.cfg.APP_SECRET, `demo-invite:${exp}.${rand}`))
+    );
+  }
+
+  // ------------------------------------------------------------ making a sandbox
+
+  /** IPv4 as is, IPv6 grouped by its /64, then hashed. Undefined when no trustworthy address exists. */
+  bucketOf(ip: string | undefined): string | null {
+    if (!ip) return null;
+    const grouped = ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+    return hmac(this.cfg.APP_SECRET, `demo-bucket:${grouped}`).slice(0, 24);
+  }
+
+  /** Creates a sandbox and signs the visitor in as the guard. */
+  async start(input: {
+    challenge?: string;
+    nonce?: string;
+    invite?: string | undefined;
+    ip: string | undefined;
+  }): Promise<{ token: string; expiresAt: Date; role: string }> {
+    if (!this.enabled) throw new AppError('not_found', 404);
+    const invited = this.inviteOk(input.invite);
+    if (!invited) this.verifyWork(input.challenge ?? '', input.nonce ?? '');
+    const bucket = this.bucketOf(input.ip);
+    const caps = this.caps();
+    // Without a trustworthy address no per-client limit is possible; the global cap is then the backstop.
+    const useCaps = bucket
+      ? caps
+      : { ...caps, perBucket: caps.globalCap, perBucketHour: caps.globalCap };
+    const deviceKey = randomBytes(18).toString('base64url');
+    const { world, files } = this.buildWorld(randomInt(1, 2 ** 31 - 1));
+    void files;
+    const r = await this.db.demo.createSandbox(
+      bucket ?? 'untrusted',
+      { ...world, deviceKeyHmac: this.auth.deviceKeyHash(deviceKey) },
+      invited,
+      useCaps,
+    );
+    if (r.outcome === 'global_cap')
+      throw new AppError('demo_full', 503, 'The demo is full right now. Try again later.');
+    if (r.outcome === 'bucket_cap')
+      throw new AppError(
+        'demo_limit',
+        429,
+        'You already have the most demos this address may have.',
+      );
+    const guard = world.users.find((u) => u.role === 'guard');
+    if (!guard) throw new AppError('demo_failed', 500);
+    // The guard session needs the sandbox's tablet; ask for it the same way a role switch does.
+    const dev = await this.db.anonymous.authLookupUser(guard.email);
+    if (!dev?.isSandbox) throw forbidden('forbidden');
+    const target = await this.deviceFor(guard.email, world.building.id);
+    return this.auth.startDemoSession(guard.email, target, world.building.id);
+  }
+
+  private async deviceFor(_email: string, buildingId: string): Promise<string> {
+    const id = await this.db.demo.deviceOf(buildingId);
+    if (!id) throw new AppError('demo_failed', 500);
+    return id;
+  }
+
+  /** The sandbox data: the generated world with fresh ids and addresses, and the sample photo plates registered. */
+  buildWorld(seed: number): { world: TestWorld & Record<string, unknown>; files: string[] } {
+    const base = generateTestWorld(seed, { companies: 5, vehicles: 40 });
+    const tag = randomBytes(4).toString('hex');
+    const ids = new Map<string, string>();
+    let json = JSON.stringify(base).replace(
+      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
+      (m) => {
+        if (!ids.has(m)) ids.set(m, randomUUID());
+        return ids.get(m)!;
+      },
+    );
+    json = json.replace(/@example\.com/g, `.${tag}@example.com`);
+    const world = JSON.parse(json) as TestWorld;
+    const taken = new Set(world.vehicles.map((v) => v.plate));
+    const labels = samples as { file: string; text: string }[];
+    labels.slice(0, SAMPLE_PLATES).forEach((l, i) => {
+      const v = world.vehicles[i + 2]; // skip the two companies built to be at and over their limit
+      if (!v || taken.has(l.text)) return;
+      taken.delete(v.plate);
+      taken.add(l.text);
+      v.plate = l.text;
+      v.active = true;
+      v.validUntil = null;
+    });
+    // An unknown-car sample must not collide with a registered plate in this world.
+    const files = labels.map((l) => l.file);
+    return { world: world as TestWorld & Record<string, unknown>, files };
+  }
+
+  // ------------------------------------------------------------ in the sandbox
+
+  private sampleHashes: Set<string> | null = null;
+  /**
+   * In a sandbox only the twelve built-in photos may be read (doc 06 section 5), so nobody can use the demo to
+   * store pictures of their own. A photo is a sample when its bytes are exactly one of the committed files.
+   */
+  isSample(bytes: Buffer): boolean {
+    if (!this.sampleHashes) {
+      const dir = [
+        join(process.cwd(), 'public', 'demo-plates'),
+        join(process.cwd(), 'apps', 'web', 'public', 'demo-plates'),
+      ].find((d) => existsSync(d));
+      const set = new Set<string>();
+      if (dir)
+        for (const l of samples as { file: string }[])
+          set.add(
+            createHash('sha256')
+              .update(readFileSync(join(dir, l.file)))
+              .digest('hex'),
+          );
+      this.sampleHashes = set;
+    }
+    return this.sampleHashes.has(createHash('sha256').update(bytes).digest('hex'));
+  }
+
+  async switchRole(auth: Parameters<AuthService['demoSwitch']>[0], role: string) {
+    return this.auth.demoSwitch(auth, role);
+  }
+  async outbox(sessionId: string): Promise<OutboxRow[]> {
+    return this.db.demo.outbox(sessionId, 50);
+  }
+  /** What the guard screen offers in place of a camera: the twelve synthetic photos and what each is. */
+  samplePhotos(): { file: string; known: boolean }[] {
+    return (samples as { file: string }[]).map((s, i) => ({
+      file: s.file,
+      known: i < SAMPLE_PLATES,
+    }));
+  }
+}

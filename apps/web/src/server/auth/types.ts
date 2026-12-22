@@ -13,6 +13,8 @@ export interface AuthContext {
   csrf: string;
   /** A one-time code was verified for this session. */
   mfaPassed: boolean;
+  /** The session belongs to a demo sandbox (never true for a real account). */
+  sandbox?: boolean;
 }
 
 export const toTenant = (a: AuthContext): TenantContext => ({

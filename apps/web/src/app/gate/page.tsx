@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { services } from '../../server/container';
 import { requireAuth } from '../../server/session';
 import { logoutAction } from '../actions';
+import { DemoBar } from '../demo/DemoBar';
 import { GateApp } from './GateApp';
 
 export const dynamic = 'force-dynamic';
@@ -14,14 +15,18 @@ export default async function GatePage() {
     services().directory.me(auth),
   ]);
   return (
-    <GateApp
-      csrf={auth.csrf}
-      owner={`${auth.userId}:${auth.buildingId}`}
-      building={me.building}
-      name={me.name}
-      gates={board.gates}
-      companies={board.companies}
-      logout={logoutAction}
-    />
+    <>
+      <DemoBar auth={auth} flat />
+      <GateApp
+        csrf={auth.csrf}
+        owner={`${auth.userId}:${auth.buildingId}`}
+        building={me.building}
+        name={me.name}
+        gates={board.gates}
+        companies={board.companies}
+        logout={logoutAction}
+        samples={auth.sandbox ? services().demo.samplePhotos() : []}
+      />
+    </>
   );
 }

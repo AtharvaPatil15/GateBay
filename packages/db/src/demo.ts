@@ -1,0 +1,187 @@
+import pg from 'pg';
+import type { PrismaClient } from '../../../db/generated/client';
+import type { Db } from './index';
+import type { ImageStore } from './storage';
+
+/** The demo calls that run before or beside a tenant context. Definer functions only (migration 20270102000000). */
+export interface DemoTarget {
+  userId: string;
+  email: string;
+  buildingId: string;
+  companyId: string | null;
+  deviceId: string | null;
+  role: string;
+}
+export interface OutboxRow {
+  id: string;
+  createdAt: Date;
+  channel: string;
+  recipient: string | null;
+  template: string;
+  body: string | null;
+  status: string;
+}
+export interface DemoCaps {
+  globalCap: number;
+  reserve: number;
+  perBucket: number;
+  perBucketHour: number;
+  idleHours: number;
+  totalHours: number;
+}
+export interface DemoApi {
+  createSandbox(
+    bucket: string,
+    world: unknown,
+    invited: boolean,
+    caps: DemoCaps,
+  ): Promise<{ outcome: 'ok' | 'global_cap' | 'bucket_cap'; sandboxId: string | null }>;
+  /** Is this session a sandbox session? Also keeps the sandbox alive. */
+  isSandbox(sessionId: string): Promise<boolean>;
+  /** The person holding `role` in the caller's own sandbox, or null. The sandbox is read from the session. */
+  target(sessionId: string, role: string): Promise<DemoTarget | null>;
+  outbox(sessionId: string, limit: number): Promise<OutboxRow[]>;
+  /** The sandbox tablet of a building just created (used once, to start the first guard session). */
+  deviceOf(buildingId: string): Promise<string | null>;
+}
+
+export function demoApi(db: PrismaClient): DemoApi {
+  return {
+    async createSandbox(bucket, world, invited, caps) {
+      const rows = await db.$queryRaw<{ outcome: string; out_sandbox: string | null }[]>`
+        SELECT * FROM demo_create_sandbox(${bucket}, ${JSON.stringify(world)}::jsonb, ${invited},
+          ${caps.globalCap}::int, ${caps.reserve}::int, ${caps.perBucket}::int, ${caps.perBucketHour}::int,
+          ${caps.idleHours}::int, ${caps.totalHours}::int)`;
+      const r = rows[0];
+      return { outcome: (r?.outcome ?? 'global_cap') as 'ok', sandboxId: r?.out_sandbox ?? null };
+    },
+    async isSandbox(sessionId) {
+      const rows = await db.$queryRaw<
+        { role: string }[]
+      >`SELECT role FROM demo_target(${sessionId}::uuid, NULL)`;
+      return rows.length > 0;
+    },
+    async target(sessionId, role) {
+      const rows = await db.$queryRaw<
+        {
+          user_id: string;
+          email: string;
+          building_id: string;
+          company_id: string | null;
+          device_id: string | null;
+          role: string;
+        }[]
+      >`SELECT * FROM demo_target(${sessionId}::uuid, ${role})`;
+      const r = rows[0];
+      return r
+        ? {
+            userId: r.user_id,
+            email: r.email,
+            buildingId: r.building_id,
+            companyId: r.company_id,
+            deviceId: r.device_id,
+            role: r.role,
+          }
+        : null;
+    },
+    async deviceOf(buildingId) {
+      const rows = await db.$queryRaw<
+        { demo_device_of: string | null }[]
+      >`SELECT demo_device_of(${buildingId}::uuid)`;
+      return rows[0]?.demo_device_of ?? null;
+    },
+    async outbox(sessionId, limit) {
+      const rows = await db.$queryRaw<
+        {
+          id: string;
+          created_at: Date;
+          channel: string;
+          recipient_address: string | null;
+          template: string;
+          body_rendered: string | null;
+          status: string;
+        }[]
+      >`SELECT * FROM demo_outbox(${sessionId}::uuid, ${limit}::int)`;
+      return rows.map((r) => ({
+        id: r.id,
+        createdAt: r.created_at,
+        channel: r.channel,
+        recipient: r.recipient_address,
+        template: r.template,
+        body: r.body_rendered,
+        status: r.status,
+      }));
+    },
+  };
+}
+
+const WORKER = { role: 'worker' } as const;
+
+/**
+ * Deletes sandboxes past their idle or total life. Order matters (doc 06 section 5): the stored photos go first,
+ * then the rows. If a photo cannot be deleted the sandbox is left alone and tried again next time, so a failure can
+ * leave a sandbox too long but never a file without its row. The audit rows of the deleted building are removed over
+ * the audit retention connection, the only role allowed to delete from the log.
+ */
+export async function expireSandboxes(
+  db: Db,
+  images: ImageStore,
+  auditUrl: string,
+  now: Date = new Date(),
+): Promise<{ deleted: number; photos: number; auditRows: number; failed: number }> {
+  const due = await db.withContext(
+    WORKER,
+    (tx) =>
+      tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM sandbox
+       WHERE expires_at < ${now}::timestamptz OR hard_expires_at < ${now}::timestamptz
+       ORDER BY expires_at LIMIT 50`,
+  );
+  const out = { deleted: 0, photos: 0, auditRows: 0, failed: 0 };
+  for (const s of due) {
+    const info = await db.withContext(WORKER, async (tx) => {
+      const buildings = await tx.$queryRaw<{ id: string }[]>`
+        SELECT b.id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE o.sandbox_id = ${s.id}::uuid`;
+      const ids = buildings.map((b) => b.id);
+      const keys = ids.length
+        ? await tx.$queryRaw<{ image_key: string }[]>`
+            SELECT image_key FROM plate_read WHERE building_id = ANY(${ids}::uuid[]) AND image_key IS NOT NULL`
+        : [];
+      return { ids, keys: keys.map((k) => k.image_key) };
+    });
+    let photoFailed = false;
+    for (const key of info.keys) {
+      try {
+        await images.delete(key);
+        out.photos++;
+      } catch {
+        photoFailed = true;
+      }
+    }
+    if (photoFailed) {
+      out.failed++;
+      continue;
+    }
+    await db.withContext(WORKER, async (tx) => {
+      // The marker lets the audit retention role clean up this building's log at once (see the migration).
+      for (const b of info.ids)
+        await tx.$executeRaw`
+          INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id)
+          VALUES (${b}::uuid, 'SYSTEM', 'demo.sandbox_deleted', 'sandbox', ${s.id}::uuid)`;
+      await tx.$executeRaw`DELETE FROM sandbox WHERE id = ${s.id}::uuid`;
+    });
+    out.deleted++;
+    if (info.ids.length) {
+      const pool = new pg.Pool({ connectionString: auditUrl, max: 1 });
+      try {
+        const r = await pool.query('DELETE FROM audit_log WHERE building_id = ANY($1::uuid[])', [
+          info.ids,
+        ]);
+        out.auditRows += r.rowCount ?? 0;
+      } finally {
+        await pool.end();
+      }
+    }
+  }
+  return out;
+}

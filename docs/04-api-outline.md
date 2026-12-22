@@ -87,8 +87,8 @@ Codes: `UNAUTHENTICATED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404, also used w
 ### Demo and platform
 | Method and path | Roles | Notes |
 |-----------------|-------|-------|
-| POST `/demo/sandboxes` | public | Requires a completed proof-of-work or interaction token, or an owner-issued invitation token. Rate limited per client bucket. Sets a sandbox session |
-| POST `/demo/switch-role` | sandbox user | Body: role only. The sandbox comes from the session, never from the path or body. Rotates the session |
+| GET `/api/demo/challenge`, POST `/api/demo/sandboxes` | public | Requires a completed proof-of-work or interaction token, or an owner-issued invitation token. Rate limited per client bucket. Sets a sandbox session |
+| POST `/demo/switch-role` | sandbox user | (Built as a server action on the role buttons.) Body: role only. The sandbox comes from the session, never from the path or body. Rotates the session |
 | GET `/demo/outbox` | sandbox user | Messages that would have been sent (from `notification.body_rendered`) |
 | POST `/demo/reset` | sandbox user | Re-seed the caller's own sandbox |
 | GET `/platform/buildings` | PA | Read-only support views through `support_ro`; every call audited as SUPPORT |

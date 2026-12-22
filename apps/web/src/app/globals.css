@@ -976,7 +976,8 @@ html[data-rail='c'] .railfoot {
   flex-direction: column;
   overflow: auto;
 }
-.gate .card {
+.gate .card,
+.demoscroll .card {
   margin: 48px auto;
   width: min(400px, calc(100% - 32px));
   background: var(--surface);
@@ -984,12 +985,14 @@ html[data-rail='c'] .railfoot {
   border-radius: 6px;
   padding: 24px;
 }
-.gate h1 {
+.gate h1,
+.demoscroll h1 {
   font-size: 20px;
   line-height: 28px;
   margin-bottom: 4px;
 }
-.gate p.lead {
+.gate p.lead,
+.demoscroll p.lead {
   color: var(--t2);
   margin-bottom: 16px;
 }
@@ -998,27 +1001,33 @@ html[data-rail='c'] .railfoot {
   flex-direction: column;
   gap: 12px;
 }
-.gate .links {
+.gate .links,
+.demoscroll .links {
   margin-top: 16px;
   display: flex;
   gap: 16px;
   font-size: 13px;
 }
-.gate .links a {
+.gate .links a,
+.demoscroll .links a {
   color: var(--accent);
 }
-.gate .links a:hover {
+.gate .links a:hover,
+.demoscroll .links a:hover {
   text-decoration: underline;
 }
-.gate .brandline {
+.gate .brandline,
+.demoscroll .brandline {
   font-weight: 500;
   font-size: 16px;
   margin-bottom: 16px;
 }
-.gate details {
+.gate details,
+.demoscroll details {
   margin-top: 4px;
 }
-.gate details summary {
+.gate details summary,
+.demoscroll details summary {
   cursor: pointer;
   color: var(--t2);
   font-size: 13px;
@@ -1274,4 +1283,121 @@ html[data-rail='c'] .railfoot {
 }
 .gpass .grow input {
   flex: 2;
+}
+
+/* demo sandbox: role switcher and links, tour steps, docs list */
+.demobar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 12px;
+  margin-bottom: 16px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  font-size: 13px;
+}
+.demobar .roles {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.demobar .k {
+  color: var(--t2);
+  margin-right: 4px;
+}
+.demobar button {
+  height: 28px;
+  padding: 0 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+}
+.demobar button[aria-pressed='true'] {
+  background: var(--t1);
+  border-color: var(--t1);
+  color: #fff;
+  cursor: default;
+}
+.demobar .dlinks {
+  display: flex;
+  gap: 12px;
+  padding: 0;
+  flex-direction: row;
+}
+.demobar .dlinks a {
+  display: inline;
+  height: auto;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+}
+.demobar.fixed {
+  margin: 0;
+  border-radius: 0;
+  border-width: 0 0 1px;
+}
+ol.steps,
+ul.steps {
+  padding-left: 20px;
+  margin: 12px 0 20px;
+  color: var(--t2);
+}
+.steps li {
+  margin-bottom: 4px;
+}
+dl.docs div {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+dl.docs dt {
+  font-weight: 500;
+}
+dl.docs dd {
+  color: var(--t2);
+}
+
+.samples {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--t2);
+}
+.samples .thumbs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.samples .thumbs button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  font: 12px var(--mono);
+}
+.samples .thumbs img {
+  width: 100%;
+  height: auto;
+  border-radius: 2px;
+}
+.demopage {
+  display: flex;
+  flex-direction: column;
+  height: calc(100% - 28px);
+}
+.demoscroll {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 24px 0;
+}
+.demoscroll .card {
+  margin: 0 0 24px;
 }

@@ -393,6 +393,9 @@ export async function createPassAction(f: FormData): Promise<void> {
   const validTo = new Date(Date.now() + hours * 3600_000 + days * 86400_000);
   let target: string;
   try {
+    // In a demo sandbox a visitor name is letters only, so the link page cannot carry a link or a message (DEMO-9).
+    if (auth.sandbox && !/^[\p{L}][\p{L} .'-]{0,29}$/u.test(str(f, 'visitorName').trim()))
+      throw invalid('invalid_pass');
     const r = await services().passes.create(auth, {
       visitorName: str(f, 'visitorName'),
       phone: str(f, 'phone'),
@@ -418,4 +421,20 @@ export async function revokePassAction(f: FormData): Promise<void> {
     if (!ok) throw new AppError('request_closed', 409);
     return 'revoked';
   });
+}
+
+// ------------------------------------------------------------ demo sandbox
+
+/** Switch who the visitor is inside their own sandbox. The sandbox comes from the session, never from the form. */
+export async function switchRoleAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f);
+  let next = '/';
+  try {
+    const r = await services().auth.demoSwitch(auth, str(f, 'role'));
+    await setSessionCookie(r.token, r.expiresAt);
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    next = '/account';
+  }
+  redirect(next);
 }

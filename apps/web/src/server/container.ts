@@ -10,6 +10,7 @@ import { RequestService } from './requests';
 import { PassService } from './passes';
 import { PlateService } from './plates';
 import { HttpPlateReader } from './reader';
+import { DemoService } from './demo';
 import { createMailer, type FakeMailer } from './mail';
 
 export interface Services {
@@ -24,6 +25,7 @@ export interface Services {
   passes: PassService;
   plates: PlateService;
   directory: DirectoryService;
+  demo: DemoService;
 }
 
 // One set of services per server process. The global survives hot reloads in development.
@@ -34,11 +36,13 @@ export function services(): Services {
     const config = loadConfig();
     const db = createDb(config.DATABASE_URL_APP);
     const mailer = createMailer(config.NOTIFY_MODE, config.NODE_ENV !== 'production');
+    const auth = new AuthService({ db, config, mailer });
     g.__gatebay = {
       config,
       db,
       mailer,
-      auth: new AuthService({ db, config, mailer }),
+      auth,
+      demo: new DemoService(db, auth, config),
       fleet: new FleetService(db),
       gate: new GateService(db),
       building: new BuildingService(db),

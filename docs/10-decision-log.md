@@ -18,7 +18,8 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 | 012 | Weekly scored slot allocation is out of scope for v1 | Accepted |
 | 016 | Stage 2 plan corrections: occupancy counters, gate writes by definer function, offline key, scope | Accepted |
 | 017 | Stage 3 plan corrections: requests, passes, notifications | Accepted |
-| 018 | Stage 4 plate reading: engine, pipeline, accuracy result (bar not met) | Accepted |
+| 018 | Stage 4 plate reading: engine, pipeline, accuracy result (easy and medium bar met, hard bar not met) | Accepted |
+| 019 | Stage 5 demo mode: sandboxes, entry check, role switch, expiry | Accepted |
 
 ---
 
@@ -183,3 +184,16 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 6. **Confirm before decide.** The guard screen puts the suggestion in the plate box; the gate lookup runs only when the guard presses Check, with the box's text. The server records what was confirmed beside what was read, after the lookup and best-effort, so bookkeeping can never block a check.
 7. **Privileges.** `app_rw` can insert a plate read and set text, confidence and confirmed text; it cannot delete a read or change `image_key` or `delete_after` (migration `20270101400000`).
 **Consequences.** New env: `IMAGE_DIR` (a relative folder is taken from where `npm run` started, so the web app and the worker open the same one), `READER_URL`, `READER_TIMEOUT_MS`. Photo storage is local disk; an object-storage adapter behind `ImageStore` is a staging task. The reader needs Python, about 150 MB of model files and a CPU-only PaddlePaddle; it is optional.
+
+## ADR-019 · Stage 5 demo mode: sandboxes, entry check, role switch, expiry
+**Context.** The public demo (PRD section 6) must give each visitor a private, seeded building, never send anything real, and be cheap to run and to clean up.
+**Decisions.**
+1. **A sandbox is rows, not a database.** One `sandbox` row owns one organisation and one building (doc 03). Everything is created by one definer function, `demo_create_sandbox`, in one transaction, after it checks the caps under an advisory lock: 200 live sandboxes overall with 20 reserved for owner invitations, and 3 live and 3 per hour for each client address (IPv6 grouped by /64, hashed). Without a trusted client address (no proxy configured) the per-client limit cannot exist, so only the global cap applies.
+2. **Entry check.** The browser spends about a second finding a hash with 16 leading zero bits for a signed, ten-minute, single-use challenge. This is a speed bump against scripts, not a lock; the caps are the real protection. An owner invitation (`npm run demo:invite`, signed with `APP_SECRET`, expires) skips the check and may use the reserved pool.
+3. **No passwords, no second step for sandbox people, and no way to reach a real account.** Sandbox users have no password hash. A session for one is started by `startDemoSession`, which refuses anyone whose user row has no `sandbox_id`. The role switch asks `demo_target(session, role)`, which reads the sandbox from the caller's own session in the database, never from the request. The old session is revoked and a new one started. The guard role uses the sandbox's own tablet, so the guard screen works as it does for real guards.
+4. **Nothing is sent.** The existing fake transport marks messages `SUPPRESSED_DEMO`. The outbox page (`demo_outbox`) shows the messages of the caller's own sandbox, including the approval and pass links, so a visitor can act as the company without a mailbox.
+5. **Fixed wording (DEMO-9).** In a sandbox a request's purpose is dropped unless it is on a list of five phrases, and a pass visitor's name must be letters only, up to 30. Not the "generated name" the PRD describes (known issue 43).
+6. **Samples only.** In a sandbox the guard picks one of the 12 synthetic photos; the server accepts only files whose bytes equal a committed sample, so the demo cannot be used to store pictures.
+7. **Expiry.** The worker deletes sandboxes idle for 24 hours or older than 72 every 10 minutes: stored photos first (if one cannot be deleted the sandbox is kept and tried again), then `DELETE FROM sandbox`, which cascades to every row. It leaves a `demo.sandbox_deleted` marker for the building, and the audit retention role may then delete that gone building's audit rows at once (before, it waited a day). A test checks that nothing is left in any table, nor on disk.
+**Consequences.** `/demo/reset`, a pause switch and an invitation page for the platform admin are not built (known issue 41). Demo mode is off unless `DEMO_MODE=true`; a private deployment leaves it off.
+

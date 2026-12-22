@@ -272,7 +272,9 @@ export class AuthService {
     if (!s || s.revokedAt || s.expiresAt <= this.now() || s.userStatus !== 'ACTIVE') return null;
     const role: Role | null = s.role ?? (s.isPlatformAdmin ? 'platform_admin' : null);
     if (!role) return null;
+    const sandbox = await this.isSandboxSession(s.sessionId);
     return {
+      ...(sandbox ? { sandbox: true } : {}),
       userId: s.userId,
       sessionId: s.sessionId,
       deviceId: s.deviceId,
@@ -282,6 +284,55 @@ export class AuthService {
       csrf: this.csrfFor(s.sessionId),
       mfaPassed: s.mfaPassed,
     };
+  }
+
+  /** Asked at most once a minute per session; the answer also keeps a live sandbox from expiring while it is used. */
+  private readonly sandboxSeen = new Map<string, { sandbox: boolean; at: number }>();
+  private async isSandboxSession(sessionId: string): Promise<boolean> {
+    const t = this.now().getTime();
+    const hit = this.sandboxSeen.get(sessionId);
+    if (hit && t - hit.at < 60_000) return hit.sandbox;
+    const sandbox = await this.d.db.demo.isSandbox(sessionId);
+    if (this.sandboxSeen.size > 5000) this.sandboxSeen.clear();
+    this.sandboxSeen.set(sessionId, { sandbox, at: t });
+    return sandbox;
+  }
+
+  /**
+   * Starts a session for a person in a demo sandbox, with no password. Refuses anyone who is not a sandbox user,
+   * so this can never open a real account. `deviceId` is the sandbox's own tablet, for the guard role.
+   */
+  async startDemoSession(
+    email: string,
+    deviceId: string | null,
+    buildingId: string | null,
+  ): Promise<{ token: string; expiresAt: Date; role: Role }> {
+    const user = await this.d.db.anonymous.authLookupUser(email);
+    if (!user || !user.isSandbox || user.status !== 'ACTIVE') throw forbidden('forbidden');
+    const r = await this.startSession(user, deviceId, deviceId ? buildingId : null, false);
+    if (r.step !== 'done') throw forbidden('forbidden');
+    return { token: r.token, expiresAt: r.expiresAt, role: r.role };
+  }
+
+  /** Demo role switch: the target comes from the caller's own sandbox (read from the session), and the old session ends. */
+  async demoSwitch(
+    auth: AuthContext,
+    role: string,
+  ): Promise<{ token: string; expiresAt: Date; role: Role }> {
+    if (!auth.sandbox) throw forbidden('forbidden');
+    if (!['guard', 'company_admin', 'building_manager'].includes(role))
+      throw invalid('invalid_role');
+    const t = await this.d.db.demo.target(auth.sessionId, role);
+    if (!t) throw notFound();
+    const next = await this.startDemoSession(t.email, t.deviceId, t.buildingId);
+    await this.d.db.withContext(toTenant(auth), (tx) =>
+      tx.session.updateMany({
+        where: { id: auth.sessionId, revoked_at: null },
+        data: { revoked_at: this.now() },
+      }),
+    );
+    this.sandboxSeen.delete(auth.sessionId);
+    return next;
   }
 
   checkCsrf(auth: AuthContext, header: string | null | undefined): void {

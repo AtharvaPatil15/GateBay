@@ -13,6 +13,12 @@ const schema = z.object({
   IMAGE_DIR: z.string().default('.local/images'),
   READER_URL: z.string().url().default('http://127.0.0.1:8090'),
   READER_TIMEOUT_MS: z.coerce.number().int().min(200).max(30000).default(6000),
+  // Demo mode: anyone may get a private sandbox (doc 01 section 6). Off unless set. Real providers stay off either way.
+  DEMO_MODE: z.enum(['true', 'false']).default('false'),
+  DEMO_MAX_SANDBOXES: z.coerce.number().int().min(1).max(2000).default(200),
+  DEMO_RESERVED: z.coerce.number().int().min(0).max(500).default(20),
+  DEMO_PER_BUCKET: z.coerce.number().int().min(1).max(50).default(3),
+  DEMO_PER_BUCKET_HOUR: z.coerce.number().int().min(1).max(50).default(3),
   NODE_ENV: z.string().default('development'),
 });
 export type Config = z.infer<typeof schema>;

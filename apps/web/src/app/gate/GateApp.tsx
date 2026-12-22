@@ -83,6 +83,8 @@ export function GateApp(props: {
   gates: Gate[];
   companies: { id: string; name: string }[];
   logout: (f: FormData) => Promise<void>;
+  /** Demo only: the synthetic photos offered in place of a camera. */
+  samples?: { file: string; known: boolean }[];
 }) {
   const { csrf, gates, companies } = props;
   const [lang, setLang] = useState<Lang>('en');
@@ -98,6 +100,7 @@ export function GateApp(props: {
   const acting = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [photoId, setPhotoId] = useState<string | null>(null);
+  const [samplesOpen, setSamplesOpen] = useState(false);
   const [req, setReq] = useState<Req | null>(null);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
@@ -242,7 +245,7 @@ export function GateApp(props: {
   }
 
   /** A photo of the plate. The reader only suggests: the text lands in the plate box and the guard presses Check. */
-  async function readPhoto(file: File | undefined) {
+  async function readPhoto(file: File | undefined, raw = false) {
     if (!file) return;
     setMsg(null);
     setShown(null);
@@ -250,7 +253,7 @@ export function GateApp(props: {
     try {
       let body: Blob;
       try {
-        body = await shrink(file);
+        body = raw ? file : await shrink(file);
       } catch {
         throw new Error('image_unreadable');
       }
@@ -563,10 +566,48 @@ export function GateApp(props: {
           className="btn big"
           style={{ width: '100%' }}
           disabled={busy || !online}
-          onClick={() => fileInput.current?.click()}
+          onClick={() =>
+            props.samples && props.samples.length > 0
+              ? setSamplesOpen((o) => !o)
+              : fileInput.current?.click()
+          }
         >
           {L('photo')}
         </button>
+        {props.samples && props.samples.length > 0 ? (
+          <details
+            className="samples"
+            open={samplesOpen}
+            onToggle={(e) => setSamplesOpen(e.currentTarget.open)}
+          >
+            <summary>
+              Demo: choose one of 12 sample photos (a camera is not used in the demo)
+            </summary>
+            <div className="thumbs">
+              {props.samples.map((x, i) => (
+                <button
+                  key={x.file}
+                  type="button"
+                  disabled={busy || !online}
+                  aria-label={`Sample photo ${i + 1}`}
+                  onClick={async () => {
+                    const b = await (await fetch(`/demo-plates/${x.file}`)).blob();
+                    void readPhoto(new File([b], x.file, { type: 'image/jpeg' }), true);
+                  }}
+                >
+                  <img
+                    src={`/demo-plates/${x.file}`}
+                    alt=""
+                    width={96}
+                    height={48}
+                    loading="lazy"
+                  />
+                  <span>{String(i + 1).padStart(2, '0')}</span>
+                </button>
+              ))}
+            </div>
+          </details>
+        ) : null}
       </form>
 
       {msg ? (
@@ -632,12 +673,29 @@ export function GateApp(props: {
                 <label className="glabel" htmlFor="ask-purpose">
                   {L('purpose')}
                 </label>
-                <input
-                  id="ask-purpose"
-                  maxLength={80}
-                  value={purpose}
-                  onChange={(e) => setPurpose(e.target.value)}
-                />
+                {props.samples && props.samples.length > 0 ? (
+                  <select
+                    id="ask-purpose"
+                    value={purpose}
+                    onChange={(e) => setPurpose(e.target.value)}
+                  >
+                    <option value="">-</option>
+                    {['Meeting', 'Delivery', 'Interview', 'Maintenance visit', 'Client visit'].map(
+                      (x) => (
+                        <option key={x} value={x}>
+                          {x}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                ) : (
+                  <input
+                    id="ask-purpose"
+                    maxLength={80}
+                    value={purpose}
+                    onChange={(e) => setPurpose(e.target.value)}
+                  />
+                )}
                 <div className="grow">
                   <button
                     className="btn primary big"
