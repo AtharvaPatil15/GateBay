@@ -166,7 +166,7 @@ export async function Shell(props: {
           <nav aria-label="Main" id="rail-nav">
             {groups(auth).map((group, gi) => (
               <div className="ngroup" key={gi}>
-                {gi > 0 ? <div className="sep" role="separator" /> : null}
+                {gi > 0 ? <div className="sep" aria-hidden="true" /> : null}
                 {group.map((it) => (
                   <Link
                     key={it.key}

@@ -1254,6 +1254,11 @@ html[data-rail='c'] .railfoot {
   letter-spacing: 0.08em;
   margin: 8px 0 4px;
 }
+.ghint.empty {
+  margin: 0;
+  height: 0;
+  overflow: hidden;
+}
 .ghint {
   margin: 8px 0 0;
   font-size: 13px;
@@ -1403,7 +1408,10 @@ html[data-rail='c'] .railfoot {
 }
 .demobar.fixed {
   margin: 0;
-  min-height: 45px;
+  height: 45px; /* the shell height below depends on this, so it must never wrap or grow */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  white-space: nowrap;
   padding: 8px 24px;
   border-radius: 0;
   border-width: 0 0 1px;

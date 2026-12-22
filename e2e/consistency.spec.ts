@@ -11,10 +11,18 @@ test('the demo strip, the navigation groups and the plate hint are the same ever
 
   // plate hint: a made-up plate is flagged softly, a normal one is not
   const hint = page.locator('#gate-plate-hint');
-  await page.locator('#gate-plate').fill('AERGSRG');
-  await expect(hint).toBeVisible();
-  await page.locator('#gate-plate').fill('MH12AB1234');
-  await expect(hint).toHaveCount(0);
+  const field = page.locator('#gate-plate');
+  // typing a correct plate letter by letter never shows the hint on the way
+  await field.pressSequentially('MH12AB1234');
+  await expect(hint).toBeEmpty();
+  await field.fill('');
+  // a made-up plate is flagged once the field is left
+  await field.pressSequentially('AERGSRG');
+  await expect(hint).toBeEmpty();
+  await field.blur();
+  await expect(hint).toContainText('does not look like an Indian plate');
+  await field.focus();
+  await expect(hint).toBeEmpty();
 
   // the demo strip spans the full width, directly under the notice, on the gate screen...
   const strip = async () => {

@@ -33,14 +33,16 @@ Run it locally (below) and open http://localhost:3000/demo. You get a private bu
 
 ## Run it locally
 
-Needs Node 22, npm and Docker.
+Needs Node 22, npm and Docker. The browser tests and the picture tool also need `npx playwright install chromium`; the GIF needs ffmpeg; plate reading needs Python 3.
 
 ```
 npm install
 npm run dev
 ```
 
-`npm run dev` creates `.env` from `.env.example` if missing, starts the database, applies migrations, seeds synthetic data once and starts the web app at http://localhost:3000. Set `DEMO_MODE=true` in `.env` for the sandbox start page.
+`npm run dev` creates `.env` from `.env.example` if missing, starts the database, applies migrations, seeds synthetic data once and starts the web app at http://localhost:3000. `DEMO_MODE=true` is already set in `.env.example`, so the sandbox start page at http://localhost:3000/demo works at once.
+
+Two more programs are optional and run in their own terminals: `npm run worker` (request timeouts, escalation to the manager, retention and sandbox expiry; without it requests never time out) and, for photo reading, `npm run reader:models` once and then `npm run reader`. Without the reader the guard types the plate by hand.
 
 - Test accounts are written to `.local/credentials.txt` (git-ignored). Managers and company admins also get a one-time code; in development it is printed in the terminal and shown at http://localhost:3000/dev/outbox. Nothing is ever sent.
 - `npm test` runs the suite against a separate database (`gatebay_test`). `npx playwright test` runs the browser suite against the running dev server.
@@ -100,7 +102,7 @@ erDiagram
 | What | Count or result |
 | --- | --- |
 | Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 631 in 20 files |
-| Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 18 tests |
+| Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 19 tests |
 | Load test, one machine | 409 requests per second, p95 55 ms at 20 concurrent (target: under 300 ms) |
 | Restore drill | counts, 110 policies and 37 definer functions identical after restore |
 | Plate reading, held-out synthetic images | easy and medium 94.5 percent (bar 90); **hard 40 percent (bar 75, not met)** |
@@ -114,7 +116,7 @@ Plate accuracy is measured on generated images only, never on real vehicles. See
 - **Not hosted.** The public demo waits on a hosting budget. TLS, encryption at rest, scheduled backups, an outside vulnerability scan and alerts are not set up. The list is in [docs/security-review.md](docs/security-review.md).
 - **Hard photos are read poorly** (40 percent), so the guard screen always lets a person type or correct the plate.
 - **Limits live in memory** of one process, which is fine for one container and not for several.
-- **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft.
+- **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft, including the plate-format hint on the guard screen.
 - **Not tested with real guards or real traffic.** The browser suite is not in continuous integration yet.
 - All numbered known issues are in [docs/known-issues.md](docs/known-issues.md).
 

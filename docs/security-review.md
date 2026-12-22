@@ -36,10 +36,10 @@ Sources: the Stage 5 review by a separate Sonnet agent, three automated reviews 
 | 12 | Cookie names had no `__Host-` prefix | Low | Prefix in production |
 | 13 | Admin sessions never idled out | Medium | 30 minute idle limit for privileged non-device sessions (guards keep 12 hours; sandboxes have their own rule) |
 | 14 | **Expected errors (a missing CSRF token, a wrong origin) returned 500** | Medium | Found by the attack probes. The bundler loaded the shared error class twice, so `instanceof AppError` failed. `AppError` now matches on a brand property. They answer 403 again. Covered by `e2e/security.spec.ts` |
+| 15 | e2e tests picked "the first building", which can be a demo sandbox | Test only | Select a building with no sandbox |
 | 16 | Worker never passed the expiry backoff map (found by the Stage 6 review) | Medium | One map kept in `apps/worker/src/main.ts` |
 | 17 | The idle limit had no test (review) | Low | `apps/web/test/auth.test.ts` "idle limit" |
 | 18 | `/api/health` was public and did a query and a probe on every hit (review) | Low | Answer cached for 5 seconds |
-| 15 | e2e tests picked "the first building", which can be a demo sandbox | Test only | Select a building with no sandbox |
 
 ### Attack probes (`e2e/security.spec.ts`)
 

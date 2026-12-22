@@ -8,3 +8,4 @@ useDefault = true
 [[allowlists]]
 description = "fake key in the storage test"
 paths = ['''packages/db/test/storage\.test\.ts''']
+regexes = ['''test-secret-0123456789abcdef0123456789''']

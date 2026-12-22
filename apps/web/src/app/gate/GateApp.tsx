@@ -92,7 +92,11 @@ export function GateApp(props: {
   const [gateId, setGateId] = useState(gates[0]?.id ?? '');
   const [plate, setPlate] = useState('');
   const typed = plate.replace(/[^A-Z0-9]/gi, '').toUpperCase();
-  const plateOdd = typed.length >= 6 && !looksLikeIndianPlate(typed);
+  const [plateLeft, setPlateLeft] = useState(false);
+  // Only warn when the plate looks finished: the field was left, or it is long enough that no
+  // Indian plate can still be mid-typing. Otherwise a correct plate would flash the hint on the way.
+  const plateOdd =
+    typed.length >= 6 && !looksLikeIndianPlate(typed) && (plateLeft || typed.length >= 11);
   const [shown, setShown] = useState<Shown | null>(null);
   const [inside, setInside] = useState<Inside[]>([]);
   const [count, setCount] = useState<{ inside: number; bays: number } | null>(null);
@@ -536,14 +540,17 @@ export function GateApp(props: {
           maxLength={20}
           placeholder={L('platePlaceholder')}
           value={plate}
-          onChange={(e) => setPlate(e.target.value.toUpperCase())}
-          aria-describedby={plateOdd ? 'gate-plate-hint' : undefined}
+          onChange={(e) => {
+            setPlate(e.target.value.toUpperCase());
+            setPlateLeft(false);
+          }}
+          onFocus={() => setPlateLeft(false)}
+          onBlur={() => setPlateLeft(true)}
+          aria-describedby="gate-plate-hint"
         />
-        {plateOdd ? (
-          <p id="gate-plate-hint" className="ghint" role="status">
-            {L('plateOdd')}
-          </p>
-        ) : null}
+        <p id="gate-plate-hint" className={plateOdd ? 'ghint' : 'ghint empty'} role="status">
+          {plateOdd ? L('plateOdd') : ''}
+        </p>
         <div className="grow">
           <button type="submit" className="btn primary big" disabled={busy || !gateId}>
             {busy ? L('loading') : L('check')}

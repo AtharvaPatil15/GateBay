@@ -45,7 +45,7 @@ export default async function Overview() {
           <dt>Waiting requests</dt>
           <dd>
             <span className="v">{o.requestsWaiting}</span>
-            <span className="c">approvals arrive in the next release</span>
+            <span className="c">awaiting an answer</span>
           </dd>
         </div>
         <div className="kpi">

@@ -211,3 +211,11 @@ Status: accepted, 2026-12-22. Refines ADR-010 (CSP with nonces) and ADR-019 (dem
 - **Not done, on purpose.** A rate limit on approval-link lookups (known issue 53) and a persistent login lockout, until the client address and a shared store exist.
 
 Full findings: `docs/security-review.md`.
+
+
+## ADR-021 · Stage 7 launch choices
+
+- **Plate format is a soft hint, not a rule.** Hard rule stays 6 to 12 letters and digits. A note appears when the plate does not match the Indian patterns, once the field is left, so a correct plate never flashes it while being typed. Foreign and older plates still go through. Alternative rejected: refusing non-matching plates, which would lock out legitimate visitors.
+- **CI runs `pretest:coverage`.** npm runs `pre<name>` only for the script named, so `test:coverage` did not create the `gatebay_test` database and the first CI run failed. A `pretest:coverage` hook now does.
+- **Gitleaks allowlist is narrow.** One made-up storage key used against a throwaway test database, allowed by path and value. Everything else, in the whole history, is still scanned.
+- **Licence, takedown contact and hosting are owner decisions** and remain open; nothing was added for them.

@@ -61,9 +61,12 @@ await page.goto('/demo/outbox');
 await pause(page, 1200);
 await page.screenshot({ path: `${out}/04-outbox.png` });
 const email = page.locator('pre').filter({ hasText: 'approve or decline' }).first();
-const link = (await email.innerText())
-  .match(/https?:\/\/\S+\/r\/\S+/)[0]
-  .replace(/^https?:\/\/[^/]+/, base);
+const found = (await email.innerText()).match(/https?:\/\/\S+\/r\/\S+/);
+if (!found)
+  throw new Error(
+    'No approval link in the outbox email. Is the demo seeded and the unknown plate (KA47K7489) still unregistered?',
+  );
+const link = found[0].replace(/^https?:\/\/[^/]+/, base);
 
 // the company's phone: the link page at a narrow width, in the same recording
 await page.setViewportSize({ width: 420, height: 700 });
