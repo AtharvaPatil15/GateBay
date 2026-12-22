@@ -1,0 +1,193 @@
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hashToken, newToken } from '@gatebay/shared';
+import { createDb, dispatchDue, escalateAndExpire, queueRequestMessages } from '../src/index';
+import { env } from './helpers';
+import { ID, buildWorld, wipeWorld } from './world';
+
+/** Timeouts, escalation and message delivery, run as the worker role against the fixture world. */
+const admin = new pg.Pool({ connectionString: env('DATABASE_URL_ADMIN'), max: 3 });
+const db = createDb(env('DATABASE_URL_WORKER'), { poolMax: 3 });
+const MIN = 60_000;
+
+async function newRequest(plate: string, o: { deadlineMin?: number; hardMin?: number } = {}) {
+  const { rows } = await admin.query(
+    `INSERT INTO access_request (building_id, company_id, plate_norm, purpose, deadline_at, hard_deadline_at)
+     VALUES ($1,$2,$3,'delivery', now() + make_interval(mins => $4), now() + make_interval(mins => $5)) RETURNING id`,
+    [ID.buildingA, ID.companyA1, plate, o.deadlineMin ?? 5, o.hardMin ?? 30],
+  );
+  return rows[0].id as string;
+}
+const state = async (id: string) =>
+  (await admin.query(`SELECT status FROM access_request WHERE id=$1`, [id])).rows[0]
+    .status as string;
+const notes = async (id: string) =>
+  (
+    await admin.query(
+      `SELECT channel, status, template, user_id, body_rendered FROM notification WHERE access_request_id=$1 ORDER BY channel::text, created_at`,
+      [id],
+    )
+  ).rows;
+
+async function queue(requestId: string, o: { phone?: string | null; email?: string } = {}) {
+  const token = newToken();
+  await db.withContext({ role: 'worker' }, (tx) =>
+    queueRequestMessages(tx, {
+      buildingId: ID.buildingA,
+      requestId,
+      plate: 'MH12NT0001',
+      company: 'Fixture Co',
+      building: 'Tower',
+      purpose: 'delivery',
+      appUrl: 'http://localhost:3000',
+      kind: 'new',
+      smsDelayMinutes: 2,
+      recipients: [
+        {
+          userId: ID.adminA1,
+          email: o.email ?? 'a1@example.com',
+          phone: o.phone === undefined ? '+910000000001' : o.phone,
+          token,
+        },
+      ],
+    }),
+  );
+  return token;
+}
+
+beforeAll(async () => {
+  await buildWorld(admin);
+});
+afterAll(async () => {
+  await wipeWorld(admin);
+  await admin.end();
+  await db.disconnect();
+});
+
+describe('message queue', () => {
+  it('an inbox entry and an email at once, an SMS after the delay, and the link carries the raw token', async () => {
+    const id = await newRequest('MH12NT0001');
+    const token = await queue(id);
+    const n = await notes(id);
+    expect(n.map((x) => `${x.channel}:${x.status}`)).toEqual([
+      'EMAIL:QUEUED',
+      'INBOX:SENT',
+      'SMS:QUEUED',
+    ]);
+    expect(n.find((x) => x.channel === 'EMAIL').body_rendered).toContain(`/r/${token}`);
+    const sms = await admin.query(
+      `SELECT send_after > now() + interval '90 seconds' AS later FROM notification WHERE access_request_id=$1 AND channel='SMS'`,
+      [id],
+    );
+    expect(sms.rows[0].later).toBe(true);
+    // Only the hash of the token is stored as a credential.
+    const dump = await admin.query(
+      `SELECT count(*)::int AS n FROM approval_token WHERE token_hash=$1`,
+      [token],
+    );
+    expect(dump.rows[0].n).toBe(0);
+  });
+
+  it('no phone, no SMS', async () => {
+    const id = await newRequest('MH12NT0002');
+    await queue(id, { phone: null });
+    expect((await notes(id)).map((x) => x.channel)).toEqual(['EMAIL', 'INBOX']);
+  });
+});
+
+describe('delivery', () => {
+  it('sends the email now (as a demo suppression), the SMS only when due, and nothing for an answered request', async () => {
+    const id = await newRequest('MH12NT0010');
+    await queue(id);
+    const r1 = await dispatchDue(db, undefined, new Date());
+    expect(r1.sent).toBeGreaterThanOrEqual(1);
+    expect((await notes(id)).filter((x) => x.channel === 'EMAIL')[0].status).toBe(
+      'SUPPRESSED_DEMO',
+    );
+    expect((await notes(id)).filter((x) => x.channel === 'SMS')[0].status).toBe('QUEUED');
+
+    // Answered before the SMS delay: the SMS is cancelled, never sent.
+    await admin.query(`UPDATE access_request SET status='APPROVED' WHERE id=$1`, [id]);
+    await dispatchDue(db, undefined, new Date(Date.now() + 3 * MIN));
+    expect((await notes(id)).filter((x) => x.channel === 'SMS')[0].status).toBe('CANCELLED');
+  });
+
+  it('an unanswered request gets its SMS after the delay', async () => {
+    const id = await newRequest('MH12NT0011');
+    await queue(id);
+    await dispatchDue(db, undefined, new Date(Date.now() + 3 * MIN));
+    expect((await notes(id)).filter((x) => x.channel === 'SMS')[0].status).toBe('SUPPRESSED_DEMO');
+  });
+
+  it('an email that fails for good brings the SMS forward', async () => {
+    const id = await newRequest('MH12NT0012');
+    await queue(id, { email: 'bounce@example.com' });
+    const r = await dispatchDue(db, undefined, new Date());
+    expect(r.failed).toBeGreaterThanOrEqual(1);
+    expect((await notes(id)).filter((x) => x.channel === 'EMAIL')[0].status).toBe('FAILED');
+    // The SMS was due a couple of minutes later; the failure made it due now, so the next pass sends it.
+    await dispatchDue(db, undefined, new Date());
+    expect((await notes(id)).filter((x) => x.channel === 'SMS')[0].status).toBe('SUPPRESSED_DEMO');
+  });
+
+  it('two workers do not send the same message twice', async () => {
+    const id = await newRequest('MH12NT0013');
+    await queue(id);
+    const sent = await Promise.all([dispatchDue(db), dispatchDue(db), dispatchDue(db)]);
+    const emails = (await notes(id)).filter((x) => x.channel === 'EMAIL');
+    expect(emails).toHaveLength(1);
+    expect(emails[0].status).toBe('SUPPRESSED_DEMO');
+    expect(sent.reduce((a, b) => a + b.sent, 0)).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('timeouts', () => {
+  it('escalates at the deadline: the manager is told with their own working link', async () => {
+    const id = await newRequest('MH12NT0020', { deadlineMin: -1, hardMin: 30 });
+    const r = await escalateAndExpire(db, 'http://localhost:3000');
+    expect(r.escalated).toBeGreaterThanOrEqual(1);
+    expect(await state(id)).toBe('ESCALATED');
+    const n = await notes(id);
+    expect(
+      n.some(
+        (x) => x.template === 'request.escalated' && x.user_id === ID.mgrA && x.channel === 'INBOX',
+      ),
+    ).toBe(true);
+    const email = n.find((x) => x.channel === 'EMAIL' && x.user_id === ID.mgrA);
+    const token = /\/r\/([A-Za-z0-9_-]+)/.exec(email.body_rendered)![1]!;
+    const row = await admin.query(
+      `SELECT recipient_user_id FROM approval_token WHERE token_hash=$1`,
+      [hashToken(token)],
+    );
+    expect(row.rows[0].recipient_user_id).toBe(ID.mgrA);
+    // A second run does nothing more.
+    expect((await escalateAndExpire(db, 'http://localhost:3000')).escalated).toBe(0);
+    expect((await notes(id)).length).toBe(n.length);
+  });
+
+  it('expires at the hard deadline, from either open state', async () => {
+    const a = await newRequest('MH12NT0021', { deadlineMin: -10, hardMin: -1 });
+    const b = await newRequest('MH12NT0022', { deadlineMin: -10, hardMin: -1 });
+    await admin.query(`UPDATE access_request SET status='ESCALATED' WHERE id=$1`, [b]);
+    await escalateAndExpire(db, 'http://localhost:3000');
+    expect(await state(a)).toBe('EXPIRED');
+    expect(await state(b)).toBe('EXPIRED');
+    const audit = await admin.query(
+      `SELECT count(*)::int AS n FROM audit_log WHERE action='request.expired' AND subject_id = ANY($1::uuid[])`,
+      [[a, b]],
+    );
+    expect(audit.rows[0].n).toBe(2);
+  });
+
+  it('leaves answered and not-yet-due requests alone', async () => {
+    const answered = await newRequest('MH12NT0023', { deadlineMin: -10, hardMin: -1 });
+    await admin.query(
+      `UPDATE access_request SET status='APPROVED', admit_until = now() + interval '1 hour' WHERE id=$1`,
+      [answered],
+    );
+    const fresh = await newRequest('MH12NT0024');
+    await escalateAndExpire(db, 'http://localhost:3000');
+    expect(await state(answered)).toBe('APPROVED');
+    expect(await state(fresh)).toBe('PENDING');
+  });
+});

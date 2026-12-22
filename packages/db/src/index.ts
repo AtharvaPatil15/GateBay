@@ -34,6 +34,9 @@ export type {
   SessionRow,
   DeviceRow,
   ApprovalTokenRow,
+  ApprovalPage,
+  PassPage,
+  DecisionOutcome,
   OtpOutcome,
 } from './anonymous';
 export {
@@ -87,3 +90,11 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
 }
 
 export { autoCloseStale, recomputeOccupancy } from './worker-jobs';
+export {
+  dispatchDue,
+  escalateAndExpire,
+  fakeTransport,
+  queueRequestMessages,
+  type Recipient,
+  type Transport,
+} from './notify';
