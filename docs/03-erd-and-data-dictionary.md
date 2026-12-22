@@ -18,6 +18,8 @@ erDiagram
   GUARD_DEVICE |o--o{ SESSION : "device sessions"
   BUILDING ||--o{ GUARD_DEVICE : registers
   USER ||--o{ OTP_CHALLENGE : "second step"
+  USER ||--o{ AUTH_TOKEN : "invite and reset links"
+  BUILDING |o--o{ AUTH_TOKEN : scopes
   COMPANY ||--o{ VEHICLE : registers
   COMPANY ||--|| COMPANY_OCCUPANCY : counts
   COMPANY ||--o{ VISITOR_PASS : issues
@@ -49,6 +51,7 @@ erDiagram
   SESSION { uuid id PK uuid user_id FK uuid device_id FK uuid active_building_id FK string token_hash timestamp expires_at timestamp revoked_at }
   GUARD_DEVICE { uuid id PK uuid building_id FK string label string key_hmac timestamp revoked_at }
   OTP_CHALLENGE { uuid id PK uuid user_id FK string code_hash int attempts timestamp expires_at timestamp used_at }
+  AUTH_TOKEN { uuid id PK enum kind string token_hash UK uuid user_id FK uuid building_id FK timestamp expires_at timestamp used_at }
   VEHICLE { uuid id PK uuid building_id FK uuid company_id FK string plate_norm string owner_name enum vehicle_type bool active date valid_until }
   COMPANY_OCCUPANCY { uuid company_id PK uuid building_id FK int inside_count timestamp recomputed_at }
   VISITOR_PASS { uuid id PK uuid building_id FK uuid company_id FK uuid created_by FK string visitor_name string visitor_phone string visitor_email string plate_norm string code_hmac string token_hash timestamp valid_from timestamp valid_to int max_entries int entries_used enum status }

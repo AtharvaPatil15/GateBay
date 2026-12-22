@@ -63,6 +63,30 @@ flowchart LR
 
 One modular monolith, one worker, one small reader service, one database. Details, the data model and the API outline are in [docs/](docs/00-README.md): [architecture](docs/02-architecture.md), [data model](docs/03-erd-and-data-dictionary.md), [decision log](docs/10-decision-log.md) with the options rejected.
 
+### Data model
+
+The core of it. Tenant tables carry `building_id` and are covered by row level security; the full diagram with every column is in the [data dictionary](docs/03-erd-and-data-dictionary.md).
+
+```mermaid
+erDiagram
+  BUILDING ||--o{ GATE : has
+  BUILDING ||--o{ COMPANY : hosts
+  COMPANY ||--o{ VEHICLE : registers
+  COMPANY ||--o{ VISITOR_PASS : issues
+  COMPANY ||--o{ ACCESS_REQUEST : "is asked"
+  ACCESS_REQUEST ||--o{ APPROVAL_TOKEN : "links for"
+  ACCESS_REQUEST |o--o{ NOTIFICATION : triggers
+  GATE ||--o{ GATE_EVENT : records
+  VEHICLE |o--o{ GATE_EVENT : "matched in"
+  VISITOR_PASS |o--o{ GATE_EVENT : "used in"
+  ACCESS_REQUEST |o--o{ GATE_EVENT : "leads to"
+  GATE_EVENT |o--o{ PLATE_READ : "may have"
+  USER ||--o{ MEMBERSHIP : holds
+  BUILDING |o--o{ MEMBERSHIP : scopes
+  COMPANY |o--o{ MEMBERSHIP : scopes
+  BUILDING ||--o{ AUDIT_LOG : "scope, no foreign key"
+```
+
 ## Security
 
 - Tenant isolation is enforced by the database, not only by queries: forced row level security, a web role with no bypass, and no update or delete on the audit log. A cross-tenant test matrix runs on every table.
