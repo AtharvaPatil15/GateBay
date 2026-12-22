@@ -269,8 +269,11 @@ export class PassService {
       throw forbidden();
     const mk = `pass-miss:${auth.deviceId ?? auth.userId}`;
     if (this.misses.blocked(mk)) throw new AppError('too_many_checks', 429);
+    // Count the attempt before any await, so a burst of parallel guesses cannot all pass the check above;
+    // a pass that is found gives the attempt back.
+    this.misses.fail(mk);
     const hit = (id: string | null): string | null => {
-      if (!id) this.misses.fail(mk);
+      if (id) this.misses.refund(mk);
       return id;
     };
     if (entry.token) {

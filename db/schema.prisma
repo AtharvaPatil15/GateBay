@@ -446,6 +446,7 @@ model vehicle {
   vehicle_type vehicle_type @default(CAR)
   active       Boolean      @default(true)
   valid_until  DateTime?    @db.Date
+  deactivated_at DateTime?  @db.Timestamptz(6)
   created_at   DateTime     @default(now()) @db.Timestamptz(6)
   updated_at   DateTime     @default(now()) @db.Timestamptz(6)
   gate_event   gate_event[]

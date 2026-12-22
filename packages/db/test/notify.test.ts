@@ -191,3 +191,27 @@ describe('timeouts', () => {
     expect(await state(fresh)).toBe('PENDING');
   });
 });
+
+describe('passes past their end (known issue 34)', () => {
+  it('moves an active pass past its end to EXPIRED and leaves a running one alone', async () => {
+    const old = (
+      await admin.query(
+        `INSERT INTO visitor_pass (building_id, company_id, visitor_name, code_hmac, token_hash, valid_from, valid_to)
+         VALUES ($1,$2,'Old','code-old-1','tok-old-1', now() - interval '2 days', now() - interval '1 day') RETURNING id`,
+        [ID.buildingA, ID.companyA1],
+      )
+    ).rows[0].id as string;
+    const live = (
+      await admin.query(
+        `INSERT INTO visitor_pass (building_id, company_id, visitor_name, code_hmac, token_hash, valid_from, valid_to)
+         VALUES ($1,$2,'Live','code-live-1','tok-live-1', now(), now() + interval '1 day') RETURNING id`,
+        [ID.buildingA, ID.companyA1],
+      )
+    ).rows[0].id as string;
+    await escalateAndExpire(db, 'http://localhost:3000');
+    const st = async (id: string) =>
+      (await admin.query(`SELECT status FROM visitor_pass WHERE id=$1`, [id])).rows[0].status;
+    expect(await st(old)).toBe('EXPIRED');
+    expect(await st(live)).toBe('ACTIVE');
+  });
+});

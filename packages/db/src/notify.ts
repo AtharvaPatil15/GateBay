@@ -162,6 +162,11 @@ export async function escalateAndExpire(
       await tx.$executeRaw`
         INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id)
         VALUES (${e.building_id}::uuid, 'SYSTEM', 'request.expired', 'access_request', ${e.id}::uuid)`;
+    // A pass past its end moves to EXPIRED, so its six-digit code is free again and the pass list tells the truth
+    // (known issue 34). The gate already refused it by date; this only closes the loop.
+    await tx.$executeRaw`
+      UPDATE visitor_pass SET status = 'EXPIRED'
+       WHERE status = 'ACTIVE' AND valid_to <= ${now}::timestamptz`;
 
     const esc = await tx.$queryRaw<
       {
