@@ -79,7 +79,7 @@ export default async function Log({
             </option>
           ))}
         </select>
-        <label style={{ display: 'flex', gap: 6, alignItems: 'center', color: 'var(--t2)' }}>
+        <label className="check">
           <input type="checkbox" name="flagged" value="1" defaultChecked={flat.flagged === '1'} />{' '}
           Flagged only
         </label>

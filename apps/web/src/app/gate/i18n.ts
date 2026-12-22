@@ -12,6 +12,8 @@ const en = {
   gate: 'Gate',
   plate: 'Vehicle plate',
   platePlaceholder: 'MH12AB1234',
+  plateOdd:
+    'This does not look like an Indian plate. Check the letters, or go on if the vehicle is from abroad.',
   check: 'Check',
   photo: 'Read from a photo',
   photoRead:
@@ -117,6 +119,7 @@ const hi: Catalog = {
   gate: 'गेट',
   plate: 'वाहन नंबर',
   platePlaceholder: 'MH12AB1234',
+  plateOdd: 'यह भारतीय नंबर प्लेट जैसा नहीं दिखता। अक्षर जाँचें, या वाहन विदेशी हो तो आगे बढ़ें।',
   check: 'जाँचें',
   photo: 'फ़ोटो से पढ़ें',
   photoRead: 'फ़ोटो से पढ़ा ({pct}% पक्का)। हर अक्षर जाँचें, ज़रूरत हो तो सुधारें, फिर जाँचें दबाएँ',
@@ -218,6 +221,7 @@ const mr: Catalog = {
   gate: 'गेट',
   plate: 'वाहन क्रमांक',
   platePlaceholder: 'MH12AB1234',
+  plateOdd: 'हा भारतीय नंबर प्लेटसारखा दिसत नाही. अक्षरे तपासा, किंवा वाहन परदेशी असल्यास पुढे जा.',
   check: 'तपासा',
   photo: 'फोटोवरून वाचा',
   photoRead: 'फोटोवरून वाचले ({pct}% खात्री). प्रत्येक अक्षर तपासा, गरज असल्यास दुरुस्त करा, मग तपासा दाबा',

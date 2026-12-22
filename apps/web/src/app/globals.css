@@ -56,6 +56,11 @@ button {
   color: inherit;
   cursor: pointer;
 }
+select,
+input,
+textarea {
+  font-family: inherit;
+}
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -93,6 +98,9 @@ svg.i {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
   height: calc(100% - 28px);
+}
+.shell.withbar {
+  height: calc(100% - 73px);
 }
 .rail {
   background: var(--rail);
@@ -159,6 +167,11 @@ nav .n {
   margin-left: auto;
   font-family: var(--mono);
   font-size: 12px;
+}
+nav .ngroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 nav .sep {
   height: 1px;
@@ -855,6 +868,30 @@ select.in {
 .row .field.fix {
   flex: none;
 }
+/* a settings grid: four equal columns, tops aligned so hints do not push neighbours out of line */
+.row.cols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20px 24px;
+  align-items: start;
+  margin-bottom: 20px;
+}
+.row.cols .field.span2 {
+  grid-column: span 2;
+}
+@media (max-width: 1100px) {
+  .row.cols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .row.cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .row.cols .field.span2 {
+    grid-column: auto;
+  }
+}
 .msg {
   padding: 8px 12px;
   border: 1px solid var(--line-strong);
@@ -911,12 +948,34 @@ details.add .body {
 }
 .searchbar {
   display: flex;
-  gap: 8px;
-  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: flex-end;
   margin-top: 16px;
 }
 .searchbar .in {
   max-width: 280px;
+}
+.searchbar input[type='date'] {
+  width: 148px;
+}
+.searchbar select.in {
+  width: auto;
+  max-width: 200px;
+}
+.searchbar .btn {
+  height: 32px;
+  min-width: 0;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+.searchbar .check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  color: var(--t2);
+  white-space: nowrap;
 }
 .pager {
   display: flex;
@@ -1186,12 +1245,20 @@ html[data-rail='c'] .railfoot {
 }
 .gresult .gh {
   font-size: 20px;
+  line-height: 28px;
   font-weight: 500;
 }
 .gresult .gp {
   font-size: 28px;
+  line-height: 36px;
   letter-spacing: 0.08em;
-  margin: 4px 0;
+  margin: 8px 0 4px;
+}
+.ghint {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ask);
 }
 .gresult .gwhy {
   margin: 4px 0;
@@ -1336,6 +1403,8 @@ html[data-rail='c'] .railfoot {
 }
 .demobar.fixed {
   margin: 0;
+  min-height: 45px;
+  padding: 8px 24px;
   border-radius: 0;
   border-width: 0 0 1px;
 }

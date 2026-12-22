@@ -107,28 +107,38 @@ const LABEL: Record<AuthContext['role'], string> = {
   guard: 'Guard',
 };
 
-function items(auth: AuthContext): { key: Key; href: string; label: string }[] {
-  const out: { key: Key; href: string; label: string }[] = [];
-  if (auth.role === 'guard') out.push({ key: 'gate', href: '/gate', label: 'Gate' });
+type NavItem = { key: Key; href: string; label: string };
+
+/** Groups are separated by a hairline, as in the approved overview design. */
+function groups(auth: AuthContext): NavItem[][] {
+  const gate = { key: 'log', href: '/log', label: 'Gate log' } as const;
+  const requests = { key: 'requests', href: '/requests', label: 'Requests' } as const;
+  const onBehalf: NavItem[] = [
+    { key: 'passes', href: '/passes', label: 'Visitor passes' },
+    { key: 'vehicles', href: '/vehicles', label: 'Vehicles' },
+    { key: 'inbox', href: '/inbox', label: 'Inbox' },
+  ];
+  const account: NavItem = { key: 'account', href: '/account', label: 'Account' };
+  if (auth.role === 'guard') return [[{ key: 'gate', href: '/gate', label: 'Gate' }, account]];
+  if (auth.role === 'company_admin') return [[gate, requests, ...onBehalf], [account]];
   if (auth.role === 'building_manager')
-    out.push({ key: 'overview', href: '/overview', label: 'Overview' });
-  if (auth.role === 'building_manager' || auth.role === 'company_admin') {
-    out.push({ key: 'log', href: '/log', label: 'Gate log' });
-    out.push({ key: 'requests', href: '/requests', label: 'Requests' });
-    out.push({ key: 'passes', href: '/passes', label: 'Visitor passes' });
-    out.push({ key: 'vehicles', href: '/vehicles', label: 'Vehicles' });
-    out.push({ key: 'inbox', href: '/inbox', label: 'Inbox' });
-  }
-  if (auth.role === 'building_manager') {
-    out.push({ key: 'blocklist', href: '/blocklist', label: 'Blocklist' });
-    out.push({ key: 'sync', href: '/sync', label: 'Sync issues' });
-    out.push({ key: 'companies', href: '/companies', label: 'Companies' });
-    out.push({ key: 'people', href: '/people', label: 'People' });
-    out.push({ key: 'devices', href: '/devices', label: 'Devices' });
-    out.push({ key: 'settings', href: '/settings', label: 'Settings' });
-  }
-  out.push({ key: 'account', href: '/account', label: 'Account' });
-  return out;
+    return [
+      [
+        { key: 'overview', href: '/overview', label: 'Overview' },
+        gate,
+        requests,
+        { key: 'companies', href: '/companies', label: 'Companies' },
+        { key: 'people', href: '/people', label: 'People' },
+      ],
+      [
+        { key: 'blocklist', href: '/blocklist', label: 'Blocklist' },
+        { key: 'devices', href: '/devices', label: 'Devices' },
+        { key: 'sync', href: '/sync', label: 'Sync issues' },
+        { key: 'settings', href: '/settings', label: 'Settings' },
+      ],
+      [...onBehalf, account],
+    ];
+  return [[account]];
 }
 
 /** The signed-in frame from the approved overview design: dark rail, one scrolling main. Only pages that exist are listed. */
@@ -142,49 +152,56 @@ export async function Shell(props: {
   const { auth, current } = props;
   const me = await services().directory.me(auth);
   return (
-    <div className="shell">
-      <aside className="rail">
-        <div className="brand">
-          <div className="bt">
-            <b>GateBay</b>
-            <span>{me.building || 'No building'}</span>
+    <>
+      <DemoBar auth={auth} flat />
+      <div className={auth.sandbox ? 'shell withbar' : 'shell'}>
+        <aside className="rail">
+          <div className="brand">
+            <div className="bt">
+              <b>GateBay</b>
+              <span>{me.building || 'No building'}</span>
+            </div>
+            <RailToggle />
           </div>
-          <RailToggle />
-        </div>
-        <nav aria-label="Main" id="rail-nav">
-          {items(auth).map((it) => (
-            <Link
-              key={it.key}
-              href={it.href}
-              aria-current={it.key === current ? 'page' : undefined}
-              title={it.label}
-            >
-              <svg className="i" viewBox="0 0 16 16">
-                {ICONS[it.key]}
-              </svg>
-              <span className="l">{it.label}</span>
-            </Link>
-          ))}
-        </nav>
-        <div className="railfoot">
-          <div className="who">{me.name}</div>
-          <div className="role">{LABEL[auth.role]}</div>
-          <form action={logoutAction}>
-            <input type="hidden" name="csrf" value={auth.csrf} />
-            <button type="submit">Sign out</button>
-          </form>
-        </div>
-      </aside>
-      <main>
-        <DemoBar auth={auth} />
-        <header className="top">
-          <div className="title">
-            <h1>{props.title}</h1>
-            {props.sub ? <p className="sub">{props.sub}</p> : null}
+          <nav aria-label="Main" id="rail-nav">
+            {groups(auth).map((group, gi) => (
+              <div className="ngroup" key={gi}>
+                {gi > 0 ? <div className="sep" role="separator" /> : null}
+                {group.map((it) => (
+                  <Link
+                    key={it.key}
+                    href={it.href}
+                    aria-current={it.key === current ? 'page' : undefined}
+                    title={it.label}
+                  >
+                    <svg className="i" viewBox="0 0 16 16">
+                      {ICONS[it.key]}
+                    </svg>
+                    <span className="l">{it.label}</span>
+                  </Link>
+                ))}
+              </div>
+            ))}
+          </nav>
+          <div className="railfoot">
+            <div className="who">{me.name}</div>
+            <div className="role">{LABEL[auth.role]}</div>
+            <form action={logoutAction}>
+              <input type="hidden" name="csrf" value={auth.csrf} />
+              <button type="submit">Sign out</button>
+            </form>
           </div>
-        </header>
-        {props.children}
-      </main>
-    </div>
+        </aside>
+        <main>
+          <header className="top">
+            <div className="title">
+              <h1>{props.title}</h1>
+              {props.sub ? <p className="sub">{props.sub}</p> : null}
+            </div>
+          </header>
+          {props.children}
+        </main>
+      </div>
+    </>
   );
 }

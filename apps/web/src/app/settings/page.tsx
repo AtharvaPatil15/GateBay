@@ -47,7 +47,7 @@ export default async function Settings({
         <section aria-label="Building rules">
           <form action={saveSettingsAction}>
             <input type="hidden" name="csrf" value={auth.csrf} />
-            <div className="row">
+            <div className="row cols">
               {num(
                 's-bays',
                 'Total bays',
@@ -77,7 +77,7 @@ export default async function Settings({
                 </select>
               </div>
             </div>
-            <div className="row">
+            <div className="row cols">
               {num(
                 's-esc',
                 'Escalate after (minutes)',

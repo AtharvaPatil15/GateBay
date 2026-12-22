@@ -68,7 +68,7 @@ export default async function Passes({
             <summary>New pass</summary>
             <form className="body" action={createPassAction}>
               <input type="hidden" name="csrf" value={auth.csrf} />
-              <div className="row">
+              <div className="row cols">
                 {auth.role === 'building_manager' ? (
                   <div className="field">
                     <label htmlFor="p-company">Company</label>
@@ -96,7 +96,7 @@ export default async function Passes({
                   />
                 </div>
               </div>
-              <div className="row">
+              <div className="row cols">
                 <div className="field">
                   <label htmlFor="p-email">Email (optional)</label>
                   <input id="p-email" className="in" name="email" type="email" maxLength={120} />

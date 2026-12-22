@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { looksLikeIndianPlate } from '@gatebay/shared/plate';
 import { CATALOGS, LANGS, LANG_NAME, isLang, t, type Key, type Lang } from './i18n';
 import * as store from './offline';
 
@@ -90,6 +91,8 @@ export function GateApp(props: {
   const [lang, setLang] = useState<Lang>('en');
   const [gateId, setGateId] = useState(gates[0]?.id ?? '');
   const [plate, setPlate] = useState('');
+  const typed = plate.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  const plateOdd = typed.length >= 6 && !looksLikeIndianPlate(typed);
   const [shown, setShown] = useState<Shown | null>(null);
   const [inside, setInside] = useState<Inside[]>([]);
   const [count, setCount] = useState<{ inside: number; bays: number } | null>(null);
@@ -534,7 +537,13 @@ export function GateApp(props: {
           placeholder={L('platePlaceholder')}
           value={plate}
           onChange={(e) => setPlate(e.target.value.toUpperCase())}
+          aria-describedby={plateOdd ? 'gate-plate-hint' : undefined}
         />
+        {plateOdd ? (
+          <p id="gate-plate-hint" className="ghint" role="status">
+            {L('plateOdd')}
+          </p>
+        ) : null}
         <div className="grow">
           <button type="submit" className="btn primary big" disabled={busy || !gateId}>
             {busy ? L('loading') : L('check')}
