@@ -1,0 +1,269 @@
+import { passMessage } from '@gatebay/shared';
+import type { Db } from '@gatebay/db';
+import {
+  conflict,
+  forbidden,
+  hashToken,
+  hmac,
+  invalid,
+  newToken,
+  normalisePlate,
+  notFound,
+} from '@gatebay/shared';
+import { z } from 'zod';
+import { toTenant, type AuthContext } from './auth/types';
+
+const uuid = z.string().uuid();
+
+const input = z.object({
+  companyId: z.string().uuid().optional(),
+  visitorName: z.string().trim().min(1).max(80),
+  phone: z.string().trim().max(20).optional(),
+  email: z.string().trim().email().max(120).optional().or(z.literal('')),
+  plate: z.string().trim().max(40).optional(),
+  validFrom: z.coerce.date().optional(),
+  validTo: z.coerce.date(),
+  maxEntries: z.coerce.number().int().min(1).max(50).default(1),
+  /** True when the person saw the existing pass and still wants a new one. */
+  forceNew: z.boolean().default(false),
+});
+export type PassInput = z.input<typeof input>;
+
+export interface PassView {
+  id: string;
+  visitorName: string;
+  plate: string | null;
+  validFrom: Date;
+  validTo: Date;
+  maxEntries: number;
+  entriesUsed: number;
+  status: 'ACTIVE' | 'USED' | 'EXPIRED' | 'REVOKED';
+  company: string;
+}
+
+/** The six-digit code is derived from the token, so the pass page can show it without storing it. */
+export const codeFor = (secret: string, token: string): string => {
+  const n = parseInt(hmac(secret, `passcode:${token}`).slice(0, 8), 16) % 1_000_000;
+  return String(n).padStart(6, '0');
+};
+const codeKey = (secret: string, buildingId: string, code: string) =>
+  hmac(secret, `pass:${buildingId}:${code}`);
+
+/** Visitor passes (FR-19 to FR-22). Created by a company admin or the manager; shown to the visitor by a link. */
+export class PassService {
+  constructor(
+    private readonly db: Db,
+    private readonly secret: string,
+    private readonly appUrl: string,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  /**
+   * Creates a pass, or, unless `forceNew`, returns an existing active pass for the same visitor name and company
+   * whose window touches the same day (FR-22). The link and code are returned only here: they are not stored.
+   */
+  async create(
+    auth: AuthContext,
+    raw: PassInput,
+  ): Promise<
+    { existing: true; pass: PassView } | { existing: false; id: string; link: string; code: string }
+  > {
+    if (!auth.buildingId || (auth.role !== 'company_admin' && auth.role !== 'building_manager'))
+      throw forbidden();
+    const parsed = input.safeParse(raw);
+    if (!parsed.success) throw invalid('invalid_pass');
+    const p = parsed.data;
+    const companyId = auth.role === 'company_admin' ? auth.companyId : (p.companyId ?? null);
+    if (!companyId) throw invalid('company_required');
+    let plate: string | null = null;
+    if (p.plate) {
+      const n = normalisePlate(p.plate);
+      if (!n.ok) throw invalid(`plate_${n.reason}`);
+      plate = n.plate;
+    }
+    const from = p.validFrom ?? this.now();
+    const buildingId = auth.buildingId;
+
+    if (!p.forceNew) {
+      const found = await this.findExisting(auth, companyId, p.visitorName, from, p.validTo);
+      if (found) return { existing: true, pass: found };
+    }
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const token = newToken();
+      const code = codeFor(this.secret, token);
+      const rows = await this.db.withContext(
+        toTenant(auth),
+        (tx) =>
+          tx.$queryRaw<{ out_status: string; out_id: string | null }[]>`
+          SELECT * FROM pass_create(${companyId}::uuid, ${p.visitorName}, ${p.phone ?? null}, ${p.email || null},
+            ${plate}, ${from}::timestamptz, ${p.validTo}::timestamptz, ${p.maxEntries},
+            ${codeKey(this.secret, buildingId, code)}, ${hashToken(token)})`,
+      );
+      const r = rows[0]!;
+      if (r.out_status === 'code_taken') continue;
+      if (r.out_status === 'invalid') throw invalid('invalid_pass');
+      if (r.out_status === 'company_unavailable') throw invalid('company_unavailable');
+      const link = `${this.appUrl.replace(/\/$/, '')}/p/${token}`;
+      await this.deliver(auth, companyId, r.out_id!, p, link, from);
+      return { existing: false, id: r.out_id!, link, code };
+    }
+    throw conflict('code_unavailable');
+  }
+
+  private async findExisting(
+    auth: AuthContext,
+    companyId: string,
+    name: string,
+    from: Date,
+    to: Date,
+  ): Promise<PassView | null> {
+    const rows = await this.db.withContext(toTenant(auth), (tx) =>
+      tx.visitor_pass.findMany({
+        where: {
+          company_id: companyId,
+          status: 'ACTIVE',
+          visitor_name: { equals: name, mode: 'insensitive' },
+          valid_from: { lt: to },
+          valid_to: { gt: from },
+        },
+        select: this.select,
+        orderBy: { created_at: 'desc' },
+        take: 1,
+      }),
+    );
+    return rows[0] ? this.view(rows[0]) : null;
+  }
+
+  /** The visitor gets the link by email or SMS if the admin gave one. Queued like any other message; fakes only. */
+  private async deliver(
+    auth: AuthContext,
+    companyId: string,
+    passId: string,
+    p: {
+      visitorName: string;
+      email?: string | undefined;
+      phone?: string | undefined;
+      validTo: Date;
+    },
+    link: string,
+    from: Date,
+  ): Promise<void> {
+    if (!p.email && !p.phone) return;
+    await this.db.withContext(toTenant(auth), async (tx) => {
+      const [company, building] = await Promise.all([
+        tx.company.findFirst({
+          where: { id: companyId },
+          select: { name: true },
+        }),
+        tx.building.findFirst({ select: { name: true } }),
+      ]);
+      const msg = passMessage({
+        visitor: p.visitorName.split(' ')[0]!,
+        company: company?.name ?? 'The company',
+        building: building?.name ?? '',
+        link,
+        validFrom: from.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+        validTo: p.validTo.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+      });
+      const text = `${msg.subject}\n\n${msg.text}`;
+      if (p.email)
+        await tx.$executeRaw`
+          INSERT INTO notification (building_id, visitor_pass_id, channel, recipient_address, template, body_rendered)
+          VALUES (${auth.buildingId}::uuid, ${passId}::uuid, 'EMAIL', ${p.email}, 'pass.created', ${text})`;
+      if (p.phone)
+        await tx.$executeRaw`
+          INSERT INTO notification (building_id, visitor_pass_id, channel, recipient_address, template, body_rendered)
+          VALUES (${auth.buildingId}::uuid, ${passId}::uuid, 'SMS', ${p.phone}, 'pass.created', ${`${msg.subject}. ${link}`})`;
+    });
+  }
+
+  private readonly select = {
+    id: true,
+    visitor_name: true,
+    plate_norm: true,
+    valid_from: true,
+    valid_to: true,
+    max_entries: true,
+    entries_used: true,
+    status: true,
+    company: { select: { name: true } },
+  } as const;
+
+  private view(r: {
+    id: string;
+    visitor_name: string;
+    plate_norm: string | null;
+    valid_from: Date;
+    valid_to: Date;
+    max_entries: number;
+    entries_used: number;
+    status: PassView['status'];
+    company: { name: string };
+  }): PassView {
+    const expired = r.status === 'ACTIVE' && r.valid_to <= this.now();
+    return {
+      id: r.id,
+      visitorName: r.visitor_name,
+      plate: r.plate_norm,
+      validFrom: r.valid_from,
+      validTo: r.valid_to,
+      maxEntries: r.max_entries,
+      entriesUsed: r.entries_used,
+      status: expired ? 'EXPIRED' : r.status,
+      company: r.company.name,
+    };
+  }
+
+  async list(auth: AuthContext): Promise<PassView[]> {
+    if (!auth.buildingId || (auth.role !== 'company_admin' && auth.role !== 'building_manager'))
+      throw forbidden();
+    const rows = await this.db.withContext(toTenant(auth), (tx) =>
+      tx.visitor_pass.findMany({ select: this.select, orderBy: { created_at: 'desc' }, take: 100 }),
+    );
+    return rows.map((r) => this.view(r));
+  }
+
+  async revoke(auth: AuthContext, id: string): Promise<boolean> {
+    if (!uuid.safeParse(id).success) throw notFound();
+    if (!auth.buildingId || (auth.role !== 'company_admin' && auth.role !== 'building_manager'))
+      throw forbidden();
+    try {
+      return await this.db.withContext(toTenant(auth), async (tx) => {
+        const r = await tx.$queryRaw<{ ok: boolean }[]>`SELECT pass_revoke(${id}::uuid) AS ok`;
+        return r[0]!.ok;
+      });
+    } catch {
+      // A pass of another company, or one that does not exist, looks the same.
+      throw notFound();
+    }
+  }
+
+  /** The visitor's page. The code is worked out from the token in the link. */
+  async page(token: string) {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
+    const p = await this.db.anonymous.passPage(hashToken(token));
+    return p ? { ...p, code: codeFor(this.secret, token) } : null;
+  }
+
+  /** Guard: the pass named by a typed six-digit code or a scanned token, or null. */
+  async resolve(
+    auth: AuthContext,
+    entry: { code?: string; token?: string },
+  ): Promise<string | null> {
+    if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
+      throw forbidden();
+    if (entry.token) {
+      if (entry.token.length < 20 || entry.token.length > 100) return null;
+      const r = await this.db.anonymous.resolvePassToken(hashToken(entry.token));
+      return r && r.buildingId === auth.buildingId ? r.passId : null;
+    }
+    const code = (entry.code ?? '').replace(/\s/g, '');
+    if (!/^\d{6}$/.test(code)) return null;
+    const key = codeKey(this.secret, auth.buildingId, code);
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const r = await tx.$queryRaw<{ id: string | null }[]>`SELECT pass_resolve_code(${key}) AS id`;
+      return r[0]?.id ?? null;
+    });
+  }
+}

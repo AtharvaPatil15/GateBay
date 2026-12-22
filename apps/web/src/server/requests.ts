@@ -1,0 +1,282 @@
+import { queueRequestMessages, type Db, type Recipient, type Tx } from '@gatebay/db';
+import {
+  conflict,
+  forbidden,
+  hashToken,
+  invalid,
+  newToken,
+  normalisePlate,
+  notFound,
+} from '@gatebay/shared';
+import { z } from 'zod';
+import { toTenant, type AuthContext } from './auth/types';
+
+const uuid = z.string().uuid();
+
+export type RequestStatus =
+  'PENDING' | 'ESCALATED' | 'APPROVED' | 'DECLINED' | 'EXPIRED' | 'CANCELLED' | 'REVOKED';
+
+export interface RequestView {
+  id: string;
+  plate: string;
+  company: string;
+  purpose: string | null;
+  status: RequestStatus;
+  createdAt: Date;
+  deadlineAt: Date;
+  hardDeadlineAt: Date;
+  admitUntil: Date | null;
+  decidedAt: Date | null;
+  used: boolean;
+}
+
+interface Row {
+  out_status: string;
+  out_id: string | null;
+  out_deadline: Date | null;
+  out_hard_deadline: Date | null;
+}
+
+const OPEN: RequestStatus[] = ['PENDING', 'ESCALATED'];
+
+/**
+ * Access requests (FR-14 to FR-18): a guard asks the visited company, the company's admins answer, the building
+ * manager can answer at any time. Every change is a database function with one conditional update; this class adds
+ * the people to notify, the message queue and the shape of the answers.
+ */
+export class RequestService {
+  constructor(
+    private readonly db: Db,
+    private readonly appUrl: string,
+  ) {}
+
+  async create(
+    auth: AuthContext,
+    input: { plate: string; companyId: string; purpose?: string },
+  ): Promise<{
+    id: string;
+    status: 'created' | 'duplicate';
+    deadlineAt: Date;
+    hardDeadlineAt: Date;
+  }> {
+    if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
+      throw forbidden();
+    const p = normalisePlate(input.plate);
+    if (!p.ok) throw invalid(`plate_${p.reason}`);
+    if (!uuid.safeParse(input.companyId).success) throw invalid('invalid_company');
+    const purpose = (input.purpose ?? '').trim();
+    if (purpose.length > 200) throw invalid('purpose_too_long');
+    const buildingId = auth.buildingId;
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const people = await tx.$queryRaw<
+        { user_id: string; email: string; phone_e164: string | null }[]
+      >`SELECT * FROM request_recipients(${input.companyId}::uuid)`;
+      const tokens = people.map((u) => ({ u, token: newToken() }));
+      const rows = await tx.$queryRaw<Row[]>`
+        SELECT * FROM request_create(${p.plate}, ${input.companyId}::uuid, ${purpose},
+          ${JSON.stringify(tokens.map((t) => ({ user_id: t.u.user_id, token_hash: hashToken(t.token) })))}::jsonb)`;
+      const r = rows[0]!;
+      if (r.out_status === 'invalid') throw invalid('invalid_request');
+      if (r.out_status === 'company_unavailable') throw invalid('company_unavailable');
+      if (r.out_status === 'blocklisted') throw conflict('blocklisted');
+      if (r.out_status === 'already_inside') throw conflict('already_inside');
+      const base = {
+        id: r.out_id!,
+        deadlineAt: r.out_deadline!,
+        hardDeadlineAt: r.out_hard_deadline!,
+      };
+      if (r.out_status === 'duplicate') return { ...base, status: 'duplicate' as const };
+
+      const [company, building] = await Promise.all([
+        tx.company.findFirst({ where: { id: input.companyId }, select: { name: true } }),
+        tx.building.findFirst({ select: { name: true, sms_after_minutes: true } }),
+      ]);
+      const recipients: Recipient[] = tokens.map(({ u, token }) => ({
+        userId: u.user_id,
+        email: u.email,
+        phone: u.phone_e164,
+        token,
+      }));
+      await queueRequestMessages(tx, {
+        buildingId,
+        requestId: base.id,
+        plate: p.plate,
+        company: company?.name ?? '',
+        building: building?.name ?? '',
+        purpose: purpose || null,
+        appUrl: this.appUrl,
+        kind: 'new',
+        smsDelayMinutes: building?.sms_after_minutes ?? 2,
+        recipients,
+      });
+      return { ...base, status: 'created' as const };
+    });
+  }
+
+  /** One request, as the guard polls it. Row-level security limits it to the caller's building and, for a company admin, company. */
+  async get(auth: AuthContext, id: string): Promise<RequestView> {
+    if (!uuid.safeParse(id).success) throw notFound();
+    const rows = await this.select(auth, { id });
+    if (!rows[0]) throw notFound();
+    return rows[0];
+  }
+
+  /** Open requests first, then the most recent answered ones. */
+  async list(auth: AuthContext, opts: { openOnly?: boolean } = {}): Promise<RequestView[]> {
+    if (!auth.buildingId || auth.role === 'guard') throw forbidden();
+    return this.select(auth, opts.openOnly ? { status: { in: OPEN } } : {});
+  }
+
+  private select(auth: AuthContext, where: object): Promise<RequestView[]> {
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const rows = await tx.access_request.findMany({
+        where,
+        select: {
+          id: true,
+          plate_norm: true,
+          purpose: true,
+          status: true,
+          created_at: true,
+          deadline_at: true,
+          hard_deadline_at: true,
+          admit_until: true,
+          decided_at: true,
+          consumed_at: true,
+          company: { select: { name: true } },
+        },
+        orderBy: { created_at: 'desc' },
+        take: 100,
+      });
+      const view = rows.map((r): RequestView => ({
+        id: r.id,
+        plate: r.plate_norm,
+        company: r.company.name,
+        purpose: r.purpose,
+        status: r.status,
+        createdAt: r.created_at,
+        deadlineAt: r.deadline_at,
+        hardDeadlineAt: r.hard_deadline_at,
+        admitUntil: r.admit_until,
+        decidedAt: r.decided_at,
+        used: r.consumed_at !== null,
+      }));
+      return view.sort(
+        (a, b) =>
+          Number(!OPEN.includes(a.status)) - Number(!OPEN.includes(b.status)) ||
+          b.createdAt.getTime() - a.createdAt.getTime(),
+      );
+    });
+  }
+
+  /** A company admin or the manager answers from the console. */
+  async decide(auth: AuthContext, id: string, approve: boolean): Promise<'approved' | 'declined'> {
+    if (!uuid.safeParse(id).success) throw notFound();
+    if (!auth.buildingId || (auth.role !== 'company_admin' && auth.role !== 'building_manager'))
+      throw forbidden();
+    const r = await this.db.withContext(toTenant(auth), (tx) => this.call(tx, id, approve, null));
+    return this.outcome(r);
+  }
+
+  /** The answer from an emailed or texted link. The token is checked and used up inside the database function. */
+  async decideWithToken(token: string, approve: boolean): Promise<'approved' | 'declined'> {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 100) throw notFound();
+    const r = await this.db.anonymous.decideWithToken(hashToken(token), approve);
+    return this.outcome({ out_status: r.status, out_current: r.current });
+  }
+
+  private async call(tx: Tx, id: string | null, approve: boolean, tokenHash: string | null) {
+    const rows = await tx.$queryRaw<{ out_status: string; out_current: string | null }[]>`
+      SELECT * FROM request_decide(${id}::uuid, ${approve}, ${tokenHash})`;
+    return rows[0]!;
+  }
+
+  private outcome(r: { out_status: string; out_current: string | null }): 'approved' | 'declined' {
+    switch (r.out_status) {
+      case 'approved':
+      case 'declined':
+        return r.out_status;
+      case 'closed':
+        throw conflict('request_closed', r.out_current ?? undefined);
+      case 'token_expired':
+        throw conflict('token_expired');
+      case 'forbidden':
+        throw forbidden();
+      default:
+        throw notFound();
+    }
+  }
+
+  /** What a link shows. Reads only. */
+  async linkPage(token: string) {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
+    return this.db.anonymous.approvalPage(hashToken(token));
+  }
+
+  async cancel(auth: AuthContext, id: string): Promise<boolean> {
+    if (!uuid.safeParse(id).success) throw notFound();
+    if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
+      throw forbidden();
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const r = await tx.$queryRaw<{ ok: boolean }[]>`SELECT request_cancel(${id}::uuid) AS ok`;
+      return r[0]!.ok;
+    });
+  }
+
+  async revoke(auth: AuthContext, id: string): Promise<boolean> {
+    if (!uuid.safeParse(id).success) throw notFound();
+    if (auth.role !== 'building_manager' || !auth.buildingId) throw forbidden();
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const r = await tx.$queryRaw<{ ok: boolean }[]>`SELECT request_revoke(${id}::uuid) AS ok`;
+      return r[0]!.ok;
+    });
+  }
+
+  // ------------------------------------------------------------ inbox
+
+  async inbox(auth: AuthContext) {
+    if (!auth.buildingId) throw forbidden();
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const rows = await tx.notification.findMany({
+        where: { channel: 'INBOX', user_id: auth.userId },
+        select: {
+          id: true,
+          body_rendered: true,
+          created_at: true,
+          read_at: true,
+          access_request_id: true,
+        },
+        orderBy: { created_at: 'desc' },
+        take: 50,
+      });
+      return rows.map((n) => {
+        const [subject = '', ...rest] = (n.body_rendered ?? '').split('\n\n');
+        return {
+          id: n.id,
+          subject,
+          text: rest.join('\n\n'),
+          at: n.created_at,
+          read: n.read_at !== null,
+          requestId: n.access_request_id,
+        };
+      });
+    });
+  }
+
+  async markRead(auth: AuthContext, id: string): Promise<void> {
+    if (!uuid.safeParse(id).success) throw notFound();
+    if (!auth.buildingId) throw forbidden();
+    await this.db.withContext(toTenant(auth), (tx) =>
+      tx.notification.updateMany({
+        where: { id, user_id: auth.userId, read_at: null },
+        data: { read_at: new Date() },
+      }),
+    );
+  }
+
+  async unreadCount(auth: AuthContext): Promise<number> {
+    if (!auth.buildingId) return 0;
+    return this.db.withContext(toTenant(auth), (tx) =>
+      tx.notification.count({ where: { channel: 'INBOX', user_id: auth.userId, read_at: null } }),
+    );
+  }
+}

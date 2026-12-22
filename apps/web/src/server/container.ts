@@ -6,6 +6,8 @@ import { DirectoryService } from './directory';
 import { FleetService } from './fleet';
 import { GateService } from './gate';
 import { BuildingService } from './building';
+import { RequestService } from './requests';
+import { PassService } from './passes';
 import { createMailer, type FakeMailer } from './mail';
 
 export interface Services {
@@ -16,6 +18,8 @@ export interface Services {
   fleet: FleetService;
   gate: GateService;
   building: BuildingService;
+  requests: RequestService;
+  passes: PassService;
   directory: DirectoryService;
 }
 
@@ -35,6 +39,8 @@ export function services(): Services {
       fleet: new FleetService(db),
       gate: new GateService(db),
       building: new BuildingService(db),
+      requests: new RequestService(db, config.APP_URL),
+      passes: new PassService(db, config.APP_SECRET, config.APP_URL),
       directory: new DirectoryService(db),
     };
   }
