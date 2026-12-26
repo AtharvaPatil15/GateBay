@@ -55,7 +55,7 @@ export default async function ApprovalLink({
 
   if (page && (answered || refused))
     return (
-      <Gate title={pt(lang, 'approveTitle')}>
+      <Gate title={pt(lang, 'linkTitle')}>
         <p className="mono big plate">{showPlate(page.plate)}</p>
         <p className={`msg ${answered ? 'ok' : 'err'}`} role="status">
           {pt(lang, answered ? `${answered}Done` : 'forbidden')}
