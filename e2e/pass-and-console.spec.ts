@@ -21,7 +21,10 @@ test('a company admin makes a visitor pass and the guard lets the visitor in wit
   await page.getByRole('button', { name: 'Company admin' }).click();
   await page.waitForURL(/\/(vehicles|inbox|requests|log|passes)/);
   await page.goto('/passes');
-  await page.fill('#p-name', 'Test Visitor');
+  // The form is folded away when the company already has passes, as in a fresh demo.
+  const name = page.locator('#p-name');
+  if (!(await name.isVisible())) await page.locator('summary', { hasText: 'New pass' }).click();
+  await name.fill('Test Visitor');
   await page.getByRole('button', { name: 'Create pass' }).click();
   const code = (
     await page.locator('section[aria-label="Pass details"] .mono').first().innerText()
