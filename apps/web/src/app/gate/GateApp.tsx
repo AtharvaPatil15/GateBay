@@ -8,7 +8,7 @@ import { ResultCard } from './ResultCard';
 import { call, sessionLost, shrink, whenSessionLost, type PhotoRead } from './api';
 import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
-import { OPEN, errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
+import { errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
 import { useOpenRequest } from './useOpenRequest';
 import { offlineLook, type Lookup } from './view';
 
