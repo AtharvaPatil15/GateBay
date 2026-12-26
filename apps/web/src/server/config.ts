@@ -23,6 +23,16 @@ const schema = z.object({
   ),
   // Optional contact or takedown line shown on the /demo page. There is deliberately no default.
   DEMO_CONTACT: z.preprocess(blankIsUnset, z.string().trim().max(200).optional()),
+  // Optional link to the source code, shown on the /demo page. https only, so it can never be a script address.
+  DEMO_REPO_URL: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .trim()
+      .url()
+      .regex(/^https:\/\//i, 'must be an https address')
+      .optional(),
+  ),
   // Plate photos: encrypted files in this folder, and the optional reader service (ADR-007, FR-26 to FR-28).
   IMAGE_DIR: z.string().default('.local/images'),
   READER_URL: z.string().url().default('http://127.0.0.1:8090'),
