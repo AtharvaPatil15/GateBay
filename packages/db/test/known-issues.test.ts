@@ -33,9 +33,12 @@ describe('known issue 11: when a vehicle was switched off', () => {
 });
 
 describe('known issue 16: membership changes leave an audit row', () => {
+  // Audit rows of other test files stay, so only those of this transaction count: they carry its start time.
   const rows = (c: pg.PoolClient, action: string) =>
     c
-      .query(`SELECT actor_id, subject_id, detail FROM audit_log WHERE action=$1`, [action])
+      .query(`SELECT actor_id, subject_id, detail FROM audit_log WHERE action=$1 AND at=now()`, [
+        action,
+      ])
       .then((r) => r.rows);
 
   it('records who moved a company admin, even through direct SQL', async () => {
