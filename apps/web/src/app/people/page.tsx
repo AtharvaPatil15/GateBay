@@ -35,6 +35,8 @@ export default async function People({
     directory.listPeople(auth),
     fleet.listCompanies(auth),
   ]);
+  // Two buttons side by side need a wider column, only while someone is waiting to accept.
+  const resend = !auth.sandbox && people.some((p) => p.status === 'INVITED');
   return (
     <Shell auth={auth} current="people" title="People" sub={`${people.length} with access`}>
       <Flash notice={notice} />
@@ -48,7 +50,7 @@ export default async function People({
                 <col style={{ width: 136 }} />
                 <col style={{ width: 160 }} />
                 <col style={{ width: 104 }} />
-                <col style={{ width: 112 }} />
+                <col style={{ width: resend ? 232 : 112 }} />
               </colgroup>
               <thead>
                 <tr>
@@ -83,7 +85,14 @@ export default async function People({
                       </td>
                       <td>
                         {self ? null : (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              gap: 8,
+                              justifyContent: 'end',
+                            }}
+                          >
                             {p.status === 'INVITED' && !auth.sandbox ? (
                               <form action={inviteAction}>
                                 <input type="hidden" name="csrf" value={auth.csrf} />
