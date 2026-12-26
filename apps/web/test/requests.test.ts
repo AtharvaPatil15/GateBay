@@ -444,6 +444,33 @@ describe('a suspended company', () => {
     }
   });
 
+  it('an approval given at the moment of the suspension does not survive it', async () => {
+    const r = await requests.create(guard, { plate: plate(), companyId: ID.companyA1 });
+    const c = await f.admin.connect();
+    let suspended: Promise<unknown> | undefined;
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.user_id',$1,true), set_config('app.building_id',$2,true),
+                set_config('app.company_id',$3,true), set_config('app.role','company_admin',true)`,
+        [ID.adminA1, ID.buildingA, ID.companyA1],
+      );
+      const d = await c.query(`SELECT out_status FROM request_decide($1, true, NULL)`, [r.id]);
+      expect(d.rows[0].out_status).toBe('approved');
+      // The suspension starts while the answer is not committed yet, and has to wait for it.
+      suspended = setStatus('SUSPENDED');
+      await new Promise((done) => setTimeout(done, 200));
+      await c.query('COMMIT');
+      await suspended;
+      expect(await statusOf(r.id)).toBe('REVOKED');
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+      await suspended;
+      await setStatus('ACTIVE');
+    }
+  });
+
   it('loses the approvals its own admin gave and nobody used; a manager approval and a used one stand', async () => {
     const make = async (by: string, consumed: boolean) =>
       (
