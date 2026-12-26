@@ -13,20 +13,11 @@ export default async function Overview() {
   const { timeZone } = await services().directory.me(auth);
   const overstays = o.inside.filter((v) => v.overstay);
   const overLimit = o.companies.filter((c) => c.inside > c.bayLimit);
+  const largest = Math.max(...o.companies.map((c) => c.bayLimit), 1);
   const attention = overstays.length + overLimit.length + o.openSyncIssues + o.requestsWaiting;
 
   return (
-    <Shell
-      auth={auth}
-      current="overview"
-      title="Overview"
-      sub={
-        o.building.totalBays > 0
-          ? `${o.building.inside} of ${o.building.totalBays} bays`
-          : 'No building total set'
-      }
-      live
-    >
+    <Shell auth={auth} current="overview" title="Overview" live>
       <dl className="kpis">
         <div className="kpi">
           <dt>Inside now</dt>
@@ -76,7 +67,10 @@ export default async function Overview() {
                 const pct = c.bayLimit > 0 ? c.inside / c.bayLimit : 1;
                 const free = Math.max(c.bayLimit - c.inside, 0);
                 return (
-                  <div key={c.id} className={`bay ${pct >= 1 ? 'full' : pct >= 0.9 ? 'warn' : ''}`}>
+                  <div
+                    key={c.id}
+                    className={`bay ${c.inside > c.bayLimit ? 'full' : c.inside > 0 && pct >= 0.9 ? 'warn' : ''}`}
+                  >
                     <span className="name tip" tabIndex={0} data-tip={c.name}>
                       {c.name}
                     </span>
@@ -91,12 +85,15 @@ export default async function Overview() {
                       className="ticks"
                       role="img"
                       aria-label={`${c.inside} of ${c.bayLimit} bays occupied`}
-                      style={{ ['--cap' as string]: Math.min(c.bayLimit, 100) }}
+                      style={{ ['--cap' as string]: Math.round((c.bayLimit / largest) * 100) }}
                     >
                       {Array.from({ length: Math.min(c.bayLimit, 200) }, (_, i) => (
                         <i key={i} className={`t${i < c.inside ? ' on' : ''}`} />
                       ))}
                     </span>
+                    {c.inside > c.bayLimit ? (
+                      <span className="over">+{c.inside - c.bayLimit}</span>
+                    ) : null}
                   </div>
                 );
               })}
@@ -114,7 +111,7 @@ export default async function Overview() {
           </div>
         </section>
 
-        <section aria-labelledby="h-att">
+        <section className="attn" aria-labelledby="h-att">
           <div className="sh">
             <h2 id="h-att">Needs attention</h2>
             <span className="meta">{attention} open</span>
@@ -152,7 +149,11 @@ export default async function Overview() {
                       <td className="mut">
                         <span className="c">{v.company ?? 'Visitor'}</span>
                       </td>
-                      <td />
+                      <td>
+                        <Link className="btn" href={`/log?plate=${encodeURIComponent(v.plate)}`}>
+                          View log
+                        </Link>
+                      </td>
                     </tr>
                   ))}
                   {overLimit.map((c) => (
@@ -170,7 +171,11 @@ export default async function Overview() {
                       <td className="mut">
                         <span className="c">{c.name}</span>
                       </td>
-                      <td />
+                      <td>
+                        <Link className="btn" href="/companies">
+                          Companies
+                        </Link>
+                      </td>
                     </tr>
                   ))}
                   {o.waiting.map((r) => (

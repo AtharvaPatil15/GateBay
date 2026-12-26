@@ -13,6 +13,34 @@ const when = (d: Date) =>
     timeZone: 'Asia/Kolkata',
   }).format(d);
 
+const LINK = /https?:\/\/\S+\/(r|p)\/\S+/;
+
+/** The message text with its own link made pressable. Only this app's answer and pass addresses are linked. */
+function Body({ text }: { text: string }) {
+  const m = LINK.exec(text);
+  if (!m) return <>{text}</>;
+  const path = new URL(m[0]).pathname;
+  return (
+    <>
+      {text.slice(0, m.index)}
+      <a className="link" href={path}>
+        {m[0]}
+      </a>
+      {text.slice(m.index + m[0].length)}
+    </>
+  );
+}
+
+function OpenButton({ text }: { text: string }) {
+  const m = LINK.exec(text);
+  if (!m) return null;
+  return (
+    <a className="btn primary wide open" href={new URL(m[0]).pathname}>
+      {m[1] === 'r' ? 'Open as the company' : 'Open as the visitor'}
+    </a>
+  );
+}
+
 /** What the building would have sent. In the demo nothing is sent: this page is where the "emails" and "texts" land. */
 export default async function Outbox() {
   const auth = await requireAuth();
@@ -23,7 +51,7 @@ export default async function Outbox() {
       <h1>Messages sent</h1>
       <p className="lead">
         The demo never sends real email or text messages. Each one the building would have sent is
-        shown here, with its link. Open a link to answer as the company would.
+        shown here. Open one to answer as the company, or to see the pass as the visitor.
       </p>
       {rows.length === 0 ? (
         <p className="empty">
@@ -48,8 +76,9 @@ export default async function Outbox() {
               overflowWrap: 'anywhere',
             }}
           >
-            {m.body ?? '(no text)'}
+            <Body text={m.body ?? '(no text)'} />
           </pre>
+          <OpenButton text={m.body ?? ''} />
         </div>
       ))}
     </DemoPage>

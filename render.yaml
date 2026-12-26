@@ -1,0 +1,27 @@
+# Free demo on Render with a free Neon database: docs/free-hosting.md.
+services:
+  - type: web
+    name: gatebay
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerCommand: sh deploy/free/start.sh
+    healthCheckPath: /api/health
+    autoDeployTrigger: checksPass
+    envVars:
+      - { key: DATABASE_URL_APP, sync: false }
+      - { key: DATABASE_URL_WORKER, sync: false }
+      - { key: DATABASE_URL_AUDIT_RETENTION, sync: false }
+      - { key: APP_SECRET, sync: false }
+      - { key: APP_URL, sync: false }
+      - { key: DEMO_CONTACT, sync: false }
+      - { key: DEMO_REPO_URL, sync: false }
+      - { key: NOTIFY_MODE, value: fake }
+      - { key: DEMO_MODE, value: 'true' }
+      # Render's edge sets this header itself, so a visitor cannot choose their own address.
+      - { key: TRUSTED_PROXY, value: 'true' }
+      - { key: CLIENT_IP_HEADER, value: cf-connecting-ip }
+      # The free database holds 1 GB, and photos vanish when the service sleeps.
+      - { key: DEMO_MAX_SANDBOXES, value: '60' }
+      - { key: DEMO_RESERVED, value: '5' }
+      - { key: IMAGE_DIR, value: /data/images }
