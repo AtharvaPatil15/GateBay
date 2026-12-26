@@ -1,57 +1,50 @@
 name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
 
+# A new push to a pull request stops the run it replaces. Runs on main always finish: a deploy may be waiting for one.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
+# Throwaway values for the Postgres service of a job. Actions are pinned to a commit; Dependabot moves the pins.
+env:
+  DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
+  DATABASE_URL_APP: postgresql://app_rw:gatebay_dev_only@localhost:5433/gatebay
+  DATABASE_URL_WORKER: postgresql://app_worker:gatebay_dev_only@localhost:5433/gatebay
+  DATABASE_URL_AUDIT_RETENTION: postgresql://audit_retention:gatebay_dev_only@localhost:5433/gatebay
+  DATABASE_URL_ADMIN: postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay
+  NOTIFY_MODE: fake
+  APP_SECRET: ci-only-secret-0123456789abcdef0123456789
+  APP_URL: http://127.0.0.1:3000
+
 jobs:
-  check:
+  static:
+    name: Lint, format, types
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_DB: gatebay
-          POSTGRES_PASSWORD: gatebay_dev_only
-        ports: ['5433:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres -d gatebay"
-          --health-interval 3s --health-timeout 3s --health-retries 20
-    env:
-      DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_APP: postgresql://app_rw:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_WORKER: postgresql://app_worker:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_AUDIT_RETENTION: postgresql://audit_retention:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_ADMIN: postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay
-      NOTIFY_MODE: fake
-      APP_SECRET: ci-only-secret-0123456789abcdef0123456789
-      APP_URL: http://localhost:3000
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Create database roles
-        run: psql "postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay" -v ON_ERROR_STOP=1 -f db/init/01-roles.sql
-      - run: npm run db:generate
-        env:
-          DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
-      - run: npm run db:migrate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck
-      - run: npm run test:coverage
+      - name: Check the workflow files
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
 
-  e2e:
+  test:
+    name: Unit and database tests
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     services:
-      postgres:
+      postgres: &postgres
         image: postgres:17-alpine
         env:
           POSTGRES_DB: gatebay
@@ -60,56 +53,119 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -d gatebay"
           --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { database: 'true' }
+      - run: npm run test:coverage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  e2e:
+    name: Browser tests (${{ matrix.shard }} of 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    services:
+      postgres: *postgres
     env:
-      DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_APP: postgresql://app_rw:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_WORKER: postgresql://app_worker:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_AUDIT_RETENTION: postgresql://audit_retention:gatebay_dev_only@localhost:5433/gatebay
-      DATABASE_URL_ADMIN: postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay
-      NOTIFY_MODE: fake
       DEMO_MODE: 'true'
       # The production build refuses a public demo without a trusted proxy (known issue 15); no proxy exists in this job.
       TRUSTED_PROXY: 'true'
       # Every test visitor comes from the same address; the per-address demo limits are tested in the unit tests.
       DEMO_PER_BUCKET: '50'
       DEMO_PER_BUCKET_HOUR: '50'
-      APP_SECRET: ci-only-secret-0123456789abcdef0123456789
-      APP_URL: http://127.0.0.1:3000
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Create database roles
-        run: psql "postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay" -v ON_ERROR_STOP=1 -f db/init/01-roles.sql
-      - run: npm run db:generate
-      - run: npm run db:migrate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { database: 'true' }
       - run: npm run db:seed
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test
-      - uses: actions/upload-artifact@v4
+      - run: npx playwright test --shard=${{ matrix.shard }}/2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: playwright-traces
+          name: playwright-traces-${{ matrix.shard }}
           path: test-results/
           retention-days: 7
+          if-no-files-found: ignore
+
+  reader:
+    name: Plate reader tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.12' }
+      # Only the plate rules are tested here: they need no model and no packages.
+      - run: python -m unittest discover -s services/reader -p 'test_*.py'
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: docker build -t gatebay-app:ci .
+      - name: Start it like production and wait for it to answer
+        run: sh deploy/scripts/smoke-test.sh gatebay-app:ci
+      - name: Scan for known vulnerabilities that have a fix
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: gatebay-app:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
 
   audit:
+    name: Dependency audit
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - run: npm audit --audit-level=high
 
   secrets:
+    name: Secret scan
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # the scanner lists the commits of a pull request
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
       - run: node tools/scan-secrets.mjs
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+
+  # The one check that branch protection requires, so adding a job above never means editing repository settings.
+  ci-passed:
+    if: always()
+    needs: [static, test, e2e, reader, image, audit, secrets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail unless every job passed
+        run: test "$ALL_PASSED" = true
+        env:
+          ALL_PASSED: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}

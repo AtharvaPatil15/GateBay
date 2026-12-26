@@ -21,11 +21,26 @@ export default defineConfig({
     // The database tests share one fixture world, so test files run one after another.
     fileParallelism: false,
     testTimeout: 20000,
-    // The decision engine must keep every branch covered (doc 07 section 3). Run with `npm run test:coverage`.
+    // Run with `npm run test:coverage`. Every source file counts, tested or not. Screens (.tsx) are left out: the browser
+    // tests cover them, and this tool cannot see that.
     coverage: {
       provider: 'v8',
-      include: ['packages/decision/src/**/*.ts'],
-      thresholds: { branches: 100, lines: 100, functions: 100, statements: 100 },
+      include: ['{apps,packages}/*/src/**/*.ts'],
+      reporter: ['text-summary', 'json-summary', 'html'],
+      thresholds: {
+        // Just below what was measured, so coverage cannot slide. Raise them when it grows.
+        statements: 67,
+        branches: 66,
+        functions: 67,
+        lines: 69,
+        // The decision engine must keep every branch covered (doc 07 section 3).
+        'packages/decision/src/**/*.ts': {
+          branches: 100,
+          lines: 100,
+          functions: 100,
+          statements: 100,
+        },
+      },
     },
   },
 });

@@ -49,7 +49,7 @@ Priority in section 14: **P1** blocks the public demo, **P2** fix before calling
 | AC-AUTH-2 | After 5 wrong tries a code is locked, even for the right value. At most 5 codes per address in 15 minutes | Tested |
 | AC-AUTH-3 | A guard signs in only with email, password and a registered device key; no code | Tested |
 | AC-AUTH-4 | Wrong password, unknown address, disabled user and missing device all give the same answer | Tested |
-| AC-AUTH-5 | After 5 failures for an address (30 for a network address) in 15 minutes, further tries are refused, including the right password | Tested |
+| AC-AUTH-5 | After 5 failures in 15 minutes for one email from one network address, further tries from there are refused, including the right password. 50 failures for one email from anywhere refuse it everywhere | Tested |
 | AC-AUTH-6 | A session ends after 12 hours; a manager or company admin session also after 30 minutes without use | Tested |
 | AC-AUTH-7 | The Account page shows role, building and active sessions; the user can sign out one, or all others | Tested |
 | AC-AUTH-8 | Sign out ends the session at once; the Back button does not return to data | Tested (session), Built (Back button) |

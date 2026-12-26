@@ -269,5 +269,8 @@ A vehicle is inside when its latest event for the building is `IN`. The counter 
 | Notification bodies | fixed | 30 days | `retention_notifications` nightly |
 | Vehicles | fixed | 90 days after deactivation | `retention_vehicles` nightly |
 | CSV import staging | fixed | 1 hour | `retention_imports` every 10 minutes |
+| Sessions, invitation, reset and approval links | fixed | 30 days after they end or are used | nightly |
+| One-time codes | fixed | 1 day after they end | nightly |
+| Closed requests, resolved sync issues | `building.event_retention_months` | 12 months. Open ones stay, and so does a request that a kept gate event points at | nightly |
 | Audit log | fixed | 24 months (sandbox: 1 day after deletion) | `audit_retention` nightly |
 | Sandboxes | `sandbox.expires_at`, `hard_expires_at` | 24 h idle, 72 h total | `sandbox_expiry` every 10 minutes: delete storage prefix first, then rows |
