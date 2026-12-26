@@ -18,6 +18,7 @@ import {
   retentionVehicles,
   retentionVisitors,
 } from '@gatebay/db';
+import { previousSecrets } from '@gatebay/shared';
 import { createJobs } from './jobs';
 
 /**
@@ -37,7 +38,11 @@ if (!secret || secret.length < 32) {
   console.error('worker: APP_SECRET is not set (needed to open stored photos)');
   process.exit(1);
 }
-const images = new EncryptedFileStore(process.env.IMAGE_DIR ?? '.local/images', secret);
+const images = new EncryptedFileStore(
+  process.env.IMAGE_DIR ?? '.local/images',
+  secret,
+  previousSecrets(process.env.APP_SECRET_PREVIOUS),
+);
 const auditUrl = process.env.DATABASE_URL_AUDIT_RETENTION;
 const appUrl = process.env.APP_URL ?? 'http://localhost:3000';
 const TIMEOUTS_EVERY_MS = 15_000;

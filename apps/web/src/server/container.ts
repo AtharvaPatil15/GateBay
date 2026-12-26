@@ -50,8 +50,13 @@ export function services(): Services {
       passes: new PassService(db, config.APP_SECRET, config.APP_URL),
       plates: new PlateService(
         db,
-        new EncryptedFileStore(config.IMAGE_DIR, config.APP_SECRET),
-        new HttpPlateReader(config.READER_URL, config.READER_TIMEOUT_MS),
+        new EncryptedFileStore(config.IMAGE_DIR, config.APP_SECRET, config.APP_SECRET_PREVIOUS),
+        new HttpPlateReader(
+          config.READER_URL,
+          config.READER_TIMEOUT_MS,
+          fetch,
+          config.READER_SECRET,
+        ),
       ),
       directory: new DirectoryService(db),
     };
