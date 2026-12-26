@@ -15,6 +15,7 @@ RUN DATABASE_URL_MIGRATE=postgresql://build:build@localhost:5432/build npm run d
 COPY apps apps
 COPY tools tools
 COPY deploy/scripts deploy/scripts
+COPY deploy/free deploy/free
 COPY tsconfig.base.json ./
 RUN APP_SECRET=build-time-placeholder-not-used-at-runtime-0123456789 \
     DATABASE_URL_APP=postgresql://build:build@localhost:5432/build \
