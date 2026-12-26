@@ -623,6 +623,16 @@ td:last-child {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* a cell that holds buttons stays a cell, and never cuts one off */
+@media (min-width: 821px) {
+  td.c {
+    display: table-cell;
+    overflow: visible;
+  }
+  .answers {
+    width: 224px;
+  }
+}
 .mut {
   color: var(--t2);
 }
