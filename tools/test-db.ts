@@ -1,8 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { ensureTestDatabase } from '../packages/db/src/dev-admin';
 
-/** Creates and migrates the separate test database (gatebay_test) the test suite runs against. */
-export const TEST_DB = 'gatebay_test';
+/**
+ * Creates and migrates the separate test database the test suite runs against. TEST_DB_NAME gives each checkout its own,
+ * so two of them can run the suite at the same time.
+ */
+export const TEST_DB = process.env.TEST_DB_NAME ?? 'gatebay_test';
 export const toTestUrl = (url: string): string => url.replace(/\/gatebay(\?|$)/, `/${TEST_DB}$1`);
 
 const admin = process.env.DATABASE_URL_ADMIN;
