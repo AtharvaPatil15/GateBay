@@ -64,3 +64,10 @@ Found while implementing. Each entry says where, what, and how it was handled. C
 | 58 | Review checkout | A fresh Windows clone had CRLF line endings and failed the format check. | **Fixed (review).** `.gitattributes` keeps LF everywhere. |
 | 59 | Review dev database | Two clones in folders with the same name shared one development database. | **Fixed (review), by choice:** set `COMPOSE_PROJECT_NAME` and `DB_PORT` in the second clone's `.env`. The defaults did not change. |
 | 60 | Review deploy | The deploy workflow has never run against a real server; only its script was tried, with a stand-in for Docker. CodeQL does not run while the repository is private. | Open. Try both when a server exists and the repository is public. |
+| 61 | Review sign-in | Five wrong passwords from anywhere locked a person's email everywhere, so a stranger could lock someone out. | **Fixed (review).** Five per email and client address, and 50 per email overall, in 15 minutes. |
+| 62 | Review invitations | A cancelled or expired invitation could not be sent again, and the person could not be enabled either. | **Fixed (review).** The person can be invited again. |
+| 63 | Review approvals | A suspended company could still approve cars. | **Fixed (review)** in the database functions. |
+| 64 | Review offline sync | A temporary refusal (408 or 429, for example from a proxy) dropped the saved entries. | **Fixed (review).** They stay in the queue. Only a refusal by the app itself removes one. |
+| 65 | Review messages | Messages were sent inside one database transaction with a 5 second limit, so slow sending would have repeated them. | **Fixed (review).** Messages are claimed first and sent outside a transaction. After a crash one can be sent twice (at least once). |
+| 66 | Review time zone | Codes and timers went wrong when the database was not in UTC. | **Fixed (review).** Every connection sets UTC. |
+| 67 | Review sign-in data | Sessions, codes, links and closed requests were never deleted. | **Fixed (review).** Periods in doc 03 section 7. |
