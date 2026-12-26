@@ -190,6 +190,7 @@ test('headers, cookies and error answers do not leak', async ({ browser }) => {
   expect(h['x-content-type-options']).toBe('nosniff');
   expect(h['referrer-policy']).toBe('same-origin');
   expect(h['permissions-policy']).toContain('camera=()');
+  expect(h['x-powered-by']).toBeUndefined();
   const cookie = (await s.ctx.cookies()).find((c) => /gb_session/.test(c.name))!;
   expect(cookie.httpOnly).toBe(true);
   expect(cookie.sameSite).toBe('Lax');
@@ -212,4 +213,45 @@ test('headers, cookies and error answers do not leak', async ({ browser }) => {
     expect(r.status()).toBeLessThan(500);
   }
   await s.ctx.close();
+});
+
+test('the front door: a signed-out visitor reaches the demo, and link previews have what they need', async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({ baseURL: BASE });
+  const page = await ctx.newPage();
+  const problems: string[] = [];
+  page.on('console', (m) => {
+    if (m.type() === 'error') problems.push(m.text()); // a script or style refused by the CSP shows up here
+  });
+  await page.goto('/');
+  expect(new URL(page.url()).pathname).toBe('/demo');
+  await page.goto('/login');
+  await expect(page).toHaveTitle('Sign in · GateBay');
+  await page.getByRole('link', { name: 'Try the demo' }).click();
+  await page.waitForURL(/\/demo$/);
+  expect(problems).toEqual([]);
+
+  const html = await (await ctx.request.get('/login')).text();
+  const image = /property="og:image" content="([^"]+)"/.exec(html)?.[1];
+  expect(image).toMatch(/^https?:\/\/[^/]+\/og\.png$/);
+  expect(html).toContain('name="twitter:card" content="summary_large_image"');
+  for (const [path, type] of [
+    ['/og.png', 'image/png'],
+    ['/favicon.ico', 'image/'],
+  ] as const) {
+    const r = await ctx.request.get(path);
+    expect(r.status(), path).toBe(200);
+    expect(r.headers()['content-type'], path).toContain(type);
+  }
+  const robots = await (await ctx.request.get('/robots.txt')).text();
+  for (const line of [
+    'Allow: /$',
+    'Allow: /demo',
+    'Allow: /login',
+    'Disallow: /r/',
+    'Disallow: /p/',
+  ])
+    expect(robots).toContain(line);
+  await ctx.close();
 });
