@@ -33,7 +33,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
 COPY --from=build /app /app
 # A new named volume copies the ownership of this folder, so the non-root web and worker can both write photos.
 RUN mkdir -p /data/images apps/web/.next/cache && chown -R node:node /data/images apps/web/.next/cache && chmod 700 /data/images
+# npm is not needed to run anything (`node --run` starts package.json scripts), and its own packages are where the known
+# vulnerabilities of the base image were.
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* \
+    /usr/local/bin/yarn /usr/local/bin/yarnpkg
 USER node
 EXPOSE 3000
-# Migrations are a separate step (npm run db:migrate) run by the deploy, never by the web container.
-CMD ["npm", "run", "start", "--workspace", "apps/web"]
+# Migrations are a separate step (node --run db:migrate) run by the deploy, never by the web container.
+CMD ["sh", "-c", "cd apps/web && exec node ../../node_modules/next/dist/bin/next start"]

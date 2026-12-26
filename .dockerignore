@@ -13,6 +13,7 @@
 **/*.tsbuildinfo
 **/__pycache__
 backups
+deploy-logs
 docs
 .github
 e2e

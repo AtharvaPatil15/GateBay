@@ -1,7 +1,9 @@
 #!/bin/sh
 # Moves this server to one exact commit of main, and back again if the new version does not become healthy.
-# Usage, from the repository root on the server:  sh deploy/scripts/deploy.sh FULL_COMMIT_ID
-# The Deploy workflow runs this over SSH; it works the same by hand.
+# Usage, from the repository root on the server:  sh deploy/scripts/deploy.sh FULL_COMMIT_ID [--rollback]
+# An older commit than the running one is refused unless --rollback is given.
+# The Deploy workflow runs this over SSH; it works the same by hand. Its output can end up in a public log, so build and
+# container output goes to a private file on this server and only the path is printed.
 set -eu
 
 healthy() {
@@ -16,7 +18,7 @@ healthy() {
   done
   return 1
 }
-start() { dc up -d --build && healthy; }
+start() { { dc up -d --build && healthy; } >> "$log" 2>&1; }
 
 # Everything is inside a function because the checkout below replaces this file while it runs.
 main() {
@@ -27,19 +29,30 @@ main() {
   git fetch --quiet origin main
   git merge-base --is-ancestor "$commit" origin/main || { echo "$commit is not on main" >&2; exit 1; }
   before="$(git rev-parse HEAD)"
+  if [ "$commit" != "$before" ] && [ "${2:-}" != "--rollback" ] && git merge-base --is-ancestor "$commit" "$before"; then
+    echo "$commit is older than the running $before. To go back on purpose, add --rollback." >&2
+    exit 1
+  fi
 
+  log="deploy-logs/$(date -u +%Y%m%d-%H%M%S)-$commit.log"
+  # In brackets: this umask must not reach the checkout, or the app could not read its own files in the image.
+  (umask 077 && mkdir -p deploy-logs && : > "$log")
   backup="$(sh deploy/scripts/backup.sh)"
   echo "Backup: $backup"
+  echo "Log on the server: $log"
   git checkout --quiet --detach "$commit"
   if start; then
     echo "DEPLOYED $commit"
     exit 0
   fi
 
-  echo "$commit is not healthy. Going back to $before." >&2
-  dc logs --tail 50 setup web worker >&2 || true
+  dc logs --tail 200 setup web worker >> "$log" 2>&1 || true
   git checkout --quiet --detach "$before"
-  if start; then echo "ROLLED BACK to $before" >&2; else echo "ROLLBACK IS NOT HEALTHY EITHER: look at the server now" >&2; fi
+  if start; then
+    echo "$commit was not healthy. ROLLED BACK to $before" >&2
+  else
+    echo "$commit was not healthy, and $before is not healthy either: look at the server now" >&2
+  fi
   if ! git diff --quiet "$before" "$commit" -- db/migrations; then
     # Restoring loses what was written since the backup, so a person decides.
     echo "The database was changed and was not put back. If the old version misbehaves: sh deploy/scripts/restore.sh $backup --yes" >&2

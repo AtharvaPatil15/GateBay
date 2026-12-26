@@ -40,7 +40,7 @@ wait_for database docker exec "$name-db" pg_isready -h 127.0.0.1 -U postgres -d 
 
 docker run --rm --network "$name" -e DATABASE_URL_ADMIN="$(url postgres)" -e DATABASE_URL_MIGRATE="$(url app_migrate)" \
   -e DB_MIGRATE_PASSWORD="$pass" -e DB_APP_PASSWORD="$pass" -e DB_WORKER_PASSWORD="$pass" -e DB_AUDIT_PASSWORD="$pass" \
-  "$image" sh -c 'node deploy/scripts/setup-db.mjs && npm run db:migrate'
+  "$image" sh -c 'node deploy/scripts/setup-db.mjs && node --run db:migrate'
 
 docker run -d --init --name "$name-web" --network "$name" -e DATABASE_URL_APP="$(url app_rw)" -e APP_SECRET="$secret" \
   -e APP_URL=https://smoke.example.com -e NOTIFY_MODE=fake -e TRUSTED_PROXY=true -e DEMO_MODE=true \
@@ -54,5 +54,5 @@ wait_for worker docker exec "$name-worker" node deploy/scripts/healthcheck.mjs w
 
 # The operator commands in the guide run in this image too.
 docker run --rm --network "$name" -e DATABASE_URL_MIGRATE="$(url app_migrate)" -e APP_SECRET="$secret" \
-  -e APP_URL=https://smoke.example.com "$image" npm run --silent demo:pause -- status
+  -e APP_URL=https://smoke.example.com "$image" node --run demo:pause -- status
 echo "SMOKE TEST PASSED: $image"
