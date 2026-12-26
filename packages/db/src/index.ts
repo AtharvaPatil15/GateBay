@@ -2,6 +2,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '../../../db/generated/client';
 import { anonymousApi, type AnonymousApi } from './anonymous';
 import { demoApi, type DemoApi } from './demo';
+import { limitsApi, type LimitsApi } from './limits';
 
 /**
  * Tenant context for one database call (doc 03 section 3.2).
@@ -27,6 +28,8 @@ export interface Db {
   anonymous: AnonymousApi;
   /** Demo sandboxes: create, who-is-who in my sandbox, outbox. Definer functions only. */
   demo: DemoApi;
+  /** Counted limits (sign-in, codes, photos and so on), shared by every web process. Definer functions only. */
+  limits: LimitsApi;
   /** Worker heartbeat, for the health page. */
   worker: { lastBeat(): Promise<Date | null>; beat(): Promise<void> };
   disconnect(): Promise<void>;
@@ -78,8 +81,14 @@ function extend(base: PrismaClient, ctx: TenantContext) {
   });
 }
 
-/** Create the database handle. Only this module ever constructs the Prisma client (lint-enforced). */
-export function createDb(connectionString: string, opts: { poolMax?: number } = {}): Db {
+/**
+ * Create the database handle. Only this module ever constructs the Prisma client (lint-enforced). `limitSecret` keys the
+ * hashes `limits` stores; only the web app needs it.
+ */
+export function createDb(
+  connectionString: string,
+  opts: { poolMax?: number; limitSecret?: string } = {},
+): Db {
   const adapter = new PrismaPg({
     connectionString,
     max: opts.poolMax ?? 10,
@@ -96,6 +105,7 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
       }),
     anonymous: anonymousApi(base),
     demo: demoApi(base),
+    limits: limitsApi(base, opts.limitSecret),
     worker: {
       async lastBeat() {
         const r = await base.$queryRaw<
@@ -125,6 +135,7 @@ export {
   retentionVehicles,
   retentionVisitors,
 } from './retention';
+export { sweepLimits, type Limit, type LimitUse, type LimitsApi } from './limits';
 export { EncryptedFileStore, imageKey, type ImageStore } from './storage';
 export {
   dispatchDue,
