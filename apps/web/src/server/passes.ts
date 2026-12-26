@@ -12,7 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
-import { dateTimeText } from '../app/_ui/format';
+import { dateTimeText } from '../lib/time';
 import { MemoryThrottle } from './throttle';
 
 const uuid = z.string().uuid();

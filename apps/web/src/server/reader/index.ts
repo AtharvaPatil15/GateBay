@@ -54,10 +54,3 @@ export class HttpPlateReader implements PlateReader {
     return out;
   }
 }
-
-/** Placeholder for a paid cloud engine: it exists so the choice is visible, and it is never configured. */
-export class CloudPlateReader implements PlateReader {
-  read(): Promise<PlateCandidate[]> {
-    return Promise.reject(new ReaderUnavailable('not_configured'));
-  }
-}
