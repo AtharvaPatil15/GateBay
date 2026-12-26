@@ -11,6 +11,8 @@ export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=160}"
     sleep 10
   done
 ) &
-# The web process never needs the worker's database accounts.
+# Keeps the worker's database accounts out of the web process by accident only: both run as the same user, so code
+# running inside the web process could still read them from /proc. docker-compose.prod.yml separates the two properly.
+# Accepted here because this setup is for the demo, which holds invented data only (docs/free-hosting.md).
 unset DATABASE_URL_WORKER DATABASE_URL_AUDIT_RETENTION
 cd apps/web && exec node ../../node_modules/next/dist/bin/next start

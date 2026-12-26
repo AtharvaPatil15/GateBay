@@ -16,7 +16,7 @@ Limits checked on the providers' pages on 27 December 2026. They change, so look
 | Uploaded photos | Lost when the app sleeps. Fine for the demo |
 | Worker (timers, clean-up) | Runs inside the app, so it also sleeps. It catches up when it wakes |
 
-This is for the demo only, with invented data. A real building needs the paid setup in [deployment.md](deployment.md).
+This is for the demo only, with invented data. The app and the worker share one container, so someone who broke into the app could also use the worker's database account, which sees every building. A real building needs the setup in [deployment.md](deployment.md), which keeps them apart.
 
 **Tip for interviews:** open the link a few minutes before you share your screen, so it is awake.
 
