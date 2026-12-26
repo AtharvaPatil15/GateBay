@@ -65,9 +65,10 @@ test('a building manager answers a request from the console and the car is let i
   await page.waitForURL(/\/overview/);
   await page.goto('/requests');
   // the console shows plates with spaces between the groups
-  await expect(page.getByText(new RegExp(plate.split('').join('\\s?'))).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Approve' }).first().click();
-  await expect(page.getByText('Approved').first()).toBeVisible();
+  const row = page.locator('tr', { hasText: new RegExp(plate.split('').join('\\s?')) });
+  await expect(row).toBeVisible();
+  await row.getByRole('button', { name: 'Approve' }).click();
+  await expect(row).toContainText('Approved');
 
   await page.goto('/gate');
   await page.fill('#gate-plate', plate);
@@ -75,4 +76,27 @@ test('a building manager answers a request from the console and the car is let i
   await expect(page.locator('.gresult .gh')).toHaveText('Allowed');
   await page.getByRole('button', { name: 'Let in' }).click();
   await expect(page.getByText('Inside now')).toBeVisible();
+});
+
+test('requests from the gate appear by themselves on an open page', async ({ page, context }) => {
+  await startDemo(page);
+  await page.getByRole('button', { name: 'Building manager' }).click();
+  await page.waitForURL(/\/overview/);
+  await page.goto('/requests');
+  await expect(page.locator('.livenote')).toHaveText('Live');
+  const plate = randomPlate('MH01LV');
+  const row = page.locator('tr', { hasText: new RegExp(plate.split('').join('\\s?')) });
+  await expect(row).toHaveCount(0);
+
+  // A manager may use the gate screen too: the same person asks from a second tab.
+  const gate = await context.newPage();
+  await gate.goto('/gate');
+  await gate.fill('#gate-plate', plate);
+  await gate.getByRole('button', { name: 'Check', exact: true }).click();
+  await gate.getByRole('button', { name: 'Ask the company' }).click();
+  await expect(gate.locator('.gresult .gh')).toContainText('Waiting');
+  await gate.close();
+
+  await expect(row).toBeVisible({ timeout: 25_000 });
+  await expect(row.getByRole('button', { name: 'Approve' })).toBeVisible();
 });

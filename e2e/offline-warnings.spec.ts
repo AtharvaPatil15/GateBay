@@ -85,3 +85,43 @@ test('the offline screen leaves the decision to the guard and says what it canno
   await expect(page.locator('.gmsg.err')).toContainText('Use only letters and numbers');
   await expect(page.locator('.gresult')).toHaveCount(0);
 });
+
+test('a busy server loses nothing, and the messages follow the chosen language', async ({
+  page,
+  context,
+}) => {
+  await signIn(page);
+  await expect(page.locator('.gcount')).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  await page.selectOption('.gtools select', 'hi');
+
+  // A turn-away, so that no car is left inside for the other tests.
+  await context.setOffline(true);
+  await page.fill('#gate-plate', 'MH98ZZ9898');
+  await page.locator('.gform button[type=submit]').click();
+  await page.locator('.gresult .btn:not(.primary)').click();
+  await expect(page.locator('.gbanner.warn')).toContainText('1');
+
+  let refused = 0;
+  await page.route('**/api/gate/refusals', async (route) => {
+    refused++;
+    await route.fulfill({ status: 429, contentType: 'text/plain', body: 'Too many requests' });
+  });
+  const reconnect = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await context.setOffline(false);
+  await reconnect();
+  await expect.poll(() => refused).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  await expect(page.locator('.gbanner.warn')).toContainText('1');
+  await expect(page.locator('.gmsg.err')).toHaveCount(0);
+
+  await page.unroute('**/api/gate/refusals');
+  await reconnect();
+  await expect(page.locator('.gbanner.warn')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator('.gmsg.ok')).toHaveText('सभी प्रविष्टियाँ भेज दी गईं');
+  // The message already on screen changes with the language too.
+  await page.selectOption('.gtools select', 'mr');
+  await expect(page.locator('.gmsg.ok')).toHaveText('सर्व नोंदी पाठवल्या');
+  await page.selectOption('.gtools select', 'en');
+  await expect(page.locator('.gmsg.ok')).toHaveText('All entries sent');
+});
