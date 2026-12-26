@@ -54,7 +54,7 @@ A second AI-assisted check ran against the same commit, `431eca2`, on a local Po
 | Tenant isolation, grants and definer functions | Pass, within the 744 (`isolation-matrix.test.ts`, `roles-and-audit.test.ts`) |
 | Browser security tests | Pass in CI on `431eca2` |
 | Container image build and scan | Pass in CI: built, started like production, and scanned by Trivy for high and critical problems that have a fix |
-| CodeQL | Not run: it is skipped while the repository is private |
+| CodeQL | Pass on pull request 8, after the repository became public: JavaScript and TypeScript, Python, and the workflows; no alerts |
 | ZAP, TLS, off-site backups, alerts | Open until there is a server |
 
 **The finding stays open.** The fix is to keep the counts in the database, with a way for the owner to get in while someone else is guessing (known issues 12, 47 and 61).
