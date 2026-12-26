@@ -1,0 +1,103 @@
+# Traceability and counts
+
+244 cases, 435 steps. High 166, Normal 77, Low 1. Smoke 36. Planned 11.
+
+| Area | Cases |
+|------|-------|
+| 01 Authentication | 35 |
+| 02 Authorization and isolation | 12 |
+| 03 Guard gate | 34 |
+| 04 Offline and sync | 12 |
+| 05 Guard language and usability | 9 |
+| 06 Approval requests | 26 |
+| 07 Notifications and inbox | 6 |
+| 08 Visitor passes | 18 |
+| 09 Vehicles | 16 |
+| 10 Companies and people | 10 |
+| 11 Building console | 14 |
+| 12 Rules configuration | 8 |
+| 13 Plate reading | 14 |
+| 14 Background jobs | 5 |
+| 15 Security and audit | 11 |
+| 16 Demo mode (planned Stage 5) | 7 |
+| 17 Operations and release (planned Stage 6-7) | 7 |
+
+| Requirement | Cases |
+|-------------|-------|
+| ADR-004 | RBAC-011 |
+| ADR-016 | PWA-001 |
+| DEMO-1 | DEMO-001 |
+| DEMO-2 | DEMO-002 |
+| DEMO-3 | DEMO-005 |
+| DEMO-4 | DEMO-005 |
+| DEMO-5 | DEMO-003 |
+| DEMO-6 | DEMO-007 |
+| DEMO-7 | DEMO-007 |
+| DEMO-8 | DEMO-004 |
+| DEMO-9 | PASS-201, DEMO-006 |
+| FR-1 | AUTH-001, AUTH-002, AUTH-003, AUTH-004, AUTH-006, AUTH-007, AUTH-008, AUTH-011, OTP-001, OTP-003, OTP-004, SES-008 |
+| FR-1a | INV-001, INV-002, INV-003, INV-004, INV-005, INV-006, INV-007, RST-001, RST-002, RST-004 |
+| FR-1b | COMP-001, COMP-002, COMP-004, PPL-001, PPL-002, GTS-001 |
+| FR-2 | RBAC-001, RBAC-002, RBAC-003, RBAC-004 |
+| FR-3 | AUTH-005, OFF-010, DEV-001, DEV-002, DEV-003 |
+| FR-4 | SES-002, SES-003, SES-004, ENT-012 |
+| FR-5 | VEH-001, VEH-002, VEH-004, VEH-005, VEH-006, VEH-008 |
+| FR-6 | CSV-001, CSV-002, CSV-003, CSV-004, CSV-005, CSV-006, CSV-008 |
+| FR-7 | VEH-003, CSV-007 |
+| FR-8 | DEC-009, COMP-002, COMP-003, COMP-005, WRK-002 |
+| FR-9 | GATE-001, GATE-002, GATE-003, ENT-009, ENT-010, ENT-011, PASS-101 |
+| FR-10 | GATE-004, GATE-005, DEC-001, DEC-002, DEC-003, DEC-004, DEC-006, DEC-007, DEC-008, DEC-009, DEC-010, DEC-011, DEC-012, DEC-014, DEC-015, DEC-016, BLK-001, BLK-002, BLK-003 |
+| FR-10a | ENT-003, ENT-004, ENT-005 |
+| FR-11 | ENT-007 |
+| FR-12 | ENT-001, ENT-002, ENT-008, WRK-001 |
+| FR-13 | ENT-006, ENT-013, OFF-001, OFF-002, OFF-003, OFF-004, OFF-005, OFF-006, OFF-007, OFF-008, OFF-009, OFF-010, OFF-011, OFF-012, SYNC-001 |
+| FR-14 | REQ-001, REQ-002, REQ-003, REQ-004 |
+| FR-15 | APR-003, NTF-002 |
+| FR-16 | APR-001, APR-002, APR-007, APR-009, APR-010, TMO-001, TMO-002, TMO-003, TMO-004, TMO-005, TMO-006, TMO-007 |
+| FR-17 | REQ-005, REQ-006, APR-001 |
+| FR-18 | DEC-004, DEC-005 |
+| FR-19 | PASS-001, PASS-002, PASS-003 |
+| FR-20 | PASS-101, PASS-102, PASS-103, PASS-104, PASS-106, PASS-109, PASS-201, PASS-202 |
+| FR-21 | PASS-005, PASS-105, WRK-004 |
+| FR-22 | PASS-004 |
+| FR-23 | OVR-001, OVR-002, OVR-003, OVR-004 |
+| FR-24 | LOG-001, LOG-002, LOG-003, LOG-004, LOG-005, LOG-006, LOG-008 |
+| FR-25 | DEC-013, SET-001, SET-002, SET-003 |
+| FR-26 | PHO-001, PHO-002, PHO-003, PHO-004, PHO-012 |
+| FR-27 | PHO-014 |
+| FR-28 | PHO-007, PHO-009 |
+| FR-29 | NTF-005, NTF-006 |
+| FR-30 | NTF-002, NTF-003, NTF-004 |
+| FR-31 | WRK-005 |
+| FR-32 | LOG-006, AUD-001 |
+| HANDOFF | OPS-001 |
+| HANDOFF-6 | NTF-001 |
+| NFR-1 | PERF-001, OPS-004 |
+| NFR-2 | PHO-011 |
+| NFR-3 | OPS-004 |
+| NFR-4 | OFF-001 |
+| NFR-5 | A11Y-001, A11Y-002, A11Y-003, A11Y-004, A11Y-005 |
+| NFR-6 | I18N-001, I18N-002, APR-013, PASS-203 |
+| NFR-7 | OPS-003 |
+| NFR-8 | OPS-007 |
+| Stage 7 | OPS-006 |
+| T1 | SES-005, RBAC-007, RBAC-008, RBAC-009, RBAC-010, PASS-006, PASS-108, LOG-009, PHO-010 |
+| T2 | APR-005, APR-006, APR-008, APR-011 |
+| T4 | AUTH-009, AUTH-010, OTP-002, OTP-005 |
+| T5 | SES-001, SES-006, SES-007 |
+| T6 | RBAC-005, RBAC-006 |
+| T7 | SEC-001, SEC-002, SEC-003 |
+| T8 | SEC-004 |
+| T9 | PHO-005, PHO-006 |
+| T10 | LOG-007 |
+| T11 | AUD-002 |
+| T16 | SEC-008 |
+| T17 | SEC-007 |
+| T19 | RBAC-012 |
+| T21 | DEMO-004 |
+| T22 | APR-004 |
+| T23 | APR-012 |
+| T24 | PHO-006, PHO-013 |
+| T27 | RST-003, PASS-107, PHO-008 |
+
+Requirements with no case: none.

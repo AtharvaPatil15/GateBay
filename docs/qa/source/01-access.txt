@@ -1,0 +1,245 @@
+== /GateBay/01 Authentication/Sign-in | Auth
+[AUTH-001] High | smoke,positive | FR-1 | Building manager signs in with password and one-time code
+obj: A privileged user gets a session only after both steps.
+pre: Seeded dev stack running; manager account from .local/credentials.txt; dev server console visible.
+- Open /login :: - :: Sign-in form with Email, Password, Sign in, "Forgot password" and "Guard on a gate tablet"
+- Enter email and password, press Sign in :: MANAGER account :: Redirect to /login/code; no app page is reachable yet
+- Read the code from the dev console or /dev/outbox and submit it :: 6-digit code :: Redirect to /; manager navigation is shown
+- Open /account :: - :: Role "Building manager"; Second step "Done for this sign-in"
+[AUTH-002] High | smoke,positive | FR-1 | Company admin signs in with one-time code
+obj: Company admins also need the second step.
+pre: Company A admin account.
+- Sign in with email and password :: COMPANY_A_ADMIN :: Code page shown
+- Submit the emailed code :: code :: Signed in; navigation has Gate log, Requests, Visitor passes, Vehicles, Inbox, Account only
+[AUTH-003] High | smoke,positive,guard | FR-1 | Guard signs in on a registered device without a code
+obj: Guards need the device key and no second step.
+pre: Guard account and device key from .local/credentials.txt.
+- Open /login and expand "Guard on a gate tablet" :: - :: Device key field appears
+- Enter email, password and device key, press Sign in :: GUARD + DEVICE_KEY :: Signed in without a code; gate screen is reachable
+[AUTH-004] High | negative,security,guard | FR-1 | Guard cannot sign in without a device key
+obj: A stolen guard password is useless on an unregistered browser.
+pre: Guard account.
+- Sign in with correct email and password and empty device key :: GUARD :: "Email or password is not right." (same text as a wrong password)
+- Check the session cookie :: - :: No gb_session cookie set
+[AUTH-005] High | negative,security,guard | FR-3 | Guard sign-in fails with a wrong or revoked device key
+obj: Only a live device of the guard's own building is accepted.
+pre: One active and one revoked device.
+- Sign in with a random device key :: key = abc123 :: "Email or password is not right."
+- Sign in with the revoked device's key :: revoked key :: Same message, no session
+[AUTH-006] High | negative,security | FR-1 | Privileged user cannot use the device path to skip the code
+obj: A manager or admin who also holds a key never gets a session without the second step.
+pre: Manager account and a valid device key.
+- Sign in with manager credentials plus the device key :: MANAGER + DEVICE_KEY :: Refused with the generic message; no session
+[AUTH-007] High | negative | FR-1 | Wrong password and unknown email give the same answer
+obj: Account existence is not revealed.
+pre: -
+- Sign in with a real email and wrong password :: wrong password :: "Email or password is not right."
+- Sign in with an email that has no account :: nobody@example.com :: Identical message and similar response time (within 100 ms over 10 tries)
+[AUTH-008] Normal | negative,validation | FR-1 | Empty and malformed sign-in fields
+obj: Bad input never reaches a server error.
+pre: -
+- Submit with empty fields :: - :: Browser blocks submit; required-field hint
+- Submit a malformed email after removing type=email in dev tools :: "abc" :: Generic invalid-credentials message, no 500
+- Submit a 10 000 character password :: 10k chars :: Refused cleanly, no crash
+[AUTH-009] High | security,rate-limit | T4 | Lockout after 5 failed attempts for one email
+obj: Password guessing is throttled.
+pre: Fresh server (limits are in memory).
+- Fail sign-in 5 times :: wrong password :: Each shows the generic message
+- Try a 6th time with the CORRECT password :: correct password :: "Too many attempts. Wait a few minutes and try again."
+- Try another account :: OTHER user :: Not blocked
+- Wait 15 minutes and retry :: correct password :: Sign-in works
+[AUTH-010] Normal | rate-limit | T4 | A successful sign-in resets the per-email counter
+obj: Honest typos do not accumulate.
+pre: Fresh server.
+- Fail 4 times then succeed :: - :: Signed in
+- Sign out and fail 4 more times, then succeed :: - :: Still not blocked
+[AUTH-011] High | negative,security | FR-1 | Disabled or merely invited user cannot sign in
+obj: Only ACTIVE users get sessions.
+pre: A DISABLED user and an INVITED user.
+- Sign in as each :: correct or any password :: Generic invalid-credentials message
+
+== /GateBay/01 Authentication/One-time code | Auth
+[OTP-001] High | negative | FR-1 | Wrong code is refused and the session is not created
+obj: Code is verified server side.
+pre: On /login/code after a correct password.
+- Submit a wrong 6-digit code :: 000000 :: "That code is not right."
+- Open /overview :: - :: Redirected to /login
+[OTP-002] High | security,boundary | T4 | Code locks after 5 wrong guesses
+obj: A code cannot be brute forced.
+pre: On /login/code.
+- Submit 5 wrong codes :: - :: Errors each time
+- Submit the correct code :: real code :: "That code has expired. Sign in again to get a new one."
+[OTP-003] High | security,boundary | FR-1 | Code expires after 10 minutes and works once
+obj: Codes are short lived and single use.
+pre: Code issued.
+- Wait 10 minutes 30 seconds and submit :: real code :: Refused as expired
+- Get a new code, sign in, sign out, replay the same code with the old challenge cookie :: used code :: Refused
+[OTP-004] Normal | validation | FR-1 | Code field input handling
+obj: Spaces tolerated, other junk refused.
+pre: On /login/code.
+- Enter the code with spaces :: "123 456" :: Accepted if digits are right
+- Enter letters or 5 or 7 digits :: "12ab56", "12345" :: "That code is not right.", no server error
+[OTP-005] High | security | T4 | A stolen password does not allow unlimited codes
+obj: Challenge creation is capped per email even when the password is right.
+pre: Fresh server.
+- Sign in with correct password 6 times without entering codes :: - :: 6th attempt: "Too many attempts..."
+
+== /GateBay/01 Authentication/Sessions | Auth
+[SES-001] High | security | T5 | Session cookie attributes
+obj: Cookie cannot be read by script or sent cross-site.
+pre: Signed in; production build for the Secure flag.
+- Inspect gb_session in dev tools :: - :: HttpOnly, SameSite=Lax, Path=/, Secure in production, expiry about 12 h
+[SES-002] High | smoke | FR-4 | Sign out ends the session on the server
+obj: A copied cookie is useless after sign-out.
+pre: Signed in; copy the gb_session value.
+- Press Sign out :: - :: Back to /login
+- Restore the copied cookie and open /account :: old value :: Redirected to /login
+[SES-003] High | positive | FR-4 | List sessions and sign out one of them
+obj: A user controls their own sessions.
+pre: Same user signed in on two browsers.
+- Open /account in browser 1 :: - :: Two rows: "This browser" and "Another browser" with start and expiry times
+- Press Sign out on the other row :: - :: "Revoked."
+- Refresh browser 2 :: - :: Sent to /login
+[SES-004] Normal | positive | FR-4 | Sign out everywhere else
+obj: One action removes all other sessions.
+pre: Three sessions.
+- Press "Sign out everywhere else" :: - :: Only "This browser" remains; other browsers are signed out
+[SES-005] High | security | T1 | A user cannot revoke another user's session
+obj: Session ids from others are ignored.
+pre: Two users signed in.
+- As user 1, edit the hidden "which" value to user 2's session id and submit :: foreign id :: Nothing changes; user 2 stays signed in
+[SES-006] High | security,negative | T5 | Expired, revoked or tampered cookie is rejected
+obj: Only a valid session works.
+pre: -
+- Set gb_session to random text :: "x"*40 :: /account redirects to /login, no 500
+- Set expires_at of a session in the past in the database and reload :: - :: Redirected to /login
+[SES-007] Normal | security,gap | T5 | Idle timeout for admin roles (doc 05 says 30 minutes)
+obj: Verify the documented idle timeout.
+pre: Manager signed in. NOTE: code uses a fixed 12 h lifetime, so this is expected to FAIL.
+- Leave the browser idle for 31 minutes, then open /overview :: - :: Expected per doc 05: asked to sign in again
+[SES-008] Normal | positive | FR-1 | Signed-in user visiting /login is redirected
+obj: No double sign-in.
+pre: Signed in.
+- Open /login :: - :: Redirected to /
+
+== /GateBay/01 Authentication/Invitations and password reset | Auth
+[INV-001] High | smoke,positive | FR-1a | Invite a guard and accept the invitation
+obj: Onboarding works end to end.
+pre: Manager signed in.
+- People > Invite a person, submit name, email, role Guard :: New Guard, guard.new@example.com :: "Invitation sent..."; row shows status Invited
+- Open the link from /dev/outbox :: - :: Set-password page
+- Enter the same strong password twice :: 14+ characters :: "Password set. You can sign in now."
+- Sign in with a device key :: new account :: Signed in; People shows Active
+[INV-002] High | positive | FR-1a | Invite a company admin with a company
+obj: Admin is bound to the chosen company.
+pre: Manager signed in.
+- Invite with role Company admin and Company A :: admin.new@example.com :: Invited, Company column shows Company A
+- Accept and sign in with code :: - :: Sees only Company A data
+[INV-003] Normal | negative,validation,defect-suspect | FR-1a | Invitation validation
+obj: Incomplete invites are refused with a clear message.
+pre: Manager signed in.
+- Invite a company admin with Company "None" :: - :: "Choose a company."
+- Invite with blank or 101-character name (bypass maxlength) :: - :: "Check the name and email address."
+- Invite an email that already has an account :: existing email :: Refused, no second row, and a message saying the address is in use. Code has no text for this error, so "Something went wrong" is expected today
+[INV-004] High | security,negative | FR-1a | Invitation link is single use and expires in 7 days
+obj: Old links cannot set a password.
+pre: A pending invitation.
+- Accept it, then open the same link and submit again :: - :: "This link has expired or was already used."
+- For another invitation set its expiry to the past and submit :: - :: Same message
+[INV-005] High | security | FR-1a | Cancel a pending invitation
+obj: A cancelled invite cannot be used.
+pre: Invited user.
+- Press "Cancel invite" :: - :: Status changes to Disabled
+- Open the old link and set a password :: - :: Refused; sign-in impossible
+[INV-006] High | boundary,validation | FR-1a | Password rules on accept and reset
+obj: Weak passwords are refused.
+pre: Valid accept or reset link.
+- Enter 11 characters :: - :: "Choose a password of 12 to 128 characters that is not a common one."
+- Enter exactly 12 characters :: - :: Accepted
+- Enter 129 characters :: - :: Refused
+- Enter a common password :: password1234 :: Refused
+- Enter two different values :: - :: "The two passwords are different."
+[INV-007] Normal | security,validation,defect-suspect | FR-1a | Password equal to the email address is refused
+obj: The email is not accepted as its own password. Code review suggests this FAILS.
+pre: Accept or reset link for an account whose email has 12 or more characters.
+- Set the password to the account's email address :: same as email :: Expected: refused. The service passes an empty email to the password check, so it appears to be accepted
+[RST-001] High | positive | FR-1a | Password reset revokes all sessions
+obj: Reset gives control back to the owner.
+pre: User signed in on another browser.
+- Forgot password, submit the email :: user email :: "If that address has an account, a reset link is on its way."
+- Open the link from the outbox and set a new password :: - :: "Password set..."
+- Refresh the other browser :: - :: Signed out
+- Sign in with old then new password :: - :: Old fails, new works
+[RST-002] High | security | FR-1a | Reset does not reveal whether an account exists
+obj: Uniform response.
+pre: -
+- Request reset for an unknown address :: ghost@example.com :: Same message as a real one; nothing appears in the outbox
+[RST-003] Normal | security,rate-limit | T27 | Reset requests are capped
+obj: Mail flooding is prevented.
+pre: Fresh server.
+- Request reset 8 times for one address :: - :: Same message each time; no more than 5 mails in the outbox
+[RST-004] High | security,negative | FR-1a | Reset link expires after 1 hour and works once
+obj: Short lived links.
+pre: Reset link issued.
+- Use it twice :: - :: Second use: "This link has expired or was already used."
+- Use a link older than 1 hour :: - :: Same message
+
+== /GateBay/02 Authorization and isolation/Role access | Security
+[RBAC-001] High | smoke,security | FR-2 | Signed-out visitors cannot open any app page
+obj: Every console page needs a session.
+pre: Signed out.
+- Open /overview, /log, /vehicles, /vehicles/import, /companies, /people, /devices, /settings, /blocklist, /sync, /requests, /passes, /inbox, /account, /gate, /log/export :: each URL :: Redirect to /login (export: 403 "Not allowed"); no data in the response
+[RBAC-002] High | security | FR-2 | Company admin cannot open manager pages
+obj: Server enforces roles, not only the menu.
+pre: Company admin signed in.
+- Type each URL: /overview, /companies, /people, /devices, /settings, /blocklist, /sync :: - :: Redirected to /account
+[RBAC-003] High | security,guard | FR-2 | Guard cannot open console pages
+obj: Guards see the gate only.
+pre: Guard signed in.
+- Open /vehicles, /log, /requests, /passes, /overview :: - :: Redirected to /account
+[RBAC-004] High | security,api | FR-2 | Gate APIs refuse company admins and anonymous callers
+obj: API role check.
+pre: Admin session and no session.
+- Call POST /api/gate/lookup without cookie :: valid body :: 401 unauthenticated
+- Call it with a company admin cookie and CSRF :: valid body :: 403 forbidden
+[RBAC-005] High | security,csrf | T6 | State-changing API calls need same origin and CSRF token
+obj: Cross-site requests fail.
+pre: Guard session.
+- POST /api/gate/events without x-csrf :: - :: 403
+- With a wrong x-csrf :: - :: 403
+- With Origin: https://evil.example :: - :: 403
+- With correct Origin and token :: - :: 200
+[RBAC-006] High | security,csrf | T6 | Server-action forms need the CSRF field
+obj: Forms are protected.
+pre: Manager signed in.
+- Edit the hidden csrf input on Add company and submit :: "bad" :: Request refused; no company created
+[RBAC-007] High | security | T1 | Company admin sees only their own company's data
+obj: Tenant isolation in every console.
+pre: Company A and Company B each have vehicles, passes, requests and log events.
+- As Company A admin open Vehicles, Visitor passes, Requests, Gate log, Inbox :: - :: Only Company A rows; no Company B names, plates or counts
+- Search Vehicles for a Company B plate :: B plate :: "No vehicles match."
+[RBAC-008] High | security | T1 | Tampering with ids cannot change another company's records
+obj: Foreign ids behave as not found.
+pre: Company A admin; know a Company B vehicle, pass and request id.
+- Replay Deactivate with the B vehicle id :: - :: Error "not found"; B vehicle unchanged
+- Replay Revoke pass with the B pass id :: - :: Not found; pass stays Active
+- Replay Approve with the B request id :: - :: Refused; request stays Waiting
+[RBAC-009] High | security | T1 | companyId supplied by a company admin is ignored
+obj: Admin always acts for their own company.
+pre: Company A admin.
+- Add a vehicle while injecting companyId of Company B :: tampered form :: Vehicle is created under Company A
+- Same for CSV dry run and pass creation :: - :: Company A only
+[RBAC-010] High | security,validation | T1 | Non-uuid ids never reach the database
+obj: No 500 or leak on junk ids.
+pre: Signed in.
+- Submit forms with id = "1 OR 1=1" :: injection string :: "That item was not found.", no stack trace
+- GET /api/requests/abc :: - :: 404
+[RBAC-011] High | security,database | ADR-004 | Row level security denies without context
+obj: Database is the second layer.
+pre: Database access as app_rw.
+- Select from vehicle, access_request, visitor_pass with no session variables :: psql :: Zero rows
+- Try UPDATE and DELETE on audit_log as app_rw and app_worker :: psql :: Permission denied
+[RBAC-012] High | security | T19 | Building isolation
+obj: Nothing crosses buildings.
+pre: Second building created by a test fixture.
+- With building 1 sessions try ids from building 2 (vehicle, gate, pass, request, device) :: foreign ids :: Not found or forbidden everywhere; counts unchanged

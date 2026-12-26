@@ -124,4 +124,4 @@ A real deployment would also need a data-processing agreement, a gate notice, a 
 
 ## Credits
 
-Plate reading uses open models (fast-alpr detector, Awiros ANPR OCR); sources and licences are in [docs/data-sources.md](docs/data-sources.md). Fonts and icons are listed there too. No licence file is added yet: the repository is private and the choice is the owner's.
+Plate reading uses open models (fast-alpr detector, Awiros ANPR OCR); sources and licences are in [docs/data-sources.md](docs/data-sources.md). Fonts and icons are listed there too. The code is under the [MIT licence](LICENSE); the models, fonts and icons keep their own licences.

@@ -1,0 +1,272 @@
+== /GateBay/03 Guard gate/Screen basics | Gate
+[GATE-001] High | smoke,guard | FR-9 | Gate screen loads with gates, counter and inside list
+obj: Guard can start work.
+pre: Guard signed in at 390x844.
+- Open /gate :: - :: Building name, guard name, Inside now "N of 120 bays", gate selector (Main gate, Basement ramp), plate box, Check, Clear, Read from a photo, Visitor pass section, Vehicles inside
+[GATE-002] Normal | guard,usability | FR-9 | Selected gate and language are remembered
+obj: Settings survive reload.
+pre: Guard signed in.
+- Choose Basement ramp and Marathi, reload :: - :: Both still selected
+- Record an entry and open Gate log as manager :: - :: Gate column shows Basement ramp
+[GATE-003] Normal | guard,validation | FR-9 | Plate box behaviour
+obj: Input is upper-cased and limited.
+pre: Gate screen.
+- Type lower case :: mh12ab1234 :: Shows MH12AB1234
+- Type more than 20 characters :: - :: Input stops at 20
+- Press Check with empty box :: "" or spaces :: "Enter a plate"; no request sent
+- Press Clear after a result :: - :: Plate, result and message are cleared
+[GATE-004] High | boundary,validation | FR-10 | Plate normalisation accepts common separators
+obj: One vehicle, many ways of typing.
+pre: A registered plate REG-A, e.g. shown as XX 00 YY 0000.
+- Check with spaces, hyphens, dots, slashes and lower case :: "xx-00 yy.0000" :: All resolve to the same registered vehicle
+- Check with full-width characters :: ＭＨ１２ :: Folded to plain letters
+[GATE-005] High | boundary,negative | FR-10 | Plate length and character boundaries
+obj: Invalid plates are refused, never silently changed.
+pre: Gate screen.
+- Check 5 characters :: AB123 :: "The plate is too short"
+- Check 6 characters :: AB1234 :: Decision shown
+- Check 12 characters :: AB12CD345678 :: Decision shown
+- Check 13 characters :: AB12CD3456789 :: "The plate is too long"
+- Check a Cyrillic look-alike or emoji :: МH12AB1234 :: "Use only letters and numbers"
+- Check only separators :: "- - -" :: "Enter a plate"
+
+== /GateBay/03 Guard gate/Decision rules | Gate
+[DEC-001] High | smoke,decision | FR-10 | Registered vehicle under limits is allowed
+obj: Happy path within 3 taps.
+pre: REG-A active, company under limit, building not full.
+- Enter REG-A and press Check :: REG-A :: Green "Allowed", "Registered vehicle · <company>", Let in and Turn away
+- Press Let in :: - :: "Entry recorded"; counter +1; REG-A in Vehicles inside with time
+- Count taps after the plate is typed :: - :: At most 3
+[DEC-002] High | decision | FR-10 | Blocklisted plate is denied and logged automatically
+obj: Blocklist overrides everything.
+pre: Plate BLK on the blocklist, also registered to Company A.
+- Check BLK :: BLK :: Red "Refused", "This plate is on the blocklist", only Done
+- Open Gate log :: - :: A Denied row exists without any guard action
+[DEC-003] High | decision,conflict | FR-10 | Blocklist beats approval and visitor pass
+obj: Rule order.
+pre: An APPROVED request for BLK and an active pass for BLK, then add BLK to the blocklist.
+- Check BLK :: - :: Refused
+- Check the pass code with BLK :: - :: Refused
+- Press Let in on the older approved card :: - :: Entry is not recorded; error shown
+[DEC-004] High | decision | FR-10,FR-18 | Approved request admits once
+obj: Approval is single use.
+pre: Approved, unused request for UNK1.
+- Press Let in on the approved card :: - :: "Entry recorded"; request shows Used
+- Check UNK1 out, then check it again :: - :: "Not allowed in yet", Unknown vehicle; a new request is needed
+[DEC-005] High | decision,boundary | FR-18 | Approval after its validity window is not honoured
+obj: admit_until is enforced.
+pre: Approved request with admit_until in the past (default window 3 h).
+- Check the plate :: - :: ASK (unknown), not Approved request
+- Press Let in on a stale card left open on screen :: - :: "The approval is no longer valid"
+[DEC-006] High | decision | FR-10 | Registered vehicle of a suspended company asks
+obj: REG_INACTIVE.
+pre: Company E suspended with vehicle REG-E.
+- Check REG-E :: - :: "Not allowed in yet" + "Registration is not active"
+[DEC-007] High | decision | FR-10 | Deactivated vehicle asks
+obj: REG_INACTIVE for inactive vehicle.
+pre: A deactivated vehicle (and no other active registration of that plate).
+- Check it :: - :: Not a plain Allowed; "Registration is not active" or Unknown vehicle per data; never green
+[DEC-008] High | decision,boundary | FR-10 | Valid-until boundaries (India date)
+obj: Expiry is inclusive.
+pre: Three vehicles valid until yesterday, today and tomorrow (Asia/Kolkata).
+- Check the yesterday one :: - :: "Registration has expired"
+- Check today's :: - :: Allowed
+- Check tomorrow's :: - :: Allowed
+- Repeat between 00:00 and 05:30 IST :: - :: Results follow the India date, not UTC
+[DEC-009] High | decision,boundary | FR-10,FR-8 | Company limit boundary in WARN mode
+obj: Usage limit-1, limit, limit+1.
+pre: Settings "Let the vehicle in and flag it"; Company A bay limit 2; three vehicles outside.
+- Let in vehicle 1 (usage 0) :: - :: Allowed
+- Let in vehicle 2 (usage 1 = limit-1) :: - :: Allowed, not flagged
+- Check vehicle 3 (usage = limit) :: - :: Amber "Allowed, flagged", "company is over its bay limit"
+- Let it in and open the log :: - :: Flagged row; Overview lists over-limit
+[DEC-010] High | decision,boundary | FR-10 | Company limit boundary in BLOCK mode
+obj: Over limit asks.
+pre: Settings "Ask the guard to stop it"; Company A limit 2 with 2 inside.
+- Check a third vehicle :: - :: "Not allowed in yet", "The company is over its bay limit"
+- Check one inside vehicle out, check the third again :: - :: Allowed
+[DEC-011] Normal | decision,boundary | FR-10 | Company bay limit 0
+obj: Zero means no bays.
+pre: Company limit 0, WARN then BLOCK.
+- Check a registered vehicle in WARN :: - :: Allowed, flagged
+- In BLOCK :: - :: Not allowed in yet
+[DEC-012] High | decision,boundary | FR-10 | Building total full
+obj: Building cap applies to everyone who has no earlier human decision.
+pre: Total bays 2 with 2 vehicles inside, company under limit.
+- WARN: check a registered vehicle :: - :: Allowed, flagged
+- BLOCK: check a registered vehicle :: - :: Not allowed in yet
+- Either mode: check a pass holder and an approved request :: - :: Allowed, flagged (never blocked)
+[DEC-013] Normal | decision,boundary | FR-25 | Total bays 0 means not checked
+obj: Unset total.
+pre: Total bays 0.
+- Admit more vehicles than before, BLOCK mode :: - :: Building total never blocks; screen shows no "of N bays"
+[DEC-014] High | decision | FR-10 | Unknown vehicle requires approval
+obj: REQUIRE_APPROVAL policy.
+pre: Policy "Need approval from the company".
+- Check UNK1 :: MH12ZZ1234 (confirm it is unregistered) :: "Not allowed in yet", "Unknown vehicle", company picker, purpose, Ask the company, Turn away
+[DEC-015] High | decision | FR-10 | Unknown vehicle admitted and flagged by policy
+obj: ADMIT_AND_FLAG.
+pre: Policy "Let in and flag".
+- Check UNK1 :: - :: "Allowed, flagged", "admitted by building policy"
+- With total full and BLOCK mode :: - :: Not allowed in yet
+[DEC-016] High | decision,conflict | FR-10 | Valid pass beats company limit and vehicle expiry
+obj: Visitors do not use company bays.
+pre: Company over limit (BLOCK); pass for that company with plate of an expired vehicle.
+- Check the pass with that plate :: - :: "Allowed" Visitor pass
+- Let in and view Companies :: - :: Company "Inside now" unchanged; building total +1
+
+== /GateBay/03 Guard gate/Entry, exit and refusal | Gate
+[ENT-001] High | smoke,guard | FR-12 | Check out from the Vehicles inside list
+obj: Exit is one tap.
+pre: REG-A inside.
+- Press Check out on its row :: - :: "Exit recorded"; counter -1; row gone; log has Out / Exit
+[ENT-002] High | guard | FR-12 | Checking an already-inside plate offers Check out
+obj: No double entry.
+pre: REG-A inside.
+- Check REG-A :: - :: "Already inside" with only Check out
+[ENT-003] High | concurrency | FR-10a | Two phones let the same plate in
+obj: One entry only.
+pre: Two guard sessions, both showing Allowed for REG-A.
+- Press Let in on both :: - :: One "Entry recorded"; the other "This vehicle is already inside"; counter +1 only
+[ENT-004] High | concurrency,boundary | FR-10a | Two gates race for the last bay
+obj: Exactly one admitted.
+pre: BLOCK mode, company with one free bay, two vehicles.
+- Send both Let in at the same moment (two browsers or two parallel API calls) :: - :: One accepted, one "The bay limit is reached"; inside = limit
+[ENT-005] High | security,api | FR-10a | Server ignores a forged flagged value and a false basis
+obj: The client cannot decide.
+pre: Guard API session.
+- POST /api/gate/events for an unknown plate under REQUIRE_APPROVAL, direction IN :: extra flagged=false :: status "ask"; nothing recorded
+- POST with a made-up requestId or passId :: random uuid :: Not accepted
+- POST an IN for a blocklisted plate :: - :: status "denied", Denied row
+[ENT-006] High | api,reliability | FR-13 | Repeating the same clientEventId records once
+obj: Idempotency.
+pre: Guard API session.
+- POST the same IN event twice :: same uuid :: First "accepted", second "duplicate"; one log row
+- POST the same OUT twice :: - :: Same behaviour
+[ENT-007] High | guard | FR-11 | Turn away is recorded
+obj: Refusals are auditable.
+pre: Any ALLOW or ASK result.
+- Press Turn away :: - :: "Turned away, recorded"; log row Turned away / Guard turned it away; counter unchanged
+[ENT-008] Normal | negative,api | FR-12 | Exit without entry
+obj: Physical reality is recorded and reported.
+pre: Plate not inside.
+- POST an OUT event :: - :: accepted_flagged; Sync issues shows "Exit with no entry"
+[ENT-009] Normal | negative,api | FR-9 | Invalid gate and malformed events
+obj: Clean errors.
+pre: Guard API session.
+- Unknown gateId :: random uuid :: status rejected_gate
+- direction "SIDE", bad uuid, missing plate :: - :: status "invalid" or 400, never 500
+- Body larger than 200 KB :: - :: 413
+- Non-JSON content type :: - :: 415
+[ENT-010] Normal | guard,usability | FR-9 | Double tap protection
+obj: One action per tap.
+pre: Allowed result on screen.
+- Tap Let in twice very quickly :: - :: Exactly one event; buttons disabled while busy
+[ENT-011] Normal | guard | FR-9 | Manager can use the gate screen online
+obj: Manager access to gate.
+pre: Manager signed in.
+- Open /gate, check and let in a vehicle :: - :: Works; recorded against the user
+[ENT-012] High | negative,guard | FR-4 | Session ends while the gate screen is open
+obj: Guard is told, nothing silently lost.
+pre: Gate screen open; revoke the session from another browser.
+- Press Check then Let in :: - :: "Your session ended. Sign in again" or "not allowed"; no event recorded
+[ENT-013] High | guard,security | FR-13 | Sign out wipes the offline plate list
+obj: No data left on a shared phone.
+pre: Gate screen used once online.
+- Inspect IndexedDB gatebay-gate :: - :: Plate list stored encrypted (no readable plates or names)
+- Press Sign out and inspect again :: - :: Plate list and key removed; caches emptied
+
+== /GateBay/04 Offline and sync/Offline use | Offline
+[OFF-001] High | smoke,offline | FR-13,NFR-4 | Offline banner and disabled photo
+obj: Guard knows the state.
+pre: Gate screen loaded online.
+- Switch network off (dev tools Offline) :: - :: "No connection. Entries are saved on this phone..."; Read from a photo disabled
+[OFF-002] High | offline | FR-13 | Registered vehicle offline
+obj: Last known decision is marked.
+pre: Offline, cache loaded.
+- Check REG-A :: - :: Allowed with "Registered vehicle. Offline, this may be out of date."
+[OFF-003] High | offline | FR-13 | Unknown vehicle offline
+obj: Guard decides.
+pre: Offline.
+- Check UNK1 :: - :: "Not in the saved list. Offline, you decide."; Let in and Turn away; no company request offered
+[OFF-004] High | smoke,offline | FR-13 | Queued entries sync once and in order
+obj: Core offline promise.
+pre: Offline.
+- Let in 3 vehicles and check 1 out :: - :: "Saved on this phone, not sent yet"; banner "4 not synced"
+- Restore network :: - :: "All entries sent"; counter and log show 4 events in the original order with original times; no duplicates
+[OFF-005] High | offline,reliability | FR-13 | Queue survives reload and server errors
+obj: No loss.
+pre: 2 queued events.
+- Stop the server, restore network, wait 60 s :: - :: Still "2 not synced"
+- Reload the page (service worker) :: - :: Screen loads; queue still 2
+- Start the server :: - :: Sent exactly once
+[OFF-006] High | offline,boundary | FR-13 | Events older than 72 hours are dropped and reported
+obj: Age limit.
+pre: Queued event with occurredAt 73 h ago (edit IndexedDB); another 71 h old.
+- Reconnect :: - :: 71 h one is saved; the old one is reported to the guard as not recorded; via API it returns rejected_old and appears in Sync issues
+[OFF-007] High | offline,boundary | FR-13 | Future timestamps are rejected
+obj: Wrong phone clock.
+pre: API or edited queue.
+- Send an event 10 minutes in the future :: - :: rejected_future; guard told "The phone clock is wrong"
+- Send 4 minutes in the future :: - :: Accepted
+[OFF-008] High | offline,decision | FR-13 | Offline entry that breaks a rule is saved, flagged and listed
+obj: Car is physically inside.
+pre: Offline; meanwhile manager blocklists plate X (or fills the company in BLOCK mode).
+- Let X in offline, then reconnect :: - :: Recorded as Allowed, flagged; Sync issues "Admitted offline against a rule"
+[OFF-009] Normal | offline | FR-13 | Duplicate entry from two phones
+obj: Conflict visible to manager.
+pre: Phone 1 offline.
+- Phone 2 lets X in online; phone 1 lets X in offline, then reconnects :: - :: One inside entry; Sync issues "Entry for a vehicle already inside"; phone 1 told it was not recorded
+[OFF-010] High | offline,security,gap | FR-3,FR-13 | Events from a revoked device
+obj: Quarantine requirement (known issue 21: not built, expected to FAIL).
+pre: Phone with queued events; manager revokes the device.
+- Reconnect :: - :: Expected: events quarantined and listed as "From a revoked device". Actual today: rejected 401/403, kept on phone, manager sees nothing
+[OFF-011] High | offline,security | FR-13 | Queue belongs to one guard and building
+obj: Next user cannot send another's events.
+pre: Guard 1 has queued events and signs out.
+- Guard 2 signs in on the same phone and reconnects :: - :: Queue is empty for guard 2; nothing sent under guard 2
+[OFF-012] Normal | offline,gap | FR-13 | Offline inside-state for queued entries
+obj: Known issue 25.
+pre: Offline.
+- Let REG-A in, then check REG-A again while still offline :: - :: Expected: "Already inside". Today: offers Let in again (expected FAIL)
+
+== /GateBay/05 Guard language and usability/Localisation and accessibility | Gate
+[I18N-001] High | i18n,guard | NFR-6 | Gate screen fully switches to Hindi and Marathi
+obj: No mixed language.
+pre: Gate screen.
+- Select Hindi and run ALLOW, ASK, DENY, pass check, photo, offline and error paths :: - :: All labels, reasons and errors in Hindi; layout not broken
+- Repeat in Marathi :: - :: Same
+[I18N-002] Normal | i18n | NFR-6 | Translation quality review
+obj: Native speaker sign-off (known issues 22 and 29).
+pre: Native reviewer.
+- Review every Hindi and Marathi string on gate, approval and pass pages :: - :: Meaning, tone and grammar approved or listed for change
+[A11Y-001] High | accessibility | NFR-5 | Automated axe scan of guard, approval, pass and sign-in pages
+obj: No critical violations.
+pre: axe extension or axe-playwright.
+- Scan each page and each result state :: - :: 0 critical or serious violations
+[A11Y-002] High | accessibility | NFR-5 | Keyboard only completion
+obj: No mouse needed.
+pre: Desktop.
+- Complete check and let in, and answer an approval link, using Tab, Enter and Space only :: - :: Visible focus on every control; logical order; all actions possible
+[A11Y-003] Normal | accessibility,guard | NFR-5 | Touch target size and contrast
+obj: One-handed phone use.
+pre: 390x844 and 320 width.
+- Measure buttons and inputs :: - :: At least 44x44 px; no horizontal scroll; text contrast at least 4.5:1 in every result colour
+[A11Y-004] Normal | accessibility | NFR-5 | Screen reader announces results
+obj: State changes are spoken.
+pre: NVDA or TalkBack.
+- Run a check, a failed check and a request answer :: - :: Result headline, error alert and new request status are announced
+[A11Y-005] High | responsive,accessibility,defect | NFR-5 | Console is usable on a phone
+obj: Company admins answer requests from a phone.
+pre: Manager or company admin at 390x844 with one waiting request.
+- Open each console page :: - :: A menu reaches every page and Sign out is available
+- Open Requests :: - :: Plate, company, purpose, Approve and Decline are all visible without guessing
+- Open Gate log, People, Vehicles, Companies :: - :: No column silently disappears; every action can be reached
+[PWA-001] Normal | pwa,guard | ADR-016 | Install and cold start offline
+obj: App shell works offline.
+pre: Android Chrome or desktop Chrome.
+- Install the app, open once online, close, go offline, reopen :: - :: Gate screen shell opens; offline banner; cached decisions work
+[PERF-001] Normal | performance | NFR-1 | Decision latency
+obj: p95 under 300 ms.
+pre: Demo-like environment; k6 or 200 scripted lookups.
+- Measure POST /api/gate/lookup :: 200 calls :: p95 < 300 ms, no errors

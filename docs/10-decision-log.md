@@ -242,3 +242,9 @@ An independent review of the ten open gaps (known issues 12, 13, 15, 17, 21, 32,
 - **Definer role pinned by a test.** Not narrowed: its design is wide reads with function-level scoping. The test makes adding a function a deliberate act.
 - **Offline plate list wiped on rejection (FR-13).** Unsent events are kept.
 - **Deferred with a written design (do before a real deployment):** database-backed limits (12, 47, would supersede ADR-022 bullet 1), a platform-admin console (13), session binding to a device key (17, ADR-010 addendum), quarantine of a revoked device's events (21), photo viewer, event link and key id (37, 39), definer functions for notification insert (32, would supersede ADR-022 'insert kept').
+
+## ADR-024 · Hosting setup: one server with Docker Compose, and data retention
+
+**Context.** The owner will host the demo and has chosen no provider. The retention periods in doc 03 had no jobs.
+**Decision.** One Linux server running Compose: Caddy (HTTPS), web, worker, PostgreSQL and an optional plate reader (refines ADR-009; provider still open). Exactly one web and one worker, because limits are in memory. Retention jobs run in the worker with the periods of doc 03. Success and error messages travel in a short-lived cookie, never in the address. An MIT licence file was added under the owner's "do what you think is best" (supersedes the licence line in ADR-021; delete the file to undo).
+**Consequences.** Cheap and portable; an update means a short outage. See `docs/deployment.md`.

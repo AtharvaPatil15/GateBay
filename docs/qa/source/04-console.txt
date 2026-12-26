@@ -1,0 +1,251 @@
+== /GateBay/09 Vehicles/Registry | Vehicles
+[VEH-001] High | smoke | FR-5 | Company admin adds a vehicle
+obj: Vehicle is usable at the gate.
+pre: Company A admin.
+- Vehicles > Add a vehicle, fill and submit :: new plate, owner, Car :: "Added."; row shown formatted; count +1
+- Guard checks the plate :: - :: Allowed, Company A
+[VEH-002] Normal | positive | FR-5 | Manager adds a vehicle for a chosen company
+obj: Company selector.
+pre: Manager.
+- Add without choosing a company :: - :: Browser blocks submit
+- Choose Company B and add :: - :: Listed under B
+[VEH-003] High | negative | FR-7 | A plate can be active in only one company
+obj: Uniqueness.
+pre: Plate active in Company B.
+- Company A admin adds it :: - :: "This plate is already registered in the building." without naming the company
+- Deactivate it in B, then add in A :: - :: Allowed
+- Reactivate the B one :: - :: Refused (plate in use)
+[VEH-004] Normal | validation,boundary | FR-5 | Field validation
+obj: Bad vehicles refused.
+pre: -
+- Plate too short or with symbols :: AB1, AB#12345 :: Matching plate message
+- Owner 80 and 81 characters :: - :: 80 accepted, 81 "Check the vehicle details."
+- Valid until impossible date via tampering :: 2026-02-31 :: "Check the vehicle details."
+- Owner starting with = or <script> :: - :: Stored and shown as text
+[VEH-005] High | smoke | FR-5 | Deactivate and reactivate
+obj: Lifecycle.
+pre: Active vehicle.
+- Press Deactivate :: - :: Disappears from the active list
+- Tick Show inactive and Search :: - :: Listed with Reactivate
+- Guard checks it :: - :: Not allowed as registered
+- Reactivate :: - :: Allowed again
+[VEH-006] Normal | positive | FR-5 | Search
+obj: Plate or owner.
+pre: Several vehicles.
+- Search part of a plate with spaces :: "12 AB" :: Matching plates
+- Search part of an owner name in any case :: - :: Matching rows
+- Search nonsense or % _ characters :: %% :: "No vehicles match.", no error
+[VEH-007] Normal | boundary | - | Paging
+obj: 50 per page.
+pre: 51+ vehicles.
+- Open Vehicles :: - :: 50 rows, "Page 1 of 2", Next
+- Open ?page=999999999, ?page=-1, ?page=abc :: - :: Empty or first page, no error
+[VEH-008] High | security | FR-5 | Suspended company admin cannot add or import
+obj: Known issue 19 rule.
+pre: Company E admin.
+- Add a vehicle :: - :: "This company is suspended. Ask the building manager."
+- CSV check :: - :: Refused with a meaningful message
+- Manager adds for Company E :: - :: Allowed
+
+== /GateBay/09 Vehicles/CSV import | Vehicles
+[CSV-001] High | smoke | FR-6 | Dry run then commit
+obj: Nothing saved before confirm.
+pre: Company A admin.
+- Paste 3 valid rows and Check the file :: plate,owner,type,valid_until header + rows :: "3 ready, 0 rejected"; vehicle count unchanged
+- Press Import 3 vehicles :: - :: "Imported 3 vehicles. 0 skipped"; all listed
+[CSV-002] Normal | positive | FR-6 | File upload variants
+obj: Real files parse.
+pre: Files: UTF-8 BOM, CRLF, quoted commas, extra columns, reordered columns, blank lines.
+- Check each :: - :: Parsed correctly
+[CSV-003] High | negative,validation | FR-6 | Rejected rows are listed with reasons
+obj: User can fix the file.
+pre: -
+- Include short plate, bad characters, duplicate in file, 81-char owner, type "truck", date 31/12/2026, already registered plate :: mixed rows :: Each listed with line number and its reason; valid rows counted as ready
+[CSV-004] Normal | negative,defect-suspect | FR-6 | Missing plate column or unreadable file
+obj: Clear error. Code review suggests a generic message is shown.
+pre: -
+- Check a file with no "plate" header :: owner,type :: Expected: message naming the missing plate column. Code maps csv_missing_plate_column and csv_unreadable to "Something went wrong."
+- Check a file with an unterminated quote :: "abc :: Expected: "file could not be read"
+[CSV-005] Normal | boundary | FR-6 | Size and row limits
+obj: 2000 rows, 1 MB.
+pre: Generated files.
+- 2000 data rows :: - :: Accepted
+- 2001 data rows :: - :: "That file has more than 2000 rows."
+- File just over 1,000,000 bytes :: - :: "That file is larger than 1 MB."
+[CSV-006] High | reliability,security | FR-6 | A check can be committed only once and only for 60 minutes
+obj: No replay.
+pre: Completed dry run.
+- Double click Import :: - :: Imported once
+- Replay the commit with the same importId :: - :: "This check has expired or was already applied..."
+- Commit after 61 minutes :: - :: Same message
+- Commit another company's importId :: - :: Refused
+[CSV-007] Normal | concurrency | FR-7 | Plate taken between check and commit
+obj: Skips counted.
+pre: Dry run done.
+- Register one of the plates elsewhere, then Import :: - :: "N-1 imported. 1 skipped"
+[CSV-008] Normal | validation | FR-6 | Empty input and header only
+obj: No crash.
+pre: -
+- Check with nothing pasted and no file :: - :: Error, nothing saved
+- Header only :: - :: "0 ready"; Import button disabled
+
+== /GateBay/10 Companies and people/Companies | Admin
+[COMP-001] High | smoke | FR-1b | Add a company
+obj: New tenant.
+pre: Manager.
+- Companies > Add a company :: name "Qa Labs", limit 5 :: "Added."; row with 0 vehicles, 0 inside; appears in gate company picker
+[COMP-002] Normal | validation,boundary | FR-1b,FR-8 | Company field limits
+obj: Bay limit 0 to 100000.
+pre: -
+- Limit -1, 1.5, 100001 (bypass input) :: - :: "Check the company name and bay limit."
+- Limit 0 and 100000 :: - :: Saved
+- Name blank, spaces, 81 characters :: - :: Refused
+- Duplicate name :: existing :: Record the behaviour; expect refusal or clear distinction
+[COMP-003] High | positive | FR-8 | Change a bay limit below current usage
+obj: Existing vehicles stay.
+pre: 3 inside, limit 5.
+- Set limit 2 and Save :: - :: "Saved."; Overview shows "Over bay limit, 3 on 2"; next entry follows quota mode
+[COMP-004] High | smoke | FR-1b | Suspend and reactivate a company
+obj: Effects of suspension.
+pre: Company with vehicles, a pass and an admin.
+- Set Suspended :: - :: Gate: registration not active; pass not admitted; not in request picker; admin cannot add vehicles or passes
+- Set Active :: - :: All restored
+[COMP-005] Normal | manager | FR-8 | Counts are correct
+obj: Vehicles and inside columns.
+pre: Known data.
+- Compare with Vehicles list and gate log :: - :: Numbers match; visitors not counted against a company
+
+== /GateBay/10 Companies and people/People and devices | Admin
+[PPL-001] High | smoke | FR-1b | Disable and enable a person
+obj: Access removed at once.
+pre: Target user signed in.
+- Manager presses Disable :: - :: "Person disabled. Their sessions stop working."; target's next click goes to /login; sign-in fails
+- Press Enable :: - :: Sign-in works again
+[PPL-002] High | security | FR-1b | Manager cannot disable themself or escalate roles
+obj: Guard rails.
+pre: Manager.
+- Check own row :: - :: No action button
+- Replay the status form with own userId :: - :: Refused
+- Replay invite with role platform_admin :: - :: "Check the name and email address." or refused
+[DEV-001] High | smoke | FR-3 | Register a device
+obj: Key shown once.
+pre: Manager.
+- Devices > Register a device :: "QA phone" :: Key displayed; row Active
+- Reload the page :: - :: Key is not shown again
+- Sign a guard in with the key :: - :: Works
+[DEV-002] High | security | FR-3 | Revoke a device
+obj: Signed out within 1 minute.
+pre: Guard signed in on the device.
+- Manager presses Revoke :: - :: "Revoked."; status Revoked, no button
+- Guard presses Check within 60 s and after :: - :: Request rejected; sign-in required; old key cannot sign in
+[DEV-003] Normal | validation | FR-3 | Device label limits
+obj: 1 to 60.
+pre: -
+- Empty, spaces, 61 characters :: - :: "Enter a device name of 1 to 60 characters."
+
+== /GateBay/11 Building console/Overview | Console
+[OVR-001] High | smoke,manager | FR-23 | KPIs match reality
+obj: Live view.
+pre: Known number inside, flagged events, waiting requests, sync issues.
+- Open /overview :: - :: Inside now, Flagged last 24 h, Waiting requests, Sync issues all match the database; bay ticks per company
+[OVR-002] Normal | ui,defect-suspect | FR-23 | Waiting requests card text is current
+obj: No stale copy. Code review suggests FAIL.
+pre: Manager.
+- Read the card caption :: - :: Expected: describes requests. Code shows "approvals arrive in the next release"
+[OVR-003] High | boundary | FR-23 | Overstay after 12 hours
+obj: Needs attention.
+pre: Vehicles inside 11 h 59 m and 12 h 1 m (adjust since in DB).
+- Open overview :: - :: Only the older one listed "Overstay, 12 h 1 min"
+[OVR-004] Normal | positive | FR-23 | Needs attention list and empty states
+obj: All sources shown.
+pre: Over-limit company, sync issues.
+- Open overview, press Review :: - :: Rows for each; Review goes to /sync
+- With nothing wrong :: - :: "Nothing needs attention."; "No gate activity yet." on a new building
+[OVR-005] Normal | ui,responsive | - | Layout at 1440x900, 1366x768 and 390x844
+obj: Matches approved design (docs/design/html/manager-overview.html).
+pre: Manager.
+- View each size; collapse and expand the rail; hover truncated names :: - :: No overlap or clipped columns; rail state persists; tooltips show full text
+
+== /GateBay/11 Building console/Gate log and export | Console
+[LOG-001] High | smoke | FR-24 | Log lists every event newest first
+obj: Complete record.
+pre: Entries, exits, denial, refusal, auto close.
+- Open /log :: - :: All rows with time, plate, way, company, reason, gate, decision
+[LOG-002] High | positive | FR-24 | Filters
+obj: Date, company, decision, flagged.
+pre: Varied data over 3 days.
+- Filter each alone and combined :: - :: Only matching rows; filters stay in the form
+- From later than To :: - :: "No events match."
+[LOG-003] High | boundary,defect-suspect | FR-24 | Date filter and displayed time use the same time zone
+obj: Filter days are India time but the table shows UTC. Code review suggests FAIL.
+pre: Event at 00:30 IST (19:00 UTC previous day).
+- Filter that India date :: - :: Expected: row found AND shows that date and local time. Table currently shows the previous day in UTC
+[LOG-004] Normal | negative | FR-24 | Junk query parameters
+obj: Ignored safely.
+pre: -
+- ?from=2026-02-31&company=abc&result=XYZ&cursor=zzz :: - :: Page loads; bad values ignored
+[LOG-005] Normal | boundary | FR-24 | Paging with cursor
+obj: 50 per page.
+pre: 120 events, some with identical timestamps.
+- Page with "Older events" to the end, with a filter applied :: - :: No duplicates or gaps; filter preserved
+[LOG-006] High | smoke | FR-24,FR-32 | CSV export
+obj: Export matches the filter and is audited.
+pre: Filtered log.
+- Press Download CSV :: - :: gate-log.csv with header time,direction,plate,company,result,reason,flagged,gate; same rows; opens cleanly in Excel
+- Check audit_log :: - :: log.exported with row count
+[LOG-007] High | security | T10 | Formula injection is neutralised in CSV
+obj: Safe to open.
+pre: Company or gate named =HYPERLINK("http://x") or +1.
+- Export and open :: - :: Cell starts with an apostrophe; no formula runs
+[LOG-008] Normal | boundary,gap | FR-24 | Export cap
+obj: Known issue 26.
+pre: 5001+ events.
+- Export :: - :: Expected: user is told it was cut at 5000. Today silent
+[LOG-009] High | security | T1 | Company admin log and export are limited to own events
+obj: Isolation.
+pre: Company A admin.
+- View and export, also with company=<B id> :: - :: Only A events; no company selector
+
+== /GateBay/12 Rules configuration/Settings and gates | Settings
+[SET-001] High | smoke | FR-25 | Save settings and they take effect
+obj: Rules drive the gate.
+pre: Manager.
+- Change quota mode and unknown policy, Save :: - :: "Saved."; next lookup follows the new rule; audit settings.updated
+[SET-002] High | boundary | FR-25 | Range validation
+obj: Server enforces ranges.
+pre: Bypass browser limits.
+- Total bays 0, 100000, -1, 100001 :: - :: First two saved, others "Check the numbers..."
+- Escalation 1, 30, 0, 31; SMS 0, 30, 31; expiry 5, 120, 4, 121; auto close 6, 48, 5, 49 :: - :: Inside range saved; outside refused
+- Expiry equal to or less than escalation :: 10 and 10 :: Refused
+- Blank field, text, decimals :: - :: Refused, old values kept
+[SET-003] Normal | manager,gap | FR-25 | Approval window, pass defaults and retention settings are editable
+obj: Known issue 30, partly missing.
+pre: -
+- Look for the fields :: - :: Expected per FR-25; approval window is absent today
+[GTS-001] Normal | positive,validation | FR-1b | Add and rename gates
+obj: Gate management.
+pre: Manager.
+- Add "Service gate" :: - :: "Added."; shown on guard screen after reload
+- Add the same name again :: - :: "A gate with that name already exists."
+- Rename to 61 characters or blank :: - :: "Enter a gate name of 1 to 60 characters."
+[BLK-001] High | smoke | FR-10 | Add to and remove from the blocklist
+obj: Blocklist management.
+pre: Manager.
+- Add a plate with a reason :: typed with spaces :: "Added."; normalised; next lookup Refused
+- Remove it :: - :: "Removed."; lookup no longer refused
+[BLK-002] Normal | validation,negative | FR-10 | Blocklist validation
+obj: Clean errors.
+pre: -
+- Add the same plate twice :: - :: "That plate is already on the blocklist."
+- Invalid plate :: AB1 :: Plate message
+- Reason 201 characters :: - :: "The reason can be at most 200 characters."
+[BLK-003] Normal | decision | FR-10 | Blocklisting a vehicle that is inside
+obj: Exit still possible.
+pre: REG-A inside, then blocklisted.
+- Guard checks REG-A :: - :: Already inside with Check out; exit recorded; re-entry refused
+[SYNC-001] High | smoke | FR-13 | Review and resolve sync issues
+obj: Manager closes issues.
+pre: One issue of each kind.
+- Open /sync :: - :: Readable issue, plate, happened, received
+- Press Resolve :: - :: "Marked as resolved."; row gone; audit row
+- Replay Resolve :: - :: "not found"; original resolver unchanged

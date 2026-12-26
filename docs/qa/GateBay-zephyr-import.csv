@@ -1,0 +1,436 @@
+﻿Name,Status,Precondition,Objective,Folder,Priority,Component,Labels,Coverage,Test Script (Step-by-Step) - Step,Test Script (Step-by-Step) - Test Data,Test Script (Step-by-Step) - Expected Result
+AUTH-001 Building manager signs in with password and one-time code,Draft,Seeded dev stack running; manager account from .local/credentials.txt; dev server console visible.,A privileged user gets a session only after both steps.,/GateBay/01 Authentication/Sign-in,High,Auth,smoke positive,FR-1,Open /login,-,"Sign-in form with Email, Password, Sign in, ""Forgot password"" and ""Guard on a gate tablet"""
+,,,,,,,,,"Enter email and password, press Sign in",MANAGER account,Redirect to /login/code; no app page is reachable yet
+,,,,,,,,,Read the code from the dev console or /dev/outbox and submit it,6-digit code,Redirect to /; manager navigation is shown
+,,,,,,,,,Open /account,-,"Role ""Building manager""; Second step ""Done for this sign-in"""
+AUTH-002 Company admin signs in with one-time code,Draft,Company A admin account.,Company admins also need the second step.,/GateBay/01 Authentication/Sign-in,High,Auth,smoke positive,FR-1,Sign in with email and password,COMPANY_A_ADMIN,Code page shown
+,,,,,,,,,Submit the emailed code,code,"Signed in; navigation has Gate log, Requests, Visitor passes, Vehicles, Inbox, Account only"
+AUTH-003 Guard signs in on a registered device without a code,Draft,Guard account and device key from .local/credentials.txt.,Guards need the device key and no second step.,/GateBay/01 Authentication/Sign-in,High,Auth,smoke positive guard,FR-1,"Open /login and expand ""Guard on a gate tablet""",-,Device key field appears
+,,,,,,,,,"Enter email, password and device key, press Sign in",GUARD + DEVICE_KEY,Signed in without a code; gate screen is reachable
+AUTH-004 Guard cannot sign in without a device key,Draft,Guard account.,A stolen guard password is useless on an unregistered browser.,/GateBay/01 Authentication/Sign-in,High,Auth,negative security guard,FR-1,Sign in with correct email and password and empty device key,GUARD,"""Email or password is not right."" (same text as a wrong password)"
+,,,,,,,,,Check the session cookie,-,No gb_session cookie set
+AUTH-005 Guard sign-in fails with a wrong or revoked device key,Draft,One active and one revoked device.,Only a live device of the guard's own building is accepted.,/GateBay/01 Authentication/Sign-in,High,Auth,negative security guard,FR-3,Sign in with a random device key,key = abc123,"""Email or password is not right."""
+,,,,,,,,,Sign in with the revoked device's key,revoked key,"Same message, no session"
+AUTH-006 Privileged user cannot use the device path to skip the code,Draft,Manager account and a valid device key.,A manager or admin who also holds a key never gets a session without the second step.,/GateBay/01 Authentication/Sign-in,High,Auth,negative security,FR-1,Sign in with manager credentials plus the device key,MANAGER + DEVICE_KEY,Refused with the generic message; no session
+AUTH-007 Wrong password and unknown email give the same answer,Draft,-,Account existence is not revealed.,/GateBay/01 Authentication/Sign-in,High,Auth,negative,FR-1,Sign in with a real email and wrong password,wrong password,"""Email or password is not right."""
+,,,,,,,,,Sign in with an email that has no account,nobody@example.com,Identical message and similar response time (within 100 ms over 10 tries)
+AUTH-008 Empty and malformed sign-in fields,Draft,-,Bad input never reaches a server error.,/GateBay/01 Authentication/Sign-in,Normal,Auth,negative validation,FR-1,Submit with empty fields,-,Browser blocks submit; required-field hint
+,,,,,,,,,Submit a malformed email after removing type=email in dev tools,"""abc""","Generic invalid-credentials message, no 500"
+,,,,,,,,,Submit a 10 000 character password,10k chars,"Refused cleanly, no crash"
+AUTH-009 Lockout after 5 failed attempts for one email,Draft,Fresh server (limits are in memory).,Password guessing is throttled.,/GateBay/01 Authentication/Sign-in,High,Auth,security rate-limit,T4,Fail sign-in 5 times,wrong password,Each shows the generic message
+,,,,,,,,,Try a 6th time with the CORRECT password,correct password,"""Too many attempts. Wait a few minutes and try again."""
+,,,,,,,,,Try another account,OTHER user,Not blocked
+,,,,,,,,,Wait 15 minutes and retry,correct password,Sign-in works
+AUTH-010 A successful sign-in resets the per-email counter,Draft,Fresh server.,Honest typos do not accumulate.,/GateBay/01 Authentication/Sign-in,Normal,Auth,rate-limit,T4,Fail 4 times then succeed,-,Signed in
+,,,,,,,,,"Sign out and fail 4 more times, then succeed",-,Still not blocked
+AUTH-011 Disabled or merely invited user cannot sign in,Draft,A DISABLED user and an INVITED user.,Only ACTIVE users get sessions.,/GateBay/01 Authentication/Sign-in,High,Auth,negative security,FR-1,Sign in as each,correct or any password,Generic invalid-credentials message
+OTP-001 Wrong code is refused and the session is not created,Draft,On /login/code after a correct password.,Code is verified server side.,/GateBay/01 Authentication/One-time code,High,Auth,negative,FR-1,Submit a wrong 6-digit code,000000,"""That code is not right."""
+,,,,,,,,,Open /overview,-,Redirected to /login
+OTP-002 Code locks after 5 wrong guesses,Draft,On /login/code.,A code cannot be brute forced.,/GateBay/01 Authentication/One-time code,High,Auth,security boundary,T4,Submit 5 wrong codes,-,Errors each time
+,,,,,,,,,Submit the correct code,real code,"""That code has expired. Sign in again to get a new one."""
+OTP-003 Code expires after 10 minutes and works once,Draft,Code issued.,Codes are short lived and single use.,/GateBay/01 Authentication/One-time code,High,Auth,security boundary,FR-1,Wait 10 minutes 30 seconds and submit,real code,Refused as expired
+,,,,,,,,,"Get a new code, sign in, sign out, replay the same code with the old challenge cookie",used code,Refused
+OTP-004 Code field input handling,Draft,On /login/code.,"Spaces tolerated, other junk refused.",/GateBay/01 Authentication/One-time code,Normal,Auth,validation,FR-1,Enter the code with spaces,"""123 456""",Accepted if digits are right
+,,,,,,,,,Enter letters or 5 or 7 digits,"""12ab56"", ""12345""","""That code is not right."", no server error"
+OTP-005 A stolen password does not allow unlimited codes,Draft,Fresh server.,Challenge creation is capped per email even when the password is right.,/GateBay/01 Authentication/One-time code,High,Auth,security,T4,Sign in with correct password 6 times without entering codes,-,"6th attempt: ""Too many attempts..."""
+SES-001 Session cookie attributes,Draft,Signed in; production build for the Secure flag.,Cookie cannot be read by script or sent cross-site.,/GateBay/01 Authentication/Sessions,High,Auth,security,T5,Inspect gb_session in dev tools,-,"HttpOnly, SameSite=Lax, Path=/, Secure in production, expiry about 12 h"
+SES-002 Sign out ends the session on the server,Draft,Signed in; copy the gb_session value.,A copied cookie is useless after sign-out.,/GateBay/01 Authentication/Sessions,High,Auth,smoke,FR-4,Press Sign out,-,Back to /login
+,,,,,,,,,Restore the copied cookie and open /account,old value,Redirected to /login
+SES-003 List sessions and sign out one of them,Draft,Same user signed in on two browsers.,A user controls their own sessions.,/GateBay/01 Authentication/Sessions,High,Auth,positive,FR-4,Open /account in browser 1,-,"Two rows: ""This browser"" and ""Another browser"" with start and expiry times"
+,,,,,,,,,Press Sign out on the other row,-,"""Revoked."""
+,,,,,,,,,Refresh browser 2,-,Sent to /login
+SES-004 Sign out everywhere else,Draft,Three sessions.,One action removes all other sessions.,/GateBay/01 Authentication/Sessions,Normal,Auth,positive,FR-4,"Press ""Sign out everywhere else""",-,"Only ""This browser"" remains; other browsers are signed out"
+SES-005 A user cannot revoke another user's session,Draft,Two users signed in.,Session ids from others are ignored.,/GateBay/01 Authentication/Sessions,High,Auth,security,T1,"As user 1, edit the hidden ""which"" value to user 2's session id and submit",foreign id,Nothing changes; user 2 stays signed in
+"SES-006 Expired, revoked or tampered cookie is rejected",Draft,-,Only a valid session works.,/GateBay/01 Authentication/Sessions,High,Auth,security negative,T5,Set gb_session to random text,"""x""*40","/account redirects to /login, no 500"
+,,,,,,,,,Set expires_at of a session in the past in the database and reload,-,Redirected to /login
+SES-007 Idle timeout for admin roles (doc 05 says 30 minutes),Draft,"Manager signed in. NOTE: code uses a fixed 12 h lifetime, so this is expected to FAIL.",Verify the documented idle timeout.,/GateBay/01 Authentication/Sessions,Normal,Auth,security gap,T5,"Leave the browser idle for 31 minutes, then open /overview",-,Expected per doc 05: asked to sign in again
+SES-008 Signed-in user visiting /login is redirected,Draft,Signed in.,No double sign-in.,/GateBay/01 Authentication/Sessions,Normal,Auth,positive,FR-1,Open /login,-,Redirected to /
+INV-001 Invite a guard and accept the invitation,Draft,Manager signed in.,Onboarding works end to end.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,smoke positive,FR-1a,"People > Invite a person, submit name, email, role Guard","New Guard, guard.new@example.com","""Invitation sent...""; row shows status Invited"
+,,,,,,,,,Open the link from /dev/outbox,-,Set-password page
+,,,,,,,,,Enter the same strong password twice,14+ characters,"""Password set. You can sign in now."""
+,,,,,,,,,Sign in with a device key,new account,Signed in; People shows Active
+INV-002 Invite a company admin with a company,Draft,Manager signed in.,Admin is bound to the chosen company.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,positive,FR-1a,Invite with role Company admin and Company A,admin.new@example.com,"Invited, Company column shows Company A"
+,,,,,,,,,Accept and sign in with code,-,Sees only Company A data
+INV-003 Invitation validation,Draft,Manager signed in.,Incomplete invites are refused with a clear message.,/GateBay/01 Authentication/Invitations and password reset,Normal,Auth,negative validation defect-suspect,FR-1a,"Invite a company admin with Company ""None""",-,"""Choose a company."""
+,,,,,,,,,Invite with blank or 101-character name (bypass maxlength),-,"""Check the name and email address."""
+,,,,,,,,,Invite an email that already has an account,existing email,"Refused, no second row, and a message saying the address is in use. Code has no text for this error, so ""Something went wrong"" is expected today"
+INV-004 Invitation link is single use and expires in 7 days,Draft,A pending invitation.,Old links cannot set a password.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,security negative,FR-1a,"Accept it, then open the same link and submit again",-,"""This link has expired or was already used."""
+,,,,,,,,,For another invitation set its expiry to the past and submit,-,Same message
+INV-005 Cancel a pending invitation,Draft,Invited user.,A cancelled invite cannot be used.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,security,FR-1a,"Press ""Cancel invite""",-,Status changes to Disabled
+,,,,,,,,,Open the old link and set a password,-,Refused; sign-in impossible
+INV-006 Password rules on accept and reset,Draft,Valid accept or reset link.,Weak passwords are refused.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,boundary validation,FR-1a,Enter 11 characters,-,"""Choose a password of 12 to 128 characters that is not a common one."""
+,,,,,,,,,Enter exactly 12 characters,-,Accepted
+,,,,,,,,,Enter 129 characters,-,Refused
+,,,,,,,,,Enter a common password,password1234,Refused
+,,,,,,,,,Enter two different values,-,"""The two passwords are different."""
+INV-007 Password equal to the email address is refused,Draft,Accept or reset link for an account whose email has 12 or more characters.,The email is not accepted as its own password. Code review suggests this FAILS.,/GateBay/01 Authentication/Invitations and password reset,Normal,Auth,security validation defect-suspect,FR-1a,Set the password to the account's email address,same as email,"Expected: refused. The service passes an empty email to the password check, so it appears to be accepted"
+RST-001 Password reset revokes all sessions,Draft,User signed in on another browser.,Reset gives control back to the owner.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,positive,FR-1a,"Forgot password, submit the email",user email,"""If that address has an account, a reset link is on its way."""
+,,,,,,,,,Open the link from the outbox and set a new password,-,"""Password set..."""
+,,,,,,,,,Refresh the other browser,-,Signed out
+,,,,,,,,,Sign in with old then new password,-,"Old fails, new works"
+RST-002 Reset does not reveal whether an account exists,Draft,-,Uniform response.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,security,FR-1a,Request reset for an unknown address,ghost@example.com,Same message as a real one; nothing appears in the outbox
+RST-003 Reset requests are capped,Draft,Fresh server.,Mail flooding is prevented.,/GateBay/01 Authentication/Invitations and password reset,Normal,Auth,security rate-limit,T27,Request reset 8 times for one address,-,Same message each time; no more than 5 mails in the outbox
+RST-004 Reset link expires after 1 hour and works once,Draft,Reset link issued.,Short lived links.,/GateBay/01 Authentication/Invitations and password reset,High,Auth,security negative,FR-1a,Use it twice,-,"Second use: ""This link has expired or was already used."""
+,,,,,,,,,Use a link older than 1 hour,-,Same message
+RBAC-001 Signed-out visitors cannot open any app page,Draft,Signed out.,Every console page needs a session.,/GateBay/02 Authorization and isolation/Role access,High,Security,smoke security,FR-2,"Open /overview, /log, /vehicles, /vehicles/import, /companies, /people, /devices, /settings, /blocklist, /sync, /requests, /passes, /inbox, /account, /gate, /log/export",each URL,"Redirect to /login (export: 403 ""Not allowed""); no data in the response"
+RBAC-002 Company admin cannot open manager pages,Draft,Company admin signed in.,"Server enforces roles, not only the menu.",/GateBay/02 Authorization and isolation/Role access,High,Security,security,FR-2,"Type each URL: /overview, /companies, /people, /devices, /settings, /blocklist, /sync",-,Redirected to /account
+RBAC-003 Guard cannot open console pages,Draft,Guard signed in.,Guards see the gate only.,/GateBay/02 Authorization and isolation/Role access,High,Security,security guard,FR-2,"Open /vehicles, /log, /requests, /passes, /overview",-,Redirected to /account
+RBAC-004 Gate APIs refuse company admins and anonymous callers,Draft,Admin session and no session.,API role check.,/GateBay/02 Authorization and isolation/Role access,High,Security,security api,FR-2,Call POST /api/gate/lookup without cookie,valid body,401 unauthenticated
+,,,,,,,,,Call it with a company admin cookie and CSRF,valid body,403 forbidden
+RBAC-005 State-changing API calls need same origin and CSRF token,Draft,Guard session.,Cross-site requests fail.,/GateBay/02 Authorization and isolation/Role access,High,Security,security csrf,T6,POST /api/gate/events without x-csrf,-,403
+,,,,,,,,,With a wrong x-csrf,-,403
+,,,,,,,,,With Origin: https://evil.example,-,403
+,,,,,,,,,With correct Origin and token,-,200
+RBAC-006 Server-action forms need the CSRF field,Draft,Manager signed in.,Forms are protected.,/GateBay/02 Authorization and isolation/Role access,High,Security,security csrf,T6,Edit the hidden csrf input on Add company and submit,"""bad""",Request refused; no company created
+RBAC-007 Company admin sees only their own company's data,Draft,"Company A and Company B each have vehicles, passes, requests and log events.",Tenant isolation in every console.,/GateBay/02 Authorization and isolation/Role access,High,Security,security,T1,"As Company A admin open Vehicles, Visitor passes, Requests, Gate log, Inbox",-,"Only Company A rows; no Company B names, plates or counts"
+,,,,,,,,,Search Vehicles for a Company B plate,B plate,"""No vehicles match."""
+RBAC-008 Tampering with ids cannot change another company's records,Draft,"Company A admin; know a Company B vehicle, pass and request id.",Foreign ids behave as not found.,/GateBay/02 Authorization and isolation/Role access,High,Security,security,T1,Replay Deactivate with the B vehicle id,-,"Error ""not found""; B vehicle unchanged"
+,,,,,,,,,Replay Revoke pass with the B pass id,-,Not found; pass stays Active
+,,,,,,,,,Replay Approve with the B request id,-,Refused; request stays Waiting
+RBAC-009 companyId supplied by a company admin is ignored,Draft,Company A admin.,Admin always acts for their own company.,/GateBay/02 Authorization and isolation/Role access,High,Security,security,T1,Add a vehicle while injecting companyId of Company B,tampered form,Vehicle is created under Company A
+,,,,,,,,,Same for CSV dry run and pass creation,-,Company A only
+RBAC-010 Non-uuid ids never reach the database,Draft,Signed in.,No 500 or leak on junk ids.,/GateBay/02 Authorization and isolation/Role access,High,Security,security validation,T1,"Submit forms with id = ""1 OR 1=1""",injection string,"""That item was not found."", no stack trace"
+,,,,,,,,,GET /api/requests/abc,-,404
+RBAC-011 Row level security denies without context,Draft,Database access as app_rw.,Database is the second layer.,/GateBay/02 Authorization and isolation/Role access,High,Security,security database,ADR-004,"Select from vehicle, access_request, visitor_pass with no session variables",psql,Zero rows
+,,,,,,,,,Try UPDATE and DELETE on audit_log as app_rw and app_worker,psql,Permission denied
+RBAC-012 Building isolation,Draft,Second building created by a test fixture.,Nothing crosses buildings.,/GateBay/02 Authorization and isolation/Role access,High,Security,security,T19,"With building 1 sessions try ids from building 2 (vehicle, gate, pass, request, device)",foreign ids,Not found or forbidden everywhere; counts unchanged
+"GATE-001 Gate screen loads with gates, counter and inside list",Draft,Guard signed in at 390x844.,Guard can start work.,/GateBay/03 Guard gate/Screen basics,High,Gate,smoke guard,FR-9,Open /gate,-,"Building name, guard name, Inside now ""N of 120 bays"", gate selector (Main gate, Basement ramp), plate box, Check, Clear, Read from a photo, Visitor pass section, Vehicles inside"
+GATE-002 Selected gate and language are remembered,Draft,Guard signed in.,Settings survive reload.,/GateBay/03 Guard gate/Screen basics,Normal,Gate,guard usability,FR-9,"Choose Basement ramp and Marathi, reload",-,Both still selected
+,,,,,,,,,Record an entry and open Gate log as manager,-,Gate column shows Basement ramp
+GATE-003 Plate box behaviour,Draft,Gate screen.,Input is upper-cased and limited.,/GateBay/03 Guard gate/Screen basics,Normal,Gate,guard validation,FR-9,Type lower case,mh12ab1234,Shows MH12AB1234
+,,,,,,,,,Type more than 20 characters,-,Input stops at 20
+,,,,,,,,,Press Check with empty box,""""" or spaces","""Enter a plate""; no request sent"
+,,,,,,,,,Press Clear after a result,-,"Plate, result and message are cleared"
+GATE-004 Plate normalisation accepts common separators,Draft,"A registered plate REG-A, e.g. shown as XX 00 YY 0000.","One vehicle, many ways of typing.",/GateBay/03 Guard gate/Screen basics,High,Gate,boundary validation,FR-10,"Check with spaces, hyphens, dots, slashes and lower case","""xx-00 yy.0000""",All resolve to the same registered vehicle
+,,,,,,,,,Check with full-width characters,ＭＨ１２,Folded to plain letters
+GATE-005 Plate length and character boundaries,Draft,Gate screen.,"Invalid plates are refused, never silently changed.",/GateBay/03 Guard gate/Screen basics,High,Gate,boundary negative,FR-10,Check 5 characters,AB123,"""The plate is too short"""
+,,,,,,,,,Check 6 characters,AB1234,Decision shown
+,,,,,,,,,Check 12 characters,AB12CD345678,Decision shown
+,,,,,,,,,Check 13 characters,AB12CD3456789,"""The plate is too long"""
+,,,,,,,,,Check a Cyrillic look-alike or emoji,МH12AB1234,"""Use only letters and numbers"""
+,,,,,,,,,Check only separators,"""- - -""","""Enter a plate"""
+DEC-001 Registered vehicle under limits is allowed,Draft,"REG-A active, company under limit, building not full.",Happy path within 3 taps.,/GateBay/03 Guard gate/Decision rules,High,Gate,smoke decision,FR-10,Enter REG-A and press Check,REG-A,"Green ""Allowed"", ""Registered vehicle · <company>"", Let in and Turn away"
+,,,,,,,,,Press Let in,-,"""Entry recorded""; counter +1; REG-A in Vehicles inside with time"
+,,,,,,,,,Count taps after the plate is typed,-,At most 3
+DEC-002 Blocklisted plate is denied and logged automatically,Draft,"Plate BLK on the blocklist, also registered to Company A.",Blocklist overrides everything.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision,FR-10,Check BLK,BLK,"Red ""Refused"", ""This plate is on the blocklist"", only Done"
+,,,,,,,,,Open Gate log,-,A Denied row exists without any guard action
+DEC-003 Blocklist beats approval and visitor pass,Draft,"An APPROVED request for BLK and an active pass for BLK, then add BLK to the blocklist.",Rule order.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision conflict,FR-10,Check BLK,-,Refused
+,,,,,,,,,Check the pass code with BLK,-,Refused
+,,,,,,,,,Press Let in on the older approved card,-,Entry is not recorded; error shown
+DEC-004 Approved request admits once,Draft,"Approved, unused request for UNK1.",Approval is single use.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision,"FR-10,FR-18",Press Let in on the approved card,-,"""Entry recorded""; request shows Used"
+,,,,,,,,,"Check UNK1 out, then check it again",-,"""Not allowed in yet"", Unknown vehicle; a new request is needed"
+DEC-005 Approval after its validity window is not honoured,Draft,Approved request with admit_until in the past (default window 3 h).,admit_until is enforced.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision boundary,FR-18,Check the plate,-,"ASK (unknown), not Approved request"
+,,,,,,,,,Press Let in on a stale card left open on screen,-,"""The approval is no longer valid"""
+DEC-006 Registered vehicle of a suspended company asks,Draft,Company E suspended with vehicle REG-E.,REG_INACTIVE.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision,FR-10,Check REG-E,-,"""Not allowed in yet"" + ""Registration is not active"""
+DEC-007 Deactivated vehicle asks,Draft,A deactivated vehicle (and no other active registration of that plate).,REG_INACTIVE for inactive vehicle.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision,FR-10,Check it,-,"Not a plain Allowed; ""Registration is not active"" or Unknown vehicle per data; never green"
+DEC-008 Valid-until boundaries (India date),Draft,"Three vehicles valid until yesterday, today and tomorrow (Asia/Kolkata).",Expiry is inclusive.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision boundary,FR-10,Check the yesterday one,-,"""Registration has expired"""
+,,,,,,,,,Check today's,-,Allowed
+,,,,,,,,,Check tomorrow's,-,Allowed
+,,,,,,,,,Repeat between 00:00 and 05:30 IST,-,"Results follow the India date, not UTC"
+DEC-009 Company limit boundary in WARN mode,Draft,"Settings ""Let the vehicle in and flag it""; Company A bay limit 2; three vehicles outside.","Usage limit-1, limit, limit+1.",/GateBay/03 Guard gate/Decision rules,High,Gate,decision boundary,"FR-10,FR-8",Let in vehicle 1 (usage 0),-,Allowed
+,,,,,,,,,Let in vehicle 2 (usage 1 = limit-1),-,"Allowed, not flagged"
+,,,,,,,,,Check vehicle 3 (usage = limit),-,"Amber ""Allowed, flagged"", ""company is over its bay limit"""
+,,,,,,,,,Let it in and open the log,-,Flagged row; Overview lists over-limit
+DEC-010 Company limit boundary in BLOCK mode,Draft,"Settings ""Ask the guard to stop it""; Company A limit 2 with 2 inside.",Over limit asks.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision boundary,FR-10,Check a third vehicle,-,"""Not allowed in yet"", ""The company is over its bay limit"""
+,,,,,,,,,"Check one inside vehicle out, check the third again",-,Allowed
+DEC-011 Company bay limit 0,Draft,"Company limit 0, WARN then BLOCK.",Zero means no bays.,/GateBay/03 Guard gate/Decision rules,Normal,Gate,decision boundary,FR-10,Check a registered vehicle in WARN,-,"Allowed, flagged"
+,,,,,,,,,In BLOCK,-,Not allowed in yet
+DEC-012 Building total full,Draft,"Total bays 2 with 2 vehicles inside, company under limit.",Building cap applies to everyone who has no earlier human decision.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision boundary,FR-10,WARN: check a registered vehicle,-,"Allowed, flagged"
+,,,,,,,,,BLOCK: check a registered vehicle,-,Not allowed in yet
+,,,,,,,,,Either mode: check a pass holder and an approved request,-,"Allowed, flagged (never blocked)"
+DEC-013 Total bays 0 means not checked,Draft,Total bays 0.,Unset total.,/GateBay/03 Guard gate/Decision rules,Normal,Gate,decision boundary,FR-25,"Admit more vehicles than before, BLOCK mode",-,"Building total never blocks; screen shows no ""of N bays"""
+DEC-014 Unknown vehicle requires approval,Draft,"Policy ""Need approval from the company"".",REQUIRE_APPROVAL policy.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision,FR-10,Check UNK1,MH12ZZ1234 (confirm it is unregistered),"""Not allowed in yet"", ""Unknown vehicle"", company picker, purpose, Ask the company, Turn away"
+DEC-015 Unknown vehicle admitted and flagged by policy,Draft,"Policy ""Let in and flag"".",ADMIT_AND_FLAG.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision,FR-10,Check UNK1,-,"""Allowed, flagged"", ""admitted by building policy"""
+,,,,,,,,,With total full and BLOCK mode,-,Not allowed in yet
+DEC-016 Valid pass beats company limit and vehicle expiry,Draft,Company over limit (BLOCK); pass for that company with plate of an expired vehicle.,Visitors do not use company bays.,/GateBay/03 Guard gate/Decision rules,High,Gate,decision conflict,FR-10,Check the pass with that plate,-,"""Allowed"" Visitor pass"
+,,,,,,,,,Let in and view Companies,-,"Company ""Inside now"" unchanged; building total +1"
+ENT-001 Check out from the Vehicles inside list,Draft,REG-A inside.,Exit is one tap.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,smoke guard,FR-12,Press Check out on its row,-,"""Exit recorded""; counter -1; row gone; log has Out / Exit"
+ENT-002 Checking an already-inside plate offers Check out,Draft,REG-A inside.,No double entry.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,guard,FR-12,Check REG-A,-,"""Already inside"" with only Check out"
+ENT-003 Two phones let the same plate in,Draft,"Two guard sessions, both showing Allowed for REG-A.",One entry only.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,concurrency,FR-10a,Press Let in on both,-,"One ""Entry recorded""; the other ""This vehicle is already inside""; counter +1 only"
+ENT-004 Two gates race for the last bay,Draft,"BLOCK mode, company with one free bay, two vehicles.",Exactly one admitted.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,concurrency boundary,FR-10a,Send both Let in at the same moment (two browsers or two parallel API calls),-,"One accepted, one ""The bay limit is reached""; inside = limit"
+ENT-005 Server ignores a forged flagged value and a false basis,Draft,Guard API session.,The client cannot decide.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,security api,FR-10a,"POST /api/gate/events for an unknown plate under REQUIRE_APPROVAL, direction IN",extra flagged=false,"status ""ask""; nothing recorded"
+,,,,,,,,,POST with a made-up requestId or passId,random uuid,Not accepted
+,,,,,,,,,POST an IN for a blocklisted plate,-,"status ""denied"", Denied row"
+ENT-006 Repeating the same clientEventId records once,Draft,Guard API session.,Idempotency.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,api reliability,FR-13,POST the same IN event twice,same uuid,"First ""accepted"", second ""duplicate""; one log row"
+,,,,,,,,,POST the same OUT twice,-,Same behaviour
+ENT-007 Turn away is recorded,Draft,Any ALLOW or ASK result.,Refusals are auditable.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,guard,FR-11,Press Turn away,-,"""Turned away, recorded""; log row Turned away / Guard turned it away; counter unchanged"
+ENT-008 Exit without entry,Draft,Plate not inside.,Physical reality is recorded and reported.,"/GateBay/03 Guard gate/Entry, exit and refusal",Normal,Gate,negative api,FR-12,POST an OUT event,-,"accepted_flagged; Sync issues shows ""Exit with no entry"""
+ENT-009 Invalid gate and malformed events,Draft,Guard API session.,Clean errors.,"/GateBay/03 Guard gate/Entry, exit and refusal",Normal,Gate,negative api,FR-9,Unknown gateId,random uuid,status rejected_gate
+,,,,,,,,,"direction ""SIDE"", bad uuid, missing plate",-,"status ""invalid"" or 400, never 500"
+,,,,,,,,,Body larger than 200 KB,-,413
+,,,,,,,,,Non-JSON content type,-,415
+ENT-010 Double tap protection,Draft,Allowed result on screen.,One action per tap.,"/GateBay/03 Guard gate/Entry, exit and refusal",Normal,Gate,guard usability,FR-9,Tap Let in twice very quickly,-,Exactly one event; buttons disabled while busy
+ENT-011 Manager can use the gate screen online,Draft,Manager signed in.,Manager access to gate.,"/GateBay/03 Guard gate/Entry, exit and refusal",Normal,Gate,guard,FR-9,"Open /gate, check and let in a vehicle",-,Works; recorded against the user
+ENT-012 Session ends while the gate screen is open,Draft,Gate screen open; revoke the session from another browser.,"Guard is told, nothing silently lost.","/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,negative guard,FR-4,Press Check then Let in,-,"""Your session ended. Sign in again"" or ""not allowed""; no event recorded"
+ENT-013 Sign out wipes the offline plate list,Draft,Gate screen used once online.,No data left on a shared phone.,"/GateBay/03 Guard gate/Entry, exit and refusal",High,Gate,guard security,FR-13,Inspect IndexedDB gatebay-gate,-,Plate list stored encrypted (no readable plates or names)
+,,,,,,,,,Press Sign out and inspect again,-,Plate list and key removed; caches emptied
+OFF-001 Offline banner and disabled photo,Draft,Gate screen loaded online.,Guard knows the state.,/GateBay/04 Offline and sync/Offline use,High,Offline,smoke offline,"FR-13,NFR-4",Switch network off (dev tools Offline),-,"""No connection. Entries are saved on this phone...""; Read from a photo disabled"
+OFF-002 Registered vehicle offline,Draft,"Offline, cache loaded.",Last known decision is marked.,/GateBay/04 Offline and sync/Offline use,High,Offline,offline,FR-13,Check REG-A,-,"Allowed with ""Registered vehicle. Offline, this may be out of date."""
+OFF-003 Unknown vehicle offline,Draft,Offline.,Guard decides.,/GateBay/04 Offline and sync/Offline use,High,Offline,offline,FR-13,Check UNK1,-,"""Not in the saved list. Offline, you decide.""; Let in and Turn away; no company request offered"
+OFF-004 Queued entries sync once and in order,Draft,Offline.,Core offline promise.,/GateBay/04 Offline and sync/Offline use,High,Offline,smoke offline,FR-13,Let in 3 vehicles and check 1 out,-,"""Saved on this phone, not sent yet""; banner ""4 not synced"""
+,,,,,,,,,Restore network,-,"""All entries sent""; counter and log show 4 events in the original order with original times; no duplicates"
+OFF-005 Queue survives reload and server errors,Draft,2 queued events.,No loss.,/GateBay/04 Offline and sync/Offline use,High,Offline,offline reliability,FR-13,"Stop the server, restore network, wait 60 s",-,"Still ""2 not synced"""
+,,,,,,,,,Reload the page (service worker),-,Screen loads; queue still 2
+,,,,,,,,,Start the server,-,Sent exactly once
+OFF-006 Events older than 72 hours are dropped and reported,Draft,Queued event with occurredAt 73 h ago (edit IndexedDB); another 71 h old.,Age limit.,/GateBay/04 Offline and sync/Offline use,High,Offline,offline boundary,FR-13,Reconnect,-,71 h one is saved; the old one is reported to the guard as not recorded; via API it returns rejected_old and appears in Sync issues
+OFF-007 Future timestamps are rejected,Draft,API or edited queue.,Wrong phone clock.,/GateBay/04 Offline and sync/Offline use,High,Offline,offline boundary,FR-13,Send an event 10 minutes in the future,-,"rejected_future; guard told ""The phone clock is wrong"""
+,,,,,,,,,Send 4 minutes in the future,-,Accepted
+"OFF-008 Offline entry that breaks a rule is saved, flagged and listed",Draft,Offline; meanwhile manager blocklists plate X (or fills the company in BLOCK mode).,Car is physically inside.,/GateBay/04 Offline and sync/Offline use,High,Offline,offline decision,FR-13,"Let X in offline, then reconnect",-,"Recorded as Allowed, flagged; Sync issues ""Admitted offline against a rule"""
+OFF-009 Duplicate entry from two phones,Draft,Phone 1 offline.,Conflict visible to manager.,/GateBay/04 Offline and sync/Offline use,Normal,Offline,offline,FR-13,"Phone 2 lets X in online; phone 1 lets X in offline, then reconnects",-,"One inside entry; Sync issues ""Entry for a vehicle already inside""; phone 1 told it was not recorded"
+OFF-010 Events from a revoked device,Draft,Phone with queued events; manager revokes the device.,"Quarantine requirement (known issue 21: not built, expected to FAIL).",/GateBay/04 Offline and sync/Offline use,High,Offline,offline security gap,"FR-3,FR-13",Reconnect,-,"Expected: events quarantined and listed as ""From a revoked device"". Actual today: rejected 401/403, kept on phone, manager sees nothing"
+OFF-011 Queue belongs to one guard and building,Draft,Guard 1 has queued events and signs out.,Next user cannot send another's events.,/GateBay/04 Offline and sync/Offline use,High,Offline,offline security,FR-13,Guard 2 signs in on the same phone and reconnects,-,Queue is empty for guard 2; nothing sent under guard 2
+OFF-012 Offline inside-state for queued entries,Draft,Offline.,Known issue 25.,/GateBay/04 Offline and sync/Offline use,Normal,Offline,offline gap,FR-13,"Let REG-A in, then check REG-A again while still offline",-,"Expected: ""Already inside"". Today: offers Let in again (expected FAIL)"
+I18N-001 Gate screen fully switches to Hindi and Marathi,Draft,Gate screen.,No mixed language.,/GateBay/05 Guard language and usability/Localisation and accessibility,High,Gate,i18n guard,NFR-6,"Select Hindi and run ALLOW, ASK, DENY, pass check, photo, offline and error paths",-,"All labels, reasons and errors in Hindi; layout not broken"
+,,,,,,,,,Repeat in Marathi,-,Same
+I18N-002 Translation quality review,Draft,Native reviewer.,Native speaker sign-off (known issues 22 and 29).,/GateBay/05 Guard language and usability/Localisation and accessibility,Normal,Gate,i18n,NFR-6,"Review every Hindi and Marathi string on gate, approval and pass pages",-,"Meaning, tone and grammar approved or listed for change"
+"A11Y-001 Automated axe scan of guard, approval, pass and sign-in pages",Draft,axe extension or axe-playwright.,No critical violations.,/GateBay/05 Guard language and usability/Localisation and accessibility,High,Gate,accessibility,NFR-5,Scan each page and each result state,-,0 critical or serious violations
+A11Y-002 Keyboard only completion,Draft,Desktop.,No mouse needed.,/GateBay/05 Guard language and usability/Localisation and accessibility,High,Gate,accessibility,NFR-5,"Complete check and let in, and answer an approval link, using Tab, Enter and Space only",-,Visible focus on every control; logical order; all actions possible
+A11Y-003 Touch target size and contrast,Draft,390x844 and 320 width.,One-handed phone use.,/GateBay/05 Guard language and usability/Localisation and accessibility,Normal,Gate,accessibility guard,NFR-5,Measure buttons and inputs,-,At least 44x44 px; no horizontal scroll; text contrast at least 4.5:1 in every result colour
+A11Y-004 Screen reader announces results,Draft,NVDA or TalkBack.,State changes are spoken.,/GateBay/05 Guard language and usability/Localisation and accessibility,Normal,Gate,accessibility,NFR-5,"Run a check, a failed check and a request answer",-,"Result headline, error alert and new request status are announced"
+A11Y-005 Console is usable on a phone,Draft,Manager or company admin at 390x844 with one waiting request.,Company admins answer requests from a phone.,/GateBay/05 Guard language and usability/Localisation and accessibility,High,Gate,responsive accessibility defect,NFR-5,Open each console page,-,A menu reaches every page and Sign out is available
+,,,,,,,,,Open Requests,-,"Plate, company, purpose, Approve and Decline are all visible without guessing"
+,,,,,,,,,"Open Gate log, People, Vehicles, Companies",-,No column silently disappears; every action can be reached
+PWA-001 Install and cold start offline,Draft,Android Chrome or desktop Chrome.,App shell works offline.,/GateBay/05 Guard language and usability/Localisation and accessibility,Normal,Gate,pwa guard,ADR-016,"Install the app, open once online, close, go offline, reopen",-,Gate screen shell opens; offline banner; cached decisions work
+PERF-001 Decision latency,Draft,Demo-like environment; k6 or 200 scripted lookups.,p95 under 300 ms.,/GateBay/05 Guard language and usability/Localisation and accessibility,Normal,Gate,performance,NFR-1,Measure POST /api/gate/lookup,200 calls,"p95 < 300 ms, no errors"
+REQ-001 Guard raises a request for an unknown vehicle,Draft,"UNK1, REQUIRE_APPROVAL, worker running, Company A admin exists.",Request reaches the company.,/GateBay/06 Approval requests/Raising a request,High,Requests,smoke guard,FR-14,"Check UNK1, pick Company A, enter purpose, press Ask the company","purpose ""Delivery""","Card ""Waiting for <Company A>"" with Cancel the request"
+,,,,,,,,,As Company A admin open Requests and Inbox,-,"Request with plate, purpose, ""Waiting""; one unread inbox item"
+,,,,,,,,,Query the notification table for this request,"channel EMAIL, body_rendered",One email with a personal link per company admin
+REQ-002 Purpose field,Draft,ASK result.,"Optional, 80 characters.",/GateBay/06 Approval requests/Raising a request,Normal,Requests,boundary validation,FR-14,Send with empty purpose,-,"Admin sees ""None given"""
+,,,,,,,,,Type 100 characters,-,Input stops at 80
+,,,,,,,,,API call with 81 characters,-,400 purpose_too_long
+,,,,,,,,,Purpose with HTML,<img src=x onerror=alert(1)>,Shown as plain text everywhere; no script runs
+"REQ-003 Request cannot be raised for suspended company, blocklisted or inside plate",Draft,API access.,Server guards creation.,/GateBay/06 Approval requests/Raising a request,High,Requests,negative,FR-14,Suspended company id,-,company_unavailable (not offered in the picker either)
+,,,,,,,,,Blocklisted plate,-,"""blocklisted"""
+,,,,,,,,,Plate already inside,-,"""already_inside"""
+REQ-004 Duplicate open request is reused,Draft,Open request for UNK1 and Company A.,No spam to the company.,/GateBay/06 Approval requests/Raising a request,Normal,Requests,reliability,FR-14,Raise the same again,-,Same request returned; no new inbox or email
+,,,,,,,,,Two guards raise it at the same instant,parallel API,"Ideally one created and one ""duplicate""; today one may get an internal error (known issue 34)"
+REQ-005 Open request and other vehicles,Draft,Request pending for UNK1.,Guard can keep working.,/GateBay/06 Approval requests/Raising a request,Normal,Requests,guard,FR-17,Check and let in REG-A,-,Entry recorded; UNK1 card stays on screen
+REQ-006 Reload with a pending request,Draft,Request pending.,Known issue 31.,/GateBay/06 Approval requests/Raising a request,Normal,Requests,guard gap,FR-17,Reload the gate page,-,Expected: card restored. Today: forgotten (expected FAIL)
+APR-001 Approve from the console and guard sees it in 5 seconds,Draft,Pending request; guard screen open.,Core approval loop.,/GateBay/06 Approval requests/Answering,High,Requests,smoke,"FR-16,FR-17",Company admin presses Approve,-,"""Approved. The guard sees it within seconds.""; row moves to Recent with ""Valid until"""
+,,,,,,,,,Time the guard screen,-,"Card turns green ""Approved"" within 5 s"
+,,,,,,,,,Guard presses Let in,-,"Entry recorded, reason Approved request; admin sees ""Used"""
+APR-002 Decline,Draft,Pending request.,Declined flow.,/GateBay/06 Approval requests/Answering,High,Requests,smoke,FR-16,Admin presses Decline,-,"""Declined.""; guard sees ""Declined by the company"" with Turn away only"
+,,,,,,,,,Guard presses Turn away,-,Recorded
+APR-003 Approve through the emailed link without signing in,Draft,Pending request; link from notification.body_rendered in the local database; signed-out browser.,Link answer.,/GateBay/06 Approval requests/Answering,High,Requests,smoke token,FR-15,Open the link,-,"""A vehicle is at the gate"", company, building, plate, purpose, Approve, Decline"
+,,,,,,,,,Press Approve,-,"""Approved. The guard can let the vehicle in..."" ; guard card turns green"
+APR-004 Opening the link never changes state,Draft,Pending request.,Mail scanners are harmless.,/GateBay/06 Approval requests/Answering,High,Requests,security token,T22,GET the link 3 times (curl) and reload in browser,-,Request still Waiting; token still usable
+,,,,,,,,,Then press Approve,-,Works
+APR-005 Link works once,Draft,A link already used.,Replay refused.,/GateBay/06 Approval requests/Answering,High,Requests,security token,T2,Reopen it,-,"""This link was already used.""; no buttons"
+,,,,,,,,,Replay the captured POST with the opposite decision,-,"""already used""; decision unchanged"
+APR-006 Second admin after first answer,Draft,"Company with two admins, one pending request.",First answer wins.,/GateBay/06 Approval requests/Answering,High,Requests,security token,T2,Admin 1 approves; admin 2 opens own link,-,"""This request was already approved."""
+APR-007 Simultaneous approve and decline,Draft,Two sessions on the same pending request.,Exactly one wins.,/GateBay/06 Approval requests/Answering,High,Requests,concurrency,FR-16,Submit Approve and Decline at the same moment,-,"One success, one ""That was already answered or has ended.""; one audit row"
+APR-008 Invalid or tampered token,Draft,-,Nothing leaks.,/GateBay/06 Approval requests/Answering,High,Requests,security token,T2,Open /r/<random> and /r/short,43 random chars,"""This link is not valid.""; no company or plate"
+,,,,,,,,,Change one character of a real token,-,Same
+APR-009 Expired request link,Draft,"Request past hard timeout (set 5 minutes), worker running.",Too late answers are refused.,/GateBay/06 Approval requests/Answering,High,Requests,boundary token,FR-16,Open the link,-,"""This request ran out of time and is closed."" or ""This link has expired.""; no buttons"
+,,,,,,,,,POST a stored form,-,Refused
+APR-010 Admin who lost the right cannot answer,Draft,Pending request; then disable that admin.,Rights checked at answer time.,/GateBay/06 Approval requests/Answering,High,Requests,security,FR-16,Use the disabled admin's link,-,"""You can no longer answer for this company.""; request unchanged"
+APR-011 A crafted ?done= parameter must not fake a result,Draft,Valid pending link.,URL text cannot claim an approval. Code review suggests this FAILS.,/GateBay/06 Approval requests/Answering,Normal,Requests,security ui defect-suspect,T2,Open /r/<token>?done=approved without pressing anything,-,"Expected: normal page with buttons. Code currently shows the ""Approved"" success message although nothing was approved"
+APR-012 Token pages send no-referrer and no-store,Draft,-,Token does not leak.,/GateBay/06 Approval requests/Answering,High,Requests,security headers,T23,Inspect response headers of /r/* and /p/*,curl -I,Referrer-Policy: no-referrer; Cache-Control: no-store; X-Frame-Options: DENY
+,,,,,,,,,Search server logs for the token,-,Not present (excluding the dev outbox)
+APR-013 Approval page in Hindi and Marathi,Draft,Valid link.,Language switch keeps working.,/GateBay/06 Approval requests/Answering,High,Requests,i18n token,NFR-6,"Choose Hindi, decline",-,Text and result in Hindi; state DECLINED
+,,,,,,,,,Repeat for Marathi,-,Same
+,,,,,,,,,?lang=zz,-,Falls back to English
+TMO-001 Unanswered request escalates to the manager,Draft,"Settings escalate 1 min, expire 5 min; npm run worker.",Escalation.,"/GateBay/06 Approval requests/Timeouts, cancel and revoke",High,Requests,smoke worker,FR-16,Raise a request and wait 1 to 2 minutes,-,"Guard: ""No answer yet. The building manager has been told""; Requests: ""Unanswered, manager told"""
+,,,,,,,,,Query the notification table,template request.escalated,Manager email with own link
+,,,,,,,,,Company admin approves now,-,Still accepted
+TMO-002 Hard timeout expires the request,Draft,Same settings.,Expiry.,"/GateBay/06 Approval requests/Timeouts, cancel and revoke",High,Requests,worker boundary,FR-16,Wait past 5 minutes,-,"Guard: ""No answer in time"" with Turn away; Recent: Expired"
+,,,,,,,,,Try to approve from a stale page,-,"""already answered or has ended"""
+TMO-003 Answer after the deadline but before the worker runs,Draft,Worker stopped; hard deadline passed.,Database enforces the hard deadline.,"/GateBay/06 Approval requests/Timeouts, cancel and revoke",Normal,Requests,boundary,FR-16,Approve from console,-,Refused
+TMO-004 Guard cancels,Draft,Pending or escalated request.,Cancel.,"/GateBay/06 Approval requests/Timeouts, cancel and revoke",High,Requests,guard,FR-16,Press Cancel the request,-,"""Request cancelled""; admin sees ""Cancelled by guard""; their link says the guard cancelled"
+TMO-005 Cancel just after approval,Draft,"Approve in admin window, then immediately press Cancel on the guard phone before the next poll.",Real state is shown.,"/GateBay/06 Approval requests/Timeouts, cancel and revoke",High,Requests,concurrency,FR-16,Press Cancel,-,"Card shows Approved, not Cancelled"
+TMO-006 Manager revokes an unused approval,Draft,Approved unused request.,Reversal.,"/GateBay/06 Approval requests/Timeouts, cancel and revoke",High,Requests,manager,FR-16,Manager presses Revoke,-,"""Revoked.""; guard card ""Approval taken back""; check-in refused"
+TMO-007 Used approval cannot be revoked; admin cannot revoke,Draft,A used approval and an unused one.,Guard rails.,"/GateBay/06 Approval requests/Timeouts, cancel and revoke",High,Requests,negative,FR-16,Look for Revoke on the used one,-,No button; replayed POST says already answered
+,,,,,,,,,As company admin replay revoke,-,Forbidden
+NTF-001 Nothing is sent to real providers,Draft,"Default config, worker running.",Safe demo.,/GateBay/07 Notifications and inbox/Delivery,High,Notifications,demo security,HANDOFF-6,Trigger a request and a pass with email and phone,-,notification rows become SUPPRESSED_DEMO; no outbound network connection
+NTF-002 SMS waits for the configured delay,Draft,SMS delay 2 min; recipient with phone.,Channel order.,/GateBay/07 Notifications and inbox/Delivery,High,Notifications,worker,"FR-15,FR-30",Raise a request and inspect notifications,-,INBOX SENT at once; EMAIL sent on first worker pass; SMS queued and sent only after 2 minutes
+NTF-003 Email hard failure brings SMS forward,Draft,"Recipient address containing ""bounce"".",Fallback.,/GateBay/07 Notifications and inbox/Delivery,High,Notifications,worker,FR-30,Raise a request,-,EMAIL FAILED; SMS sent on the next pass without waiting
+NTF-004 Messages for closed requests are cancelled,Draft,SMS still queued.,No stale texts.,/GateBay/07 Notifications and inbox/Delivery,Normal,Notifications,worker,FR-30,Approve before the SMS delay ends,-,SMS row becomes CANCELLED
+NTF-005 Two workers do not double send,Draft,Two worker processes.,SKIP LOCKED.,/GateBay/07 Notifications and inbox/Delivery,Normal,Notifications,worker concurrency,FR-29,Queue 50 messages,-,Each sent exactly once
+NTF-006 Inbox mark as read,Draft,Unread items.,Inbox works.,/GateBay/07 Notifications and inbox/Delivery,Normal,Notifications,positive,FR-29,"Open Inbox, mark one read",-,It is shown as read; others unchanged; only own items listed
+,,,,,,,,,Replay mark-read with another user's notification id,-,No change
+PASS-001 Company admin creates a pass,Draft,Company A admin.,Pass with link and code.,/GateBay/08 Visitor passes/Create and manage,High,Passes,smoke,FR-19,"Visitor passes > New pass, fill name and create","Visitor ""Asha Rao""","""Pass for Asha Rao is ready."" with 6-digit code and /p/ link; row Active, 0 of 1, Plate ""Any"""
+"PASS-002 Pass with plate, email and phone",Draft,-,Delivery queued.,/GateBay/08 Visitor passes/Create and manage,Normal,Passes,positive,FR-19,Create with plate and contacts,visitor@example.com,Plate formatted in the list; EMAIL and SMS rows queued with the link
+PASS-003 Field limits,Draft,-,Invalid passes refused.,/GateBay/08 Visitor passes/Create and manage,Normal,Passes,boundary validation,FR-19,Name 60 and 61 characters (bypass maxlength),-,"60 accepted; 61 ""Check the visitor name, the plate and the time window."""
+,,,,,,,,,"Entries 0, 1, 50, 51",-,1 and 50 accepted; 51 refused; 0 treated as 1
+,,,,,,,,,"Hours 1, 72, -1, 800",-,1 and 72 accepted; negative and over 31 days refused
+,,,,,,,,,Invalid email or 5-character plate,-,"Clear error, nothing created"
+PASS-004 Existing pass is offered for the same visitor and overlapping time,Draft,"Active pass for ""Asha Rao"".",No duplicates.,/GateBay/08 Visitor passes/Create and manage,Normal,Passes,positive,FR-22,"Create again with ""asha rao""",-,"""A pass for Asha Rao already covers this time...""; no new row"
+,,,,,,,,,"Tick ""Make a new pass even if one exists""",-,Second pass with a different code
+PASS-005 Revoke a pass,Draft,Active pass.,Revoked pass is dead.,/GateBay/08 Visitor passes/Create and manage,High,Passes,smoke,FR-21,Press Revoke,-,"""Revoked.""; status Revoked"
+,,,,,,,,,Guard checks the old code,-,"""No active pass with that code"""
+,,,,,,,,,Open the visitor link,-,"""Revoked by the company"", no QR or code"
+PASS-006 Manager chooses the company; suspended company refused,Draft,Manager.,Company control.,/GateBay/08 Visitor passes/Create and manage,Normal,Passes,security,T1,Create for Company B,-,Pass under B
+,,,,,,,,,Create for suspended Company E,-,"""That company is not available."""
+PASS-101 Check in with the six-digit code,Draft,Active unbound pass; plate VIS1.,Pass admits.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,smoke guard,"FR-9,FR-20","Type the plate, then the code, press Check pass",VIS1 + code,"""Allowed"", ""Visitor pass"""
+,,,,,,,,,Press Let in,-,"Recorded; pass 1 of 1, Used up"
+PASS-102 Plate-less pass binds to the first plate,Draft,"Pass with 3 entries, no plate.",Binding.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,decision,FR-20,Admit VIS1 with it,-,Pass now shows plate VIS1
+,,,,,,,,,Try the code with VIS2,-,Not admitted by the pass
+PASS-103 Pass for a specific plate rejects other plates,Draft,Pass for VIS1.,Plate match.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,decision negative,FR-20,Check code with VIS2,-,"Result is not ""Visitor pass"" (ASK unknown)"
+PASS-104 Time window,Draft,"Passes not yet valid, expiring, and expired.",Inside window only.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,boundary,FR-20,Check before valid_from,-,Not admitted
+,,,,,,,,,Check just before valid_to,-,Admitted
+,,,,,,,,,Check at or after valid_to,-,Not admitted
+PASS-105 Entry count,Draft,"Pass with 2 entries, plate VIS1.",Entries limit.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,boundary,FR-21,"In, out, in, out, then check again",-,"Two admissions, third refused; status Used up"
+PASS-106 Wrong code and missing plate,Draft,-,Clean errors.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,negative guard,FR-20,Enter 5 digits,-,Check pass button disabled
+,,,,,,,,,Enter a wrong 6-digit code,000000,"""No active pass with that code"""
+,,,,,,,,,Enter a code with no plate typed,-,"""Enter a plate"""
+PASS-107 Pass-code guessing is limited,Draft,Guard API session.,"Known issue 33, expected to FAIL.",/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,security rate-limit gap,T27,Send 500 random codes,script,Expected: throttled with 429. Today: no limit
+PASS-108 Code of another building does not resolve,Draft,Two buildings.,Scoped codes.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,security,T1,Use building 2 code at building 1,-,"""No active pass with that code"""
+PASS-109 Pass of a company suspended after issue,Draft,Active pass; suspend its company.,Suspension applies.,/GateBay/08 Visitor passes/At the gate and visitor page,Normal,Passes,decision,FR-20,Check it,-,Not admitted
+PASS-201 Visitor pass page,Draft,"Active pass link, signed out.",What the visitor sees.,/GateBay/08 Visitor passes/At the gate and visitor page,High,Passes,smoke,"FR-20,DEMO-9",Open /p/<token>,-,"Name, company at building, ""Active"", QR, 6-digit code matching the console, vehicle, validity in India time, entries used; no other people's data"
+,,,,,,,,,Scan the QR,phone camera,Contains the token only
+PASS-202 Pass page states,Draft,"Future, used, expired, revoked passes and a random token.","Right status, no code when unusable.",/GateBay/08 Visitor passes/At the gate and visitor page,Normal,Passes,negative,FR-20,Open each,-,"""Not valid yet"", ""All entries used"", ""Expired"", ""Revoked by the company"", ""This link is not valid.""; no QR or code in any of them"
+PASS-203 Pass page languages,Draft,Active pass.,hi and mr.,/GateBay/08 Visitor passes/At the gate and visitor page,Normal,Passes,i18n,NFR-6,Switch language,-,Labels and dates localised
+VEH-001 Company admin adds a vehicle,Draft,Company A admin.,Vehicle is usable at the gate.,/GateBay/09 Vehicles/Registry,High,Vehicles,smoke,FR-5,"Vehicles > Add a vehicle, fill and submit","new plate, owner, Car","""Added.""; row shown formatted; count +1"
+,,,,,,,,,Guard checks the plate,-,"Allowed, Company A"
+VEH-002 Manager adds a vehicle for a chosen company,Draft,Manager.,Company selector.,/GateBay/09 Vehicles/Registry,Normal,Vehicles,positive,FR-5,Add without choosing a company,-,Browser blocks submit
+,,,,,,,,,Choose Company B and add,-,Listed under B
+VEH-003 A plate can be active in only one company,Draft,Plate active in Company B.,Uniqueness.,/GateBay/09 Vehicles/Registry,High,Vehicles,negative,FR-7,Company A admin adds it,-,"""This plate is already registered in the building."" without naming the company"
+,,,,,,,,,"Deactivate it in B, then add in A",-,Allowed
+,,,,,,,,,Reactivate the B one,-,Refused (plate in use)
+VEH-004 Field validation,Draft,-,Bad vehicles refused.,/GateBay/09 Vehicles/Registry,Normal,Vehicles,validation boundary,FR-5,Plate too short or with symbols,"AB1, AB#12345",Matching plate message
+,,,,,,,,,Owner 80 and 81 characters,-,"80 accepted, 81 ""Check the vehicle details."""
+,,,,,,,,,Valid until impossible date via tampering,2026-02-31,"""Check the vehicle details."""
+,,,,,,,,,Owner starting with = or <script>,-,Stored and shown as text
+VEH-005 Deactivate and reactivate,Draft,Active vehicle.,Lifecycle.,/GateBay/09 Vehicles/Registry,High,Vehicles,smoke,FR-5,Press Deactivate,-,Disappears from the active list
+,,,,,,,,,Tick Show inactive and Search,-,Listed with Reactivate
+,,,,,,,,,Guard checks it,-,Not allowed as registered
+,,,,,,,,,Reactivate,-,Allowed again
+VEH-006 Search,Draft,Several vehicles.,Plate or owner.,/GateBay/09 Vehicles/Registry,Normal,Vehicles,positive,FR-5,Search part of a plate with spaces,"""12 AB""",Matching plates
+,,,,,,,,,Search part of an owner name in any case,-,Matching rows
+,,,,,,,,,Search nonsense or % _ characters,%%,"""No vehicles match."", no error"
+VEH-007 Paging,Draft,51+ vehicles.,50 per page.,/GateBay/09 Vehicles/Registry,Normal,Vehicles,boundary,-,Open Vehicles,-,"50 rows, ""Page 1 of 2"", Next"
+,,,,,,,,,"Open ?page=999999999, ?page=-1, ?page=abc",-,"Empty or first page, no error"
+VEH-008 Suspended company admin cannot add or import,Draft,Company E admin.,Known issue 19 rule.,/GateBay/09 Vehicles/Registry,High,Vehicles,security,FR-5,Add a vehicle,-,"""This company is suspended. Ask the building manager."""
+,,,,,,,,,CSV check,-,Refused with a meaningful message
+,,,,,,,,,Manager adds for Company E,-,Allowed
+CSV-001 Dry run then commit,Draft,Company A admin.,Nothing saved before confirm.,/GateBay/09 Vehicles/CSV import,High,Vehicles,smoke,FR-6,Paste 3 valid rows and Check the file,"plate,owner,type,valid_until header + rows","""3 ready, 0 rejected""; vehicle count unchanged"
+,,,,,,,,,Press Import 3 vehicles,-,"""Imported 3 vehicles. 0 skipped""; all listed"
+CSV-002 File upload variants,Draft,"Files: UTF-8 BOM, CRLF, quoted commas, extra columns, reordered columns, blank lines.",Real files parse.,/GateBay/09 Vehicles/CSV import,Normal,Vehicles,positive,FR-6,Check each,-,Parsed correctly
+CSV-003 Rejected rows are listed with reasons,Draft,-,User can fix the file.,/GateBay/09 Vehicles/CSV import,High,Vehicles,negative validation,FR-6,"Include short plate, bad characters, duplicate in file, 81-char owner, type ""truck"", date 31/12/2026, already registered plate",mixed rows,Each listed with line number and its reason; valid rows counted as ready
+CSV-004 Missing plate column or unreadable file,Draft,-,Clear error. Code review suggests a generic message is shown.,/GateBay/09 Vehicles/CSV import,Normal,Vehicles,negative defect-suspect,FR-6,"Check a file with no ""plate"" header","owner,type","Expected: message naming the missing plate column. Code maps csv_missing_plate_column and csv_unreadable to ""Something went wrong."""
+,,,,,,,,,Check a file with an unterminated quote,"""abc","Expected: ""file could not be read"""
+CSV-005 Size and row limits,Draft,Generated files.,"2000 rows, 1 MB.",/GateBay/09 Vehicles/CSV import,Normal,Vehicles,boundary,FR-6,2000 data rows,-,Accepted
+,,,,,,,,,2001 data rows,-,"""That file has more than 2000 rows."""
+,,,,,,,,,"File just over 1,000,000 bytes",-,"""That file is larger than 1 MB."""
+CSV-006 A check can be committed only once and only for 60 minutes,Draft,Completed dry run.,No replay.,/GateBay/09 Vehicles/CSV import,High,Vehicles,reliability security,FR-6,Double click Import,-,Imported once
+,,,,,,,,,Replay the commit with the same importId,-,"""This check has expired or was already applied..."""
+,,,,,,,,,Commit after 61 minutes,-,Same message
+,,,,,,,,,Commit another company's importId,-,Refused
+CSV-007 Plate taken between check and commit,Draft,Dry run done.,Skips counted.,/GateBay/09 Vehicles/CSV import,Normal,Vehicles,concurrency,FR-7,"Register one of the plates elsewhere, then Import",-,"""N-1 imported. 1 skipped"""
+CSV-008 Empty input and header only,Draft,-,No crash.,/GateBay/09 Vehicles/CSV import,Normal,Vehicles,validation,FR-6,Check with nothing pasted and no file,-,"Error, nothing saved"
+,,,,,,,,,Header only,-,"""0 ready""; Import button disabled"
+COMP-001 Add a company,Draft,Manager.,New tenant.,/GateBay/10 Companies and people/Companies,High,Admin,smoke,FR-1b,Companies > Add a company,"name ""Qa Labs"", limit 5","""Added.""; row with 0 vehicles, 0 inside; appears in gate company picker"
+COMP-002 Company field limits,Draft,-,Bay limit 0 to 100000.,/GateBay/10 Companies and people/Companies,Normal,Admin,validation boundary,"FR-1b,FR-8","Limit -1, 1.5, 100001 (bypass input)",-,"""Check the company name and bay limit."""
+,,,,,,,,,Limit 0 and 100000,-,Saved
+,,,,,,,,,"Name blank, spaces, 81 characters",-,Refused
+,,,,,,,,,Duplicate name,existing,Record the behaviour; expect refusal or clear distinction
+COMP-003 Change a bay limit below current usage,Draft,"3 inside, limit 5.",Existing vehicles stay.,/GateBay/10 Companies and people/Companies,High,Admin,positive,FR-8,Set limit 2 and Save,-,"""Saved.""; Overview shows ""Over bay limit, 3 on 2""; next entry follows quota mode"
+COMP-004 Suspend and reactivate a company,Draft,"Company with vehicles, a pass and an admin.",Effects of suspension.,/GateBay/10 Companies and people/Companies,High,Admin,smoke,FR-1b,Set Suspended,-,Gate: registration not active; pass not admitted; not in request picker; admin cannot add vehicles or passes
+,,,,,,,,,Set Active,-,All restored
+COMP-005 Counts are correct,Draft,Known data.,Vehicles and inside columns.,/GateBay/10 Companies and people/Companies,Normal,Admin,manager,FR-8,Compare with Vehicles list and gate log,-,Numbers match; visitors not counted against a company
+PPL-001 Disable and enable a person,Draft,Target user signed in.,Access removed at once.,/GateBay/10 Companies and people/People and devices,High,Admin,smoke,FR-1b,Manager presses Disable,-,"""Person disabled. Their sessions stop working.""; target's next click goes to /login; sign-in fails"
+,,,,,,,,,Press Enable,-,Sign-in works again
+PPL-002 Manager cannot disable themself or escalate roles,Draft,Manager.,Guard rails.,/GateBay/10 Companies and people/People and devices,High,Admin,security,FR-1b,Check own row,-,No action button
+,,,,,,,,,Replay the status form with own userId,-,Refused
+,,,,,,,,,Replay invite with role platform_admin,-,"""Check the name and email address."" or refused"
+DEV-001 Register a device,Draft,Manager.,Key shown once.,/GateBay/10 Companies and people/People and devices,High,Admin,smoke,FR-3,Devices > Register a device,"""QA phone""",Key displayed; row Active
+,,,,,,,,,Reload the page,-,Key is not shown again
+,,,,,,,,,Sign a guard in with the key,-,Works
+DEV-002 Revoke a device,Draft,Guard signed in on the device.,Signed out within 1 minute.,/GateBay/10 Companies and people/People and devices,High,Admin,security,FR-3,Manager presses Revoke,-,"""Revoked.""; status Revoked, no button"
+,,,,,,,,,Guard presses Check within 60 s and after,-,Request rejected; sign-in required; old key cannot sign in
+DEV-003 Device label limits,Draft,-,1 to 60.,/GateBay/10 Companies and people/People and devices,Normal,Admin,validation,FR-3,"Empty, spaces, 61 characters",-,"""Enter a device name of 1 to 60 characters."""
+OVR-001 KPIs match reality,Draft,"Known number inside, flagged events, waiting requests, sync issues.",Live view.,/GateBay/11 Building console/Overview,High,Console,smoke manager,FR-23,Open /overview,-,"Inside now, Flagged last 24 h, Waiting requests, Sync issues all match the database; bay ticks per company"
+OVR-002 Waiting requests card text is current,Draft,Manager.,No stale copy. Code review suggests FAIL.,/GateBay/11 Building console/Overview,Normal,Console,ui defect-suspect,FR-23,Read the card caption,-,"Expected: describes requests. Code shows ""approvals arrive in the next release"""
+OVR-003 Overstay after 12 hours,Draft,Vehicles inside 11 h 59 m and 12 h 1 m (adjust since in DB).,Needs attention.,/GateBay/11 Building console/Overview,High,Console,boundary,FR-23,Open overview,-,"Only the older one listed ""Overstay, 12 h 1 min"""
+OVR-004 Needs attention list and empty states,Draft,"Over-limit company, sync issues.",All sources shown.,/GateBay/11 Building console/Overview,Normal,Console,positive,FR-23,"Open overview, press Review",-,Rows for each; Review goes to /sync
+,,,,,,,,,With nothing wrong,-,"""Nothing needs attention.""; ""No gate activity yet."" on a new building"
+"OVR-005 Layout at 1440x900, 1366x768 and 390x844",Draft,Manager.,Matches approved design (docs/design/html/manager-overview.html).,/GateBay/11 Building console/Overview,Normal,Console,ui responsive,-,View each size; collapse and expand the rail; hover truncated names,-,No overlap or clipped columns; rail state persists; tooltips show full text
+LOG-001 Log lists every event newest first,Draft,"Entries, exits, denial, refusal, auto close.",Complete record.,/GateBay/11 Building console/Gate log and export,High,Console,smoke,FR-24,Open /log,-,"All rows with time, plate, way, company, reason, gate, decision"
+LOG-002 Filters,Draft,Varied data over 3 days.,"Date, company, decision, flagged.",/GateBay/11 Building console/Gate log and export,High,Console,positive,FR-24,Filter each alone and combined,-,Only matching rows; filters stay in the form
+,,,,,,,,,From later than To,-,"""No events match."""
+LOG-003 Date filter and displayed time use the same time zone,Draft,Event at 00:30 IST (19:00 UTC previous day).,Filter days are India time but the table shows UTC. Code review suggests FAIL.,/GateBay/11 Building console/Gate log and export,High,Console,boundary defect-suspect,FR-24,Filter that India date,-,Expected: row found AND shows that date and local time. Table currently shows the previous day in UTC
+LOG-004 Junk query parameters,Draft,-,Ignored safely.,/GateBay/11 Building console/Gate log and export,Normal,Console,negative,FR-24,?from=2026-02-31&company=abc&result=XYZ&cursor=zzz,-,Page loads; bad values ignored
+LOG-005 Paging with cursor,Draft,"120 events, some with identical timestamps.",50 per page.,/GateBay/11 Building console/Gate log and export,Normal,Console,boundary,FR-24,"Page with ""Older events"" to the end, with a filter applied",-,No duplicates or gaps; filter preserved
+LOG-006 CSV export,Draft,Filtered log.,Export matches the filter and is audited.,/GateBay/11 Building console/Gate log and export,High,Console,smoke,"FR-24,FR-32",Press Download CSV,-,"gate-log.csv with header time,direction,plate,company,result,reason,flagged,gate; same rows; opens cleanly in Excel"
+,,,,,,,,,Check audit_log,-,log.exported with row count
+LOG-007 Formula injection is neutralised in CSV,Draft,"Company or gate named =HYPERLINK(""http://x"") or +1.",Safe to open.,/GateBay/11 Building console/Gate log and export,High,Console,security,T10,Export and open,-,Cell starts with an apostrophe; no formula runs
+LOG-008 Export cap,Draft,5001+ events.,Known issue 26.,/GateBay/11 Building console/Gate log and export,Normal,Console,boundary gap,FR-24,Export,-,Expected: user is told it was cut at 5000. Today silent
+LOG-009 Company admin log and export are limited to own events,Draft,Company A admin.,Isolation.,/GateBay/11 Building console/Gate log and export,High,Console,security,T1,"View and export, also with company=<B id>",-,Only A events; no company selector
+SET-001 Save settings and they take effect,Draft,Manager.,Rules drive the gate.,/GateBay/12 Rules configuration/Settings and gates,High,Settings,smoke,FR-25,"Change quota mode and unknown policy, Save",-,"""Saved.""; next lookup follows the new rule; audit settings.updated"
+SET-002 Range validation,Draft,Bypass browser limits.,Server enforces ranges.,/GateBay/12 Rules configuration/Settings and gates,High,Settings,boundary,FR-25,"Total bays 0, 100000, -1, 100001",-,"First two saved, others ""Check the numbers..."""
+,,,,,,,,,"Escalation 1, 30, 0, 31; SMS 0, 30, 31; expiry 5, 120, 4, 121; auto close 6, 48, 5, 49",-,Inside range saved; outside refused
+,,,,,,,,,Expiry equal to or less than escalation,10 and 10,Refused
+,,,,,,,,,"Blank field, text, decimals",-,"Refused, old values kept"
+"SET-003 Approval window, pass defaults and retention settings are editable",Draft,-,"Known issue 30, partly missing.",/GateBay/12 Rules configuration/Settings and gates,Normal,Settings,manager gap,FR-25,Look for the fields,-,Expected per FR-25; approval window is absent today
+GTS-001 Add and rename gates,Draft,Manager.,Gate management.,/GateBay/12 Rules configuration/Settings and gates,Normal,Settings,positive validation,FR-1b,"Add ""Service gate""",-,"""Added.""; shown on guard screen after reload"
+,,,,,,,,,Add the same name again,-,"""A gate with that name already exists."""
+,,,,,,,,,Rename to 61 characters or blank,-,"""Enter a gate name of 1 to 60 characters."""
+BLK-001 Add to and remove from the blocklist,Draft,Manager.,Blocklist management.,/GateBay/12 Rules configuration/Settings and gates,High,Settings,smoke,FR-10,Add a plate with a reason,typed with spaces,"""Added.""; normalised; next lookup Refused"
+,,,,,,,,,Remove it,-,"""Removed.""; lookup no longer refused"
+BLK-002 Blocklist validation,Draft,-,Clean errors.,/GateBay/12 Rules configuration/Settings and gates,Normal,Settings,validation negative,FR-10,Add the same plate twice,-,"""That plate is already on the blocklist."""
+,,,,,,,,,Invalid plate,AB1,Plate message
+,,,,,,,,,Reason 201 characters,-,"""The reason can be at most 200 characters."""
+BLK-003 Blocklisting a vehicle that is inside,Draft,"REG-A inside, then blocklisted.",Exit still possible.,/GateBay/12 Rules configuration/Settings and gates,Normal,Settings,decision,FR-10,Guard checks REG-A,-,Already inside with Check out; exit recorded; re-entry refused
+SYNC-001 Review and resolve sync issues,Draft,One issue of each kind.,Manager closes issues.,/GateBay/12 Rules configuration/Settings and gates,High,Settings,smoke,FR-13,Open /sync,-,"Readable issue, plate, happened, received"
+,,,,,,,,,Press Resolve,-,"""Marked as resolved.""; row gone; audit row"
+,,,,,,,,,Replay Resolve,-,"""not found""; original resolver unchanged"
+PHO-001 Photo fills the plate box and nothing is decided,Draft,npm run reader; gate screen.,Guard confirms before any decision.,/GateBay/13 Plate reading/Photo capture,High,Reader,smoke photo,FR-26,Press Read from a photo and pick a demo plate,apps/web/public/demo-plates,"Plate box filled; ""Read from the photo (NN% sure). Check every letter...""; no result card"
+,,,,,,,,,Press Check,-,Decision for the text in the box
+PHO-002 Edited text drives the decision,Draft,Photo read done.,"Confirmed, not read, text is used.",/GateBay/13 Plate reading/Photo capture,High,Reader,photo,FR-26,Change one character and press Check,-,Decision for the edited plate; plate_read keeps both text_read and text_confirmed
+PHO-003 Reader not running or slow,Draft,Reader stopped; also a 7 s delayed stub.,Degrades to typing.,/GateBay/13 Plate reading/Photo capture,High,Reader,photo reliability,FR-26,Upload a photo,-,"""Photo reading is not available right now. Type the plate"" within about 6 s; no error page"
+PHO-004 No plate in the picture,Draft,Reader running.,Honest answer.,/GateBay/13 Plate reading/Photo capture,Normal,Reader,photo,FR-26,Upload a photo of a wall,-,"""No plate found in the photo. Type it instead"""
+"PHO-005 Wrong file type, including renamed files",Draft,"text file renamed .jpg, GIF, PDF, SVG.",Signature check.,/GateBay/13 Plate reading/Photo capture,High,Reader,security upload,T9,Upload each in the UI and by API,-,"Refused: ""could not be opened"" in UI; API invalid_image_type or image_unreadable; nothing stored"
+PHO-006 Size and pixel limits,Draft,API session.,3 MB and 4 megapixels.,/GateBay/13 Plate reading/Photo capture,High,Reader,security boundary,"T9,T24",POST 3 MB exactly and 3 MB + 1 byte,-,"First processed, second 413 image_too_large"
+,,,,,,,,,POST a chunked body without Content-Length over 3 MB,-,Cut off with 413
+,,,,,,,,,POST a small PNG declaring 20000x20000 pixels,decompression bomb,image_too_large; server memory stable
+,,,,,,,,,POST empty body,-,image_empty
+,,,,,,,,,POST truncated JPEG,-,image_unreadable
+"PHO-007 Stored photos are re-encoded, encrypted and stripped",Draft,JPEG with GPS EXIF.,"No metadata, no plain image on disk.",/GateBay/13 Plate reading/Photo capture,High,Reader,security privacy,FR-28,"Upload, then inspect .local/images",-,File is not a readable image (encrypted)
+,,,,,,,,,Decrypt with the app key in a test,-,"JPEG, long side at most 1600, no EXIF, orientation applied"
+PHO-008 Upload rate limit,Draft,API session.,"20 per minute per user, 120 per building.",/GateBay/13 Plate reading/Photo capture,High,Reader,rate-limit,T27,Send 21 uploads in a minute,-,"21st: 429, UI ""Too many photos too fast..."""
+,,,,,,,,,Wait 60 s,-,Works again
+PHO-009 Expired photos are deleted,Draft,plate_read with delete_after in the past.,Retention job.,/GateBay/13 Plate reading/Photo capture,High,Reader,retention worker,FR-28,Run the worker photo job,-,File removed; image_key null; text fields kept; a failing row does not block others
+PHO-010 Only guards of the building can upload and confirm,Draft,-,Authorisation.,/GateBay/13 Plate reading/Photo capture,High,Reader,security,T1,Upload as company admin,-,403
+,,,,,,,,,Confirm another building's plateReadId,-,No change; lookup still works
+PHO-011 Accuracy and latency against the pre-set bar,Draft,npm run reader:accuracy.,Regression check of the reader.,/GateBay/13 Plate reading/Photo capture,Normal,Reader,accuracy,NFR-2,Run it and compare with docs/reader-accuracy.md,-,"Easy and medium at least 90%; hard at least 75% (known: 40%, not met); p95 under 4 s (known: 4.2 s)"
+PHO-012 Real phone photos,Draft,Printed synthetic plates photographed with a phone.,Untested area (known issue 35).,/GateBay/13 Plate reading/Photo capture,Normal,Reader,photo exploratory,FR-26,"Try day, night, angle, distance, glare",20 photos,Record read rate; typed entry always available
+PHO-013 Reader service is local only,Draft,Reader running.,Not reachable from the network.,/GateBay/13 Plate reading/Photo capture,Normal,Reader,security,T24,Call port 8090 from another machine,-,Connection refused
+PHO-014 The reader engine can be swapped without changing the app,Draft,A stub reader service that answers with a fixed plate.,The rest of the system depends only on the PlateReader interface.,/GateBay/13 Plate reading/Photo capture,Normal,Reader,maintainability photo,FR-27,Point READER_URL at the stub and restart the web app,stub plate,Photo upload fills the box with the stub plate; no app code changed
+,,,,,,,,,"Make the stub return malformed JSON, HTTP 500 and an over-long text",-,"""Photo reading is not available"" or ""No plate found""; no error page"
+WRK-001 Auto-close of stale entries,Draft,auto close 6 h; a vehicle with since 7 h ago and one 5 h ago.,System exit after auto_close_hours.,/GateBay/14 Background jobs/Worker,High,Worker,worker,FR-12,Run the worker,-,"Old one gets OUT ""Auto closed"" with reason Closed by the system; counters down; new one untouched; no event updated"
+WRK-002 Nightly occupancy recompute fixes drift,Draft,Corrupt a counter in the database.,Counters match vehicle_inside.,/GateBay/14 Background jobs/Worker,High,Worker,worker,FR-8,Run recompute,-,Corrected; audit occupancy.drift_corrected
+WRK-003 Worker stopped then started,Draft,"Due escalations, expiries, messages while stopped.",Catches up.,/GateBay/14 Background jobs/Worker,Normal,Worker,worker reliability,-,Start the worker,-,"All processed once; no duplicate mail; expired requests are expired, not escalated"
+WRK-004 Expired passes are marked expired,Draft,Pass past valid_to.,Known issue 34.,/GateBay/14 Background jobs/Worker,Normal,Worker,worker gap,FR-21,Inspect status in the database after a worker pass,-,Expected EXPIRED; today stays ACTIVE (UI shows Expired) and its code stays reserved
+WRK-005 Nothing depends on a WhatsApp adapter,Draft,Default configuration.,The optional channel is not part of version 1 and nothing needs it.,/GateBay/14 Background jobs/Worker,Low,Worker,notifications design-check,FR-31,"Run the app, raise a request and create a pass",-,"Inbox, email and SMS rows only; no error about a missing channel"
+,,,,,,,,,Search the code for imports of a WhatsApp adapter,"ripgrep ""whatsapp""",No module outside the notification interface depends on it
+AUD-001 Every listed action writes an audit row,Draft,Fresh database.,Accountability.,/GateBay/15 Security and audit/Audit,High,Audit,security audit,FR-32,"Perform: sign-in success and failure, logout, session revoke, invite, disable, device register and revoke, vehicle add and CSV, company change, settings, gate, blocklist, entry, exit, refusal, request create/approve/decline/cancel/revoke/escalate/expire, pass create and revoke, CSV export, auto close",-,"One row each with actor, action, subject, building, time"
+,,,,,,,,,Look for secrets in detail columns,-,"No password, raw token, code or device key"
+AUD-002 Audit cannot be edited or forged,Draft,DB access.,Append only.,/GateBay/15 Security and audit/Audit,High,Audit,security audit,T11,"UPDATE, DELETE, TRUNCATE as app_rw and app_worker",-,Denied
+,,,,,,,,,Insert a row for another building or another actor as app_rw,-,Denied
+SEC-001 Security headers on all pages,Draft,Production build.,Baseline headers.,/GateBay/15 Security and audit/Web security,High,Security,security headers,T7,curl -I several pages,-,"CSP frame-ancestors 'none', X-Frame-Options DENY, nosniff, Referrer-Policy"
+SEC-002 Full CSP with nonces and HSTS,Draft,-,"Stage 6 item, expected to FAIL today.",/GateBay/15 Security and audit/Web security,High,Security,security gap,T7,Inspect headers,-,Expected per doc 05: script-src with nonce and Strict-Transport-Security
+SEC-003 Stored XSS sweep,Draft,-,All free text is escaped.,/GateBay/15 Security and audit/Web security,High,Security,security xss,T7,"Put payloads in names, company, gate, owner, visitor, purpose, block reason, device label","<script>alert(1)</script>, ""><img src=x onerror=alert(1)>","Shown as text on every page, email, pass page and CSV"
+SEC-004 SQL injection sweep,Draft,-,Parameterised queries.,/GateBay/15 Security and audit/Web security,High,Security,security injection,T8,"Put ' OR '1'='1 in search, filters, login, forms, API bodies",-,"No extra data, no 500"
+SEC-009 NUL and control characters in input,Draft,Signed in.,"Odd bytes are rejected, not crashed on.",/GateBay/15 Security and audit/Web security,Normal,Security,security injection defect,-,Open /vehicles?q=%00,%00,"Empty result or a clear message, never HTTP 500"
+,,,,,,,,,"Put a NUL or control character into search, forms and API bodies",\u0000,Clean refusal everywhere
+SEC-005 Errors leak no internals,Draft,Stop the database.,Uniform errors.,/GateBay/15 Security and audit/Web security,High,Security,security,-,Use the UI and API,-,"Generic message or {""error"":{""code"":""internal""}}; no stack, SQL or paths"
+SEC-006 Dev outbox is absent in production,Draft,next build and start.,Codes and links are not public.,/GateBay/15 Security and audit/Web security,High,Security,security,-,Open /dev/outbox,-,404
+SEC-007 Secrets and dependencies,Draft,-,Clean repository.,/GateBay/15 Security and audit/Web security,Normal,Security,security,T17,Run node tools/scan-secrets.mjs and npm audit,-,No secrets; no high severity
+SEC-008 ZAP baseline on staging,Draft,Staging deployment (needs budget decision).,Stage 6.,/GateBay/15 Security and audit/Web security,Normal,Security,security,T16,Run ZAP baseline,-,No high or medium alerts unexplained
+DEMO-001 Create a sandbox after proof of work,Draft,Stage 5 built.,Private demo in under 10 s.,/GateBay/16 Demo mode (planned Stage 5)/Sandbox,High,Demo,planned smoke,DEMO-1,"Open the demo, complete the check",-,Seeded sandbox with role switcher within 10 s including cold start
+,,,,,,,,,Submit without or with a reused proof,-,Refused
+DEMO-002 Expiry deletes everything,Draft,Sandbox with photos.,24 h idle or 72 h total.,/GateBay/16 Demo mode (planned Stage 5)/Sandbox,High,Demo,planned,DEMO-2,Force expiry and run the job,-,"Zero rows in every table, zero files, sessions dead"
+DEMO-003 Sandbox limits and global cap,Draft,-,Cost control.,/GateBay/16 Demo mode (planned Stage 5)/Sandbox,High,Demo,planned,DEMO-5,"Create 4 sandboxes from one IP in an hour, then with spoofed X-Forwarded-For",-,4th refused; spoofing does not help
+,,,,,,,,,Reach the global cap,-,Friendly message; owner invitation pool still works
+DEMO-004 Role switch and isolation between sandboxes,Draft,Two sandboxes.,No escape.,/GateBay/16 Demo mode (planned Stage 5)/Sandbox,High,Demo,planned,"DEMO-8,T21",Switch roles; tamper with ids of the other sandbox; call platform endpoints,-,Session rotated on switch; other sandbox invisible; 403 on platform
+DEMO-005 Outbox and banner,Draft,-,Safe demo.,/GateBay/16 Demo mode (planned Stage 5)/Sandbox,High,Demo,planned,"DEMO-3,DEMO-4",Trigger messages,-,"Visible only in own outbox; banner ""Demo with synthetic data..."" on every page"
+DEMO-006 Public pages show no free text,Draft,-,No attacker content.,/GateBay/16 Demo mode (planned Stage 5)/Sandbox,High,Demo,planned,DEMO-9,Create request and pass with custom text,-,/r and /p show preset text only
+"DEMO-007 Guided tour, docs page and 2-minute success",Draft,3 people who never saw the app.,First-time visitor succeeds.,/GateBay/16 Demo mode (planned Stage 5)/Sandbox,Normal,Demo,planned usability,"DEMO-6,DEMO-7","Ask each to complete the unknown-car scenario unaided, timed",-,All 3 under 2 minutes; issues noted; docs page links work
+OPS-001 Clean machine setup,Draft,"Fresh clone, Docker, Node 22.",Documented start works.,/GateBay/17 Operations and release (planned Stage 6-7)/Operations,High,Ops,setup smoke,HANDOFF,"Follow the README: env, npm install, db up, migrate, seed, dev, worker, reader",-,App on 127.0.0.1:3000; credentials file written; no undocumented step
+OPS-002 Migrations on an empty and on a seeded database,Draft,-,Safe upgrades.,/GateBay/17 Operations and release (planned Stage 6-7)/Operations,High,Ops,database,-,Apply all migrations both ways,-,Success; occupancy rows exist for every building; seed does not overwrite data
+OPS-003 Backup restore drill,Draft,Staging.,Restore works.,/GateBay/17 Operations and release (planned Stage 6-7)/Operations,High,Ops,planned recovery,NFR-7,Restore into a clean database and run smoke,-,Data intact; drill logged
+OPS-004 Load test and cold start,Draft,"Staging, k6.",Demo survives traffic.,/GateBay/17 Operations and release (planned Stage 6-7)/Operations,Normal,Ops,planned performance,"NFR-1,NFR-3",50 concurrent users on lookup and sandbox creation,-,p95 targets met; cold start under 10 s; no errors
+OPS-007 Hosting stays within the owner's budget,Draft,Owner has set a budget; staging or production running for 30 days.,Monthly cost does not exceed the figure set in ADR-009.,/GateBay/17 Operations and release (planned Stage 6-7)/Operations,Normal,Ops,planned cost,NFR-8,Read the provider's billing page for the period,-,Total at or below the budget; usage alerts configured
+,,,,,,,,,"Check what happens at the limit (sandbox cap, photo storage)",-,The demo degrades with a message instead of adding cost
+OPS-005 Browser and device matrix,Draft,-,Works where users are.,/GateBay/17 Operations and release (planned Stage 6-7)/Operations,Normal,Ops,compatibility,-,"Run the smoke set on Chrome, Edge, Firefox, Safari iOS, Chrome Android",-,All pass; differences logged
+OPS-006 Public page and README checks,Draft,Public deployment.,A stranger can find the demo and docs.,/GateBay/17 Operations and release (planned Stage 6-7)/Operations,Normal,Ops,planned release,Stage 7,"Follow the public link, open demo and documentation links",-,"No broken links, no secrets or personal data, screenshots current"

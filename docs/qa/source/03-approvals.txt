@@ -1,0 +1,249 @@
+== /GateBay/06 Approval requests/Raising a request | Requests
+[REQ-001] High | smoke,guard | FR-14 | Guard raises a request for an unknown vehicle
+obj: Request reaches the company.
+pre: UNK1, REQUIRE_APPROVAL, worker running, Company A admin exists.
+- Check UNK1, pick Company A, enter purpose, press Ask the company :: purpose "Delivery" :: Card "Waiting for <Company A>" with Cancel the request
+- As Company A admin open Requests and Inbox :: - :: Request with plate, purpose, "Waiting"; one unread inbox item
+- Query the notification table for this request :: channel EMAIL, body_rendered :: One email with a personal link per company admin
+[REQ-002] Normal | boundary,validation | FR-14 | Purpose field
+obj: Optional, 80 characters.
+pre: ASK result.
+- Send with empty purpose :: - :: Admin sees "None given"
+- Type 100 characters :: - :: Input stops at 80
+- API call with 81 characters :: - :: 400 purpose_too_long
+- Purpose with HTML :: <img src=x onerror=alert(1)> :: Shown as plain text everywhere; no script runs
+[REQ-003] High | negative | FR-14 | Request cannot be raised for suspended company, blocklisted or inside plate
+obj: Server guards creation.
+pre: API access.
+- Suspended company id :: - :: company_unavailable (not offered in the picker either)
+- Blocklisted plate :: - :: "blocklisted"
+- Plate already inside :: - :: "already_inside"
+[REQ-004] Normal | reliability | FR-14 | Duplicate open request is reused
+obj: No spam to the company.
+pre: Open request for UNK1 and Company A.
+- Raise the same again :: - :: Same request returned; no new inbox or email
+- Two guards raise it at the same instant :: parallel API :: Ideally one created and one "duplicate"; today one may get an internal error (known issue 34)
+[REQ-005] Normal | guard | FR-17 | Open request and other vehicles
+obj: Guard can keep working.
+pre: Request pending for UNK1.
+- Check and let in REG-A :: - :: Entry recorded; UNK1 card stays on screen
+[REQ-006] Normal | guard,gap | FR-17 | Reload with a pending request
+obj: Known issue 31.
+pre: Request pending.
+- Reload the gate page :: - :: Expected: card restored. Today: forgotten (expected FAIL)
+
+== /GateBay/06 Approval requests/Answering | Requests
+[APR-001] High | smoke | FR-16,FR-17 | Approve from the console and guard sees it in 5 seconds
+obj: Core approval loop.
+pre: Pending request; guard screen open.
+- Company admin presses Approve :: - :: "Approved. The guard sees it within seconds."; row moves to Recent with "Valid until"
+- Time the guard screen :: - :: Card turns green "Approved" within 5 s
+- Guard presses Let in :: - :: Entry recorded, reason Approved request; admin sees "Used"
+[APR-002] High | smoke | FR-16 | Decline
+obj: Declined flow.
+pre: Pending request.
+- Admin presses Decline :: - :: "Declined."; guard sees "Declined by the company" with Turn away only
+- Guard presses Turn away :: - :: Recorded
+[APR-003] High | smoke,token | FR-15 | Approve through the emailed link without signing in
+obj: Link answer.
+pre: Pending request; link from notification.body_rendered in the local database; signed-out browser.
+- Open the link :: - :: "A vehicle is at the gate", company, building, plate, purpose, Approve, Decline
+- Press Approve :: - :: "Approved. The guard can let the vehicle in..." ; guard card turns green
+[APR-004] High | security,token | T22 | Opening the link never changes state
+obj: Mail scanners are harmless.
+pre: Pending request.
+- GET the link 3 times (curl) and reload in browser :: - :: Request still Waiting; token still usable
+- Then press Approve :: - :: Works
+[APR-005] High | security,token | T2 | Link works once
+obj: Replay refused.
+pre: A link already used.
+- Reopen it :: - :: "This link was already used."; no buttons
+- Replay the captured POST with the opposite decision :: - :: "already used"; decision unchanged
+[APR-006] High | security,token | T2 | Second admin after first answer
+obj: First answer wins.
+pre: Company with two admins, one pending request.
+- Admin 1 approves; admin 2 opens own link :: - :: "This request was already approved."
+[APR-007] High | concurrency | FR-16 | Simultaneous approve and decline
+obj: Exactly one wins.
+pre: Two sessions on the same pending request.
+- Submit Approve and Decline at the same moment :: - :: One success, one "That was already answered or has ended."; one audit row
+[APR-008] High | security,token | T2 | Invalid or tampered token
+obj: Nothing leaks.
+pre: -
+- Open /r/<random> and /r/short :: 43 random chars :: "This link is not valid."; no company or plate
+- Change one character of a real token :: - :: Same
+[APR-009] High | boundary,token | FR-16 | Expired request link
+obj: Too late answers are refused.
+pre: Request past hard timeout (set 5 minutes), worker running.
+- Open the link :: - :: "This request ran out of time and is closed." or "This link has expired."; no buttons
+- POST a stored form :: - :: Refused
+[APR-010] High | security | FR-16 | Admin who lost the right cannot answer
+obj: Rights checked at answer time.
+pre: Pending request; then disable that admin.
+- Use the disabled admin's link :: - :: "You can no longer answer for this company."; request unchanged
+[APR-011] Normal | security,ui,defect-suspect | T2 | A crafted ?done= parameter must not fake a result
+obj: URL text cannot claim an approval. Code review suggests this FAILS.
+pre: Valid pending link.
+- Open /r/<token>?done=approved without pressing anything :: - :: Expected: normal page with buttons. Code currently shows the "Approved" success message although nothing was approved
+[APR-012] High | security,headers | T23 | Token pages send no-referrer and no-store
+obj: Token does not leak.
+pre: -
+- Inspect response headers of /r/* and /p/* :: curl -I :: Referrer-Policy: no-referrer; Cache-Control: no-store; X-Frame-Options: DENY
+- Search server logs for the token :: - :: Not present (excluding the dev outbox)
+[APR-013] High | i18n,token | NFR-6 | Approval page in Hindi and Marathi
+obj: Language switch keeps working.
+pre: Valid link.
+- Choose Hindi, decline :: - :: Text and result in Hindi; state DECLINED
+- Repeat for Marathi :: - :: Same
+- ?lang=zz :: - :: Falls back to English
+
+== /GateBay/06 Approval requests/Timeouts, cancel and revoke | Requests
+[TMO-001] High | smoke,worker | FR-16 | Unanswered request escalates to the manager
+obj: Escalation.
+pre: Settings escalate 1 min, expire 5 min; npm run worker.
+- Raise a request and wait 1 to 2 minutes :: - :: Guard: "No answer yet. The building manager has been told"; Requests: "Unanswered, manager told"
+- Query the notification table :: template request.escalated :: Manager email with own link
+- Company admin approves now :: - :: Still accepted
+[TMO-002] High | worker,boundary | FR-16 | Hard timeout expires the request
+obj: Expiry.
+pre: Same settings.
+- Wait past 5 minutes :: - :: Guard: "No answer in time" with Turn away; Recent: Expired
+- Try to approve from a stale page :: - :: "already answered or has ended"
+[TMO-003] Normal | boundary | FR-16 | Answer after the deadline but before the worker runs
+obj: Database enforces the hard deadline.
+pre: Worker stopped; hard deadline passed.
+- Approve from console :: - :: Refused
+[TMO-004] High | guard | FR-16 | Guard cancels
+obj: Cancel.
+pre: Pending or escalated request.
+- Press Cancel the request :: - :: "Request cancelled"; admin sees "Cancelled by guard"; their link says the guard cancelled
+[TMO-005] High | concurrency | FR-16 | Cancel just after approval
+obj: Real state is shown.
+pre: Approve in admin window, then immediately press Cancel on the guard phone before the next poll.
+- Press Cancel :: - :: Card shows Approved, not Cancelled
+[TMO-006] High | manager | FR-16 | Manager revokes an unused approval
+obj: Reversal.
+pre: Approved unused request.
+- Manager presses Revoke :: - :: "Revoked."; guard card "Approval taken back"; check-in refused
+[TMO-007] High | negative | FR-16 | Used approval cannot be revoked; admin cannot revoke
+obj: Guard rails.
+pre: A used approval and an unused one.
+- Look for Revoke on the used one :: - :: No button; replayed POST says already answered
+- As company admin replay revoke :: - :: Forbidden
+
+== /GateBay/07 Notifications and inbox/Delivery | Notifications
+[NTF-001] High | demo,security | HANDOFF-6 | Nothing is sent to real providers
+obj: Safe demo.
+pre: Default config, worker running.
+- Trigger a request and a pass with email and phone :: - :: notification rows become SUPPRESSED_DEMO; no outbound network connection
+[NTF-002] High | worker | FR-15,FR-30 | SMS waits for the configured delay
+obj: Channel order.
+pre: SMS delay 2 min; recipient with phone.
+- Raise a request and inspect notifications :: - :: INBOX SENT at once; EMAIL sent on first worker pass; SMS queued and sent only after 2 minutes
+[NTF-003] High | worker | FR-30 | Email hard failure brings SMS forward
+obj: Fallback.
+pre: Recipient address containing "bounce".
+- Raise a request :: - :: EMAIL FAILED; SMS sent on the next pass without waiting
+[NTF-004] Normal | worker | FR-30 | Messages for closed requests are cancelled
+obj: No stale texts.
+pre: SMS still queued.
+- Approve before the SMS delay ends :: - :: SMS row becomes CANCELLED
+[NTF-005] Normal | worker,concurrency | FR-29 | Two workers do not double send
+obj: SKIP LOCKED.
+pre: Two worker processes.
+- Queue 50 messages :: - :: Each sent exactly once
+[NTF-006] Normal | positive | FR-29 | Inbox mark as read
+obj: Inbox works.
+pre: Unread items.
+- Open Inbox, mark one read :: - :: It is shown as read; others unchanged; only own items listed
+- Replay mark-read with another user's notification id :: - :: No change
+
+== /GateBay/08 Visitor passes/Create and manage | Passes
+[PASS-001] High | smoke | FR-19 | Company admin creates a pass
+obj: Pass with link and code.
+pre: Company A admin.
+- Visitor passes > New pass, fill name and create :: Visitor "Asha Rao" :: "Pass for Asha Rao is ready." with 6-digit code and /p/ link; row Active, 0 of 1, Plate "Any"
+[PASS-002] Normal | positive | FR-19 | Pass with plate, email and phone
+obj: Delivery queued.
+pre: -
+- Create with plate and contacts :: visitor@example.com :: Plate formatted in the list; EMAIL and SMS rows queued with the link
+[PASS-003] Normal | boundary,validation | FR-19 | Field limits
+obj: Invalid passes refused.
+pre: -
+- Name 60 and 61 characters (bypass maxlength) :: - :: 60 accepted; 61 "Check the visitor name, the plate and the time window."
+- Entries 0, 1, 50, 51 :: - :: 1 and 50 accepted; 51 refused; 0 treated as 1
+- Hours 1, 72, -1, 800 :: - :: 1 and 72 accepted; negative and over 31 days refused
+- Invalid email or 5-character plate :: - :: Clear error, nothing created
+[PASS-004] Normal | positive | FR-22 | Existing pass is offered for the same visitor and overlapping time
+obj: No duplicates.
+pre: Active pass for "Asha Rao".
+- Create again with "asha rao" :: - :: "A pass for Asha Rao already covers this time..."; no new row
+- Tick "Make a new pass even if one exists" :: - :: Second pass with a different code
+[PASS-005] High | smoke | FR-21 | Revoke a pass
+obj: Revoked pass is dead.
+pre: Active pass.
+- Press Revoke :: - :: "Revoked."; status Revoked
+- Guard checks the old code :: - :: "No active pass with that code"
+- Open the visitor link :: - :: "Revoked by the company", no QR or code
+[PASS-006] Normal | security | T1 | Manager chooses the company; suspended company refused
+obj: Company control.
+pre: Manager.
+- Create for Company B :: - :: Pass under B
+- Create for suspended Company E :: - :: "That company is not available."
+
+== /GateBay/08 Visitor passes/At the gate and visitor page | Passes
+[PASS-101] High | smoke,guard | FR-9,FR-20 | Check in with the six-digit code
+obj: Pass admits.
+pre: Active unbound pass; plate VIS1.
+- Type the plate, then the code, press Check pass :: VIS1 + code :: "Allowed", "Visitor pass"
+- Press Let in :: - :: Recorded; pass 1 of 1, Used up
+[PASS-102] High | decision | FR-20 | Plate-less pass binds to the first plate
+obj: Binding.
+pre: Pass with 3 entries, no plate.
+- Admit VIS1 with it :: - :: Pass now shows plate VIS1
+- Try the code with VIS2 :: - :: Not admitted by the pass
+[PASS-103] High | decision,negative | FR-20 | Pass for a specific plate rejects other plates
+obj: Plate match.
+pre: Pass for VIS1.
+- Check code with VIS2 :: - :: Result is not "Visitor pass" (ASK unknown)
+[PASS-104] High | boundary | FR-20 | Time window
+obj: Inside window only.
+pre: Passes not yet valid, expiring, and expired.
+- Check before valid_from :: - :: Not admitted
+- Check just before valid_to :: - :: Admitted
+- Check at or after valid_to :: - :: Not admitted
+[PASS-105] High | boundary | FR-21 | Entry count
+obj: Entries limit.
+pre: Pass with 2 entries, plate VIS1.
+- In, out, in, out, then check again :: - :: Two admissions, third refused; status Used up
+[PASS-106] High | negative,guard | FR-20 | Wrong code and missing plate
+obj: Clean errors.
+pre: -
+- Enter 5 digits :: - :: Check pass button disabled
+- Enter a wrong 6-digit code :: 000000 :: "No active pass with that code"
+- Enter a code with no plate typed :: - :: "Enter a plate"
+[PASS-107] High | security,rate-limit,gap | T27 | Pass-code guessing is limited
+obj: Known issue 33, expected to FAIL.
+pre: Guard API session.
+- Send 500 random codes :: script :: Expected: throttled with 429. Today: no limit
+[PASS-108] High | security | T1 | Code of another building does not resolve
+obj: Scoped codes.
+pre: Two buildings.
+- Use building 2 code at building 1 :: - :: "No active pass with that code"
+[PASS-109] Normal | decision | FR-20 | Pass of a company suspended after issue
+obj: Suspension applies.
+pre: Active pass; suspend its company.
+- Check it :: - :: Not admitted
+[PASS-201] High | smoke | FR-20,DEMO-9 | Visitor pass page
+obj: What the visitor sees.
+pre: Active pass link, signed out.
+- Open /p/<token> :: - :: Name, company at building, "Active", QR, 6-digit code matching the console, vehicle, validity in India time, entries used; no other people's data
+- Scan the QR :: phone camera :: Contains the token only
+[PASS-202] Normal | negative | FR-20 | Pass page states
+obj: Right status, no code when unusable.
+pre: Future, used, expired, revoked passes and a random token.
+- Open each :: - :: "Not valid yet", "All entries used", "Expired", "Revoked by the company", "This link is not valid."; no QR or code in any of them
+[PASS-203] Normal | i18n | NFR-6 | Pass page languages
+obj: hi and mr.
+pre: Active pass.
+- Switch language :: - :: Labels and dates localised

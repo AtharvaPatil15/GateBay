@@ -1,0 +1,203 @@
+== /GateBay/13 Plate reading/Photo capture | Reader
+[PHO-001] High | smoke,photo | FR-26 | Photo fills the plate box and nothing is decided
+obj: Guard confirms before any decision.
+pre: npm run reader; gate screen.
+- Press Read from a photo and pick a demo plate :: apps/web/public/demo-plates :: Plate box filled; "Read from the photo (NN% sure). Check every letter..."; no result card
+- Press Check :: - :: Decision for the text in the box
+[PHO-002] High | photo | FR-26 | Edited text drives the decision
+obj: Confirmed, not read, text is used.
+pre: Photo read done.
+- Change one character and press Check :: - :: Decision for the edited plate; plate_read keeps both text_read and text_confirmed
+[PHO-003] High | photo,reliability | FR-26 | Reader not running or slow
+obj: Degrades to typing.
+pre: Reader stopped; also a 7 s delayed stub.
+- Upload a photo :: - :: "Photo reading is not available right now. Type the plate" within about 6 s; no error page
+[PHO-004] Normal | photo | FR-26 | No plate in the picture
+obj: Honest answer.
+pre: Reader running.
+- Upload a photo of a wall :: - :: "No plate found in the photo. Type it instead"
+[PHO-005] High | security,upload | T9 | Wrong file type, including renamed files
+obj: Signature check.
+pre: text file renamed .jpg, GIF, PDF, SVG.
+- Upload each in the UI and by API :: - :: Refused: "could not be opened" in UI; API invalid_image_type or image_unreadable; nothing stored
+[PHO-006] High | security,boundary | T9,T24 | Size and pixel limits
+obj: 3 MB and 4 megapixels.
+pre: API session.
+- POST 3 MB exactly and 3 MB + 1 byte :: - :: First processed, second 413 image_too_large
+- POST a chunked body without Content-Length over 3 MB :: - :: Cut off with 413
+- POST a small PNG declaring 20000x20000 pixels :: decompression bomb :: image_too_large; server memory stable
+- POST empty body :: - :: image_empty
+- POST truncated JPEG :: - :: image_unreadable
+[PHO-007] High | security,privacy | FR-28 | Stored photos are re-encoded, encrypted and stripped
+obj: No metadata, no plain image on disk.
+pre: JPEG with GPS EXIF.
+- Upload, then inspect .local/images :: - :: File is not a readable image (encrypted)
+- Decrypt with the app key in a test :: - :: JPEG, long side at most 1600, no EXIF, orientation applied
+[PHO-008] High | rate-limit | T27 | Upload rate limit
+obj: 20 per minute per user, 120 per building.
+pre: API session.
+- Send 21 uploads in a minute :: - :: 21st: 429, UI "Too many photos too fast..."
+- Wait 60 s :: - :: Works again
+[PHO-009] High | retention,worker | FR-28 | Expired photos are deleted
+obj: Retention job.
+pre: plate_read with delete_after in the past.
+- Run the worker photo job :: - :: File removed; image_key null; text fields kept; a failing row does not block others
+[PHO-010] High | security | T1 | Only guards of the building can upload and confirm
+obj: Authorisation.
+pre: -
+- Upload as company admin :: - :: 403
+- Confirm another building's plateReadId :: - :: No change; lookup still works
+[PHO-011] Normal | accuracy | NFR-2 | Accuracy and latency against the pre-set bar
+obj: Regression check of the reader.
+pre: npm run reader:accuracy.
+- Run it and compare with docs/reader-accuracy.md :: - :: Easy and medium at least 90%; hard at least 75% (known: 40%, not met); p95 under 4 s (known: 4.2 s)
+[PHO-012] Normal | photo,exploratory | FR-26 | Real phone photos
+obj: Untested area (known issue 35).
+pre: Printed synthetic plates photographed with a phone.
+- Try day, night, angle, distance, glare :: 20 photos :: Record read rate; typed entry always available
+[PHO-013] Normal | security | T24 | Reader service is local only
+obj: Not reachable from the network.
+pre: Reader running.
+- Call port 8090 from another machine :: - :: Connection refused
+
+[PHO-014] Normal | maintainability,photo | FR-27 | The reader engine can be swapped without changing the app
+obj: The rest of the system depends only on the PlateReader interface.
+pre: A stub reader service that answers with a fixed plate.
+- Point READER_URL at the stub and restart the web app :: stub plate :: Photo upload fills the box with the stub plate; no app code changed
+- Make the stub return malformed JSON, HTTP 500 and an over-long text :: - :: "Photo reading is not available" or "No plate found"; no error page
+== /GateBay/14 Background jobs/Worker | Worker
+[WRK-001] High | worker | FR-12 | Auto-close of stale entries
+obj: System exit after auto_close_hours.
+pre: auto close 6 h; a vehicle with since 7 h ago and one 5 h ago.
+- Run the worker :: - :: Old one gets OUT "Auto closed" with reason Closed by the system; counters down; new one untouched; no event updated
+[WRK-002] High | worker | FR-8 | Nightly occupancy recompute fixes drift
+obj: Counters match vehicle_inside.
+pre: Corrupt a counter in the database.
+- Run recompute :: - :: Corrected; audit occupancy.drift_corrected
+[WRK-003] Normal | worker,reliability | - | Worker stopped then started
+obj: Catches up.
+pre: Due escalations, expiries, messages while stopped.
+- Start the worker :: - :: All processed once; no duplicate mail; expired requests are expired, not escalated
+[WRK-004] Normal | worker,gap | FR-21 | Expired passes are marked expired
+obj: Known issue 34.
+pre: Pass past valid_to.
+- Inspect status in the database after a worker pass :: - :: Expected EXPIRED; today stays ACTIVE (UI shows Expired) and its code stays reserved
+
+[WRK-005] Low | notifications,design-check | FR-31 | Nothing depends on a WhatsApp adapter
+obj: The optional channel is not part of version 1 and nothing needs it.
+pre: Default configuration.
+- Run the app, raise a request and create a pass :: - :: Inbox, email and SMS rows only; no error about a missing channel
+- Search the code for imports of a WhatsApp adapter :: ripgrep "whatsapp" :: No module outside the notification interface depends on it
+== /GateBay/15 Security and audit/Audit | Audit
+[AUD-001] High | security,audit | FR-32 | Every listed action writes an audit row
+obj: Accountability.
+pre: Fresh database.
+- Perform: sign-in success and failure, logout, session revoke, invite, disable, device register and revoke, vehicle add and CSV, company change, settings, gate, blocklist, entry, exit, refusal, request create/approve/decline/cancel/revoke/escalate/expire, pass create and revoke, CSV export, auto close :: - :: One row each with actor, action, subject, building, time
+- Look for secrets in detail columns :: - :: No password, raw token, code or device key
+[AUD-002] High | security,audit | T11 | Audit cannot be edited or forged
+obj: Append only.
+pre: DB access.
+- UPDATE, DELETE, TRUNCATE as app_rw and app_worker :: - :: Denied
+- Insert a row for another building or another actor as app_rw :: - :: Denied
+
+== /GateBay/15 Security and audit/Web security | Security
+[SEC-001] High | security,headers | T7 | Security headers on all pages
+obj: Baseline headers.
+pre: Production build.
+- curl -I several pages :: - :: CSP frame-ancestors 'none', X-Frame-Options DENY, nosniff, Referrer-Policy
+[SEC-002] High | security,gap | T7 | Full CSP with nonces and HSTS
+obj: Stage 6 item, expected to FAIL today.
+pre: -
+- Inspect headers :: - :: Expected per doc 05: script-src with nonce and Strict-Transport-Security
+[SEC-003] High | security,xss | T7 | Stored XSS sweep
+obj: All free text is escaped.
+pre: -
+- Put payloads in names, company, gate, owner, visitor, purpose, block reason, device label :: <script>alert(1)</script>, "><img src=x onerror=alert(1)> :: Shown as text on every page, email, pass page and CSV
+[SEC-004] High | security,injection | T8 | SQL injection sweep
+obj: Parameterised queries.
+pre: -
+- Put ' OR '1'='1 in search, filters, login, forms, API bodies :: - :: No extra data, no 500
+[SEC-009] Normal | security,injection,defect | - | NUL and control characters in input
+obj: Odd bytes are rejected, not crashed on.
+pre: Signed in.
+- Open /vehicles?q=%00 :: %00 :: Empty result or a clear message, never HTTP 500
+- Put a NUL or control character into search, forms and API bodies :: \u0000 :: Clean refusal everywhere
+[SEC-005] High | security | - | Errors leak no internals
+obj: Uniform errors.
+pre: Stop the database.
+- Use the UI and API :: - :: Generic message or {"error":{"code":"internal"}}; no stack, SQL or paths
+[SEC-006] High | security | - | Dev outbox is absent in production
+obj: Codes and links are not public.
+pre: next build and start.
+- Open /dev/outbox :: - :: 404
+[SEC-007] Normal | security | T17 | Secrets and dependencies
+obj: Clean repository.
+pre: -
+- Run node tools/scan-secrets.mjs and npm audit :: - :: No secrets; no high severity
+[SEC-008] Normal | security | T16 | ZAP baseline on staging
+obj: Stage 6.
+pre: Staging deployment (needs budget decision).
+- Run ZAP baseline :: - :: No high or medium alerts unexplained
+
+== /GateBay/16 Demo mode (planned Stage 5)/Sandbox | Demo
+[DEMO-001] High | planned,smoke | DEMO-1 | Create a sandbox after proof of work
+obj: Private demo in under 10 s.
+pre: Stage 5 built.
+- Open the demo, complete the check :: - :: Seeded sandbox with role switcher within 10 s including cold start
+- Submit without or with a reused proof :: - :: Refused
+[DEMO-002] High | planned | DEMO-2 | Expiry deletes everything
+obj: 24 h idle or 72 h total.
+pre: Sandbox with photos.
+- Force expiry and run the job :: - :: Zero rows in every table, zero files, sessions dead
+[DEMO-003] High | planned | DEMO-5 | Sandbox limits and global cap
+obj: Cost control.
+pre: -
+- Create 4 sandboxes from one IP in an hour, then with spoofed X-Forwarded-For :: - :: 4th refused; spoofing does not help
+- Reach the global cap :: - :: Friendly message; owner invitation pool still works
+[DEMO-004] High | planned | DEMO-8,T21 | Role switch and isolation between sandboxes
+obj: No escape.
+pre: Two sandboxes.
+- Switch roles; tamper with ids of the other sandbox; call platform endpoints :: - :: Session rotated on switch; other sandbox invisible; 403 on platform
+[DEMO-005] High | planned | DEMO-3,DEMO-4 | Outbox and banner
+obj: Safe demo.
+pre: -
+- Trigger messages :: - :: Visible only in own outbox; banner "Demo with synthetic data..." on every page
+[DEMO-006] High | planned | DEMO-9 | Public pages show no free text
+obj: No attacker content.
+pre: -
+- Create request and pass with custom text :: - :: /r and /p show preset text only
+[DEMO-007] Normal | planned,usability | DEMO-6,DEMO-7 | Guided tour, docs page and 2-minute success
+obj: First-time visitor succeeds.
+pre: 3 people who never saw the app.
+- Ask each to complete the unknown-car scenario unaided, timed :: - :: All 3 under 2 minutes; issues noted; docs page links work
+
+== /GateBay/17 Operations and release (planned Stage 6-7)/Operations | Ops
+[OPS-001] High | setup,smoke | HANDOFF | Clean machine setup
+obj: Documented start works.
+pre: Fresh clone, Docker, Node 22.
+- Follow the README: env, npm install, db up, migrate, seed, dev, worker, reader :: - :: App on 127.0.0.1:3000; credentials file written; no undocumented step
+[OPS-002] High | database | - | Migrations on an empty and on a seeded database
+obj: Safe upgrades.
+pre: -
+- Apply all migrations both ways :: - :: Success; occupancy rows exist for every building; seed does not overwrite data
+[OPS-003] High | planned,recovery | NFR-7 | Backup restore drill
+obj: Restore works.
+pre: Staging.
+- Restore into a clean database and run smoke :: - :: Data intact; drill logged
+[OPS-004] Normal | planned,performance | NFR-1,NFR-3 | Load test and cold start
+obj: Demo survives traffic.
+pre: Staging, k6.
+- 50 concurrent users on lookup and sandbox creation :: - :: p95 targets met; cold start under 10 s; no errors
+[OPS-007] Normal | planned,cost | NFR-8 | Hosting stays within the owner's budget
+obj: Monthly cost does not exceed the figure set in ADR-009.
+pre: Owner has set a budget; staging or production running for 30 days.
+- Read the provider's billing page for the period :: - :: Total at or below the budget; usage alerts configured
+- Check what happens at the limit (sandbox cap, photo storage) :: - :: The demo degrades with a message instead of adding cost
+[OPS-005] Normal | compatibility | - | Browser and device matrix
+obj: Works where users are.
+pre: -
+- Run the smoke set on Chrome, Edge, Firefox, Safari iOS, Chrome Android :: - :: All pass; differences logged
+[OPS-006] Normal | planned,release | Stage 7 | Public page and README checks
+obj: A stranger can find the demo and docs.
+pre: Public deployment.
+- Follow the public link, open demo and documentation links :: - :: No broken links, no secrets or personal data, screenshots current
