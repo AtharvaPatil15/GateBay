@@ -90,6 +90,8 @@ export function GateApp(props: {
   name: string;
   gates: Gate[];
   companies: { id: string; name: string }[];
+  /** The counter as the server saw it when it made the page, so the first screen is already right. */
+  start: { inside: number; bays: number };
   logout: (f: FormData) => Promise<void>;
   /** Demo only: the synthetic photos offered in place of a camera. */
   samples?: { file: string; known: boolean }[];
@@ -106,7 +108,7 @@ export function GateApp(props: {
     typed.length >= 6 && !looksLikeIndianPlate(typed) && (plateLeft || typed.length >= 11);
   const [shown, setShown] = useState<Shown | null>(null);
   const [inside, setInside] = useState<Inside[]>([]);
-  const [count, setCount] = useState<{ inside: number; bays: number } | null>(null);
+  const [count, setCount] = useState(props.start);
   const [online, setOnline] = useState(true);
   const [queued, setQueued] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -304,7 +306,7 @@ export function GateApp(props: {
               n.plate,
               cache.current?.get(n.plate) ?? null,
               await insideWithQueue(n.plate),
-              { buildingInside: count?.inside ?? 0, totalBays: count?.bays ?? 0 },
+              { buildingInside: count.inside, totalBays: count.bays },
             ),
           });
       }
@@ -566,10 +568,10 @@ export function GateApp(props: {
       ) : null}
 
       <section className="gcount" aria-live="polite">
-        <span className="gv">{count?.inside ?? inside.length}</span>
+        <span className="gv">{count.inside}</span>
         <span className="gc">
           {L('inside')}
-          {count && count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
+          {count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
         </span>
       </section>
 
@@ -902,7 +904,8 @@ export function GateApp(props: {
           </button>
         </div>
         {inside.length === 0 ? (
-          <p className="mut">{L('insideEmpty')}</p>
+          // Cars are inside but the list is still on its way: do not say that there are none.
+          <p className="mut">{count.inside === 0 ? L('insideEmpty') : ''}</p>
         ) : (
           <ul>
             {inside.map((i) => (
