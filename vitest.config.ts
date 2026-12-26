@@ -26,6 +26,9 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['{apps,packages}/*/src/**/*.ts'],
+      // Browser-only parts of the guard screen (fetch, canvas, React state). Like the .tsx screens, the browser tests
+      // cover them, not this suite.
+      exclude: ['apps/web/src/app/gate/api.ts', 'apps/web/src/app/gate/useOpenRequest.ts'],
       reporter: ['text-summary', 'json-summary', 'html'],
       thresholds: {
         // Just below what was measured, so coverage cannot slide. Raise them when it grows.

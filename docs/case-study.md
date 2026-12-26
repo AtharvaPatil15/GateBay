@@ -28,7 +28,7 @@ A web app, a worker and a small plate-reader service on one PostgreSQL database.
 
 ## Numbers
 
-743 database and unit tests, 28 browser tests including six attack probes and an accessibility scan (serious and critical violations fail it) of the guard, company and manager screens and the sign-in and demo pages, 409 requests per second with a 55 ms 95th percentile on one machine, a restore that reproduces every row count and every security policy. Plate reading: 94.5 percent on easy and medium synthetic images, 40 percent on hard ones.
+744 database and unit tests, 28 browser tests including six attack probes and an accessibility scan (serious and critical violations fail it) of the guard, company and manager screens and the sign-in and demo pages, 409 requests per second with a 55 ms 95th percentile on one machine, a restore that reproduces every row count and every security policy. Plate reading: 94.5 percent on easy and medium synthetic images, 40 percent on hard ones.
 
 ## What I would do next
 
