@@ -89,6 +89,11 @@ export interface AnonymousApi {
   acceptInvitation(tokenHash: string, passwordHash: string): Promise<string | null>;
   createPasswordReset(email: string, tokenHash: string, expiresAt: Date): Promise<string | null>;
   resetPassword(tokenHash: string, passwordHash: string): Promise<string | null>;
+  /** Whose invitation or reset link this is, or null when it is unknown, used or expired. Does not use it up. */
+  authTokenAccount(
+    tokenHash: string,
+    kind: 'INVITATION' | 'PASSWORD_RESET',
+  ): Promise<{ email: string } | null>;
   otpAttempt(
     challengeId: string,
     codeHash: string,
@@ -291,6 +296,19 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
         { id: string | null }[]
       >`SELECT reset_password(${tokenHash}, ${passwordHash}) AS id`;
       return rows[0]?.id ?? null;
+    },
+    async authTokenAccount(tokenHash, kind) {
+      const rows = await db.$queryRaw<{ user_id: string }[]>`
+        SELECT user_id FROM resolve_auth_token(${tokenHash}, ${kind}::auth_token_kind)
+         WHERE used_at IS NULL AND expires_at > now()`;
+      const id = rows[0]?.user_id;
+      if (!id) return null;
+      // The link says who this is, so their own row is read as them, under the ordinary policy.
+      const [, own] = await db.$transaction([
+        db.$executeRaw`SELECT set_config('app.user_id', ${id}, true)`,
+        db.$queryRaw<{ email: string }[]>`SELECT email FROM "user" WHERE id = ${id}::uuid`,
+      ]);
+      return own[0] ? { email: own[0].email } : null;
     },
     async otpAttempt(challengeId, codeHash) {
       const rows = await db.$queryRaw<{ out_user_id: string | null; out_outcome: OtpOutcome }[]>`

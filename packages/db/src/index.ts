@@ -80,7 +80,12 @@ function extend(base: PrismaClient, ctx: TenantContext) {
 
 /** Create the database handle. Only this module ever constructs the Prisma client (lint-enforced). */
 export function createDb(connectionString: string, opts: { poolMax?: number } = {}): Db {
-  const adapter = new PrismaPg({ connectionString, max: opts.poolMax ?? 10 });
+  const adapter = new PrismaPg({
+    connectionString,
+    max: opts.poolMax ?? 10,
+    // The adapter reads and writes times as UTC, so a server or role with another default would shift every one.
+    options: '-c timezone=UTC',
+  });
   const base = new PrismaClient({ adapter });
   return {
     forContext: (ctx) => extend(base, ctx),
@@ -109,10 +114,14 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
 export { autoCloseStale, recomputeOccupancy, retentionImages } from './worker-jobs';
 export {
   RETENTION,
+  retentionApprovalTokens,
   retentionAudit,
   retentionEvents,
   retentionImports,
   retentionNotifications,
+  retentionRequests,
+  retentionSignIn,
+  retentionSyncIssues,
   retentionVehicles,
   retentionVisitors,
 } from './retention';
