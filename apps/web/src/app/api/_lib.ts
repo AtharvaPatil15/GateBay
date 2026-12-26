@@ -1,10 +1,11 @@
 import 'server-only';
 import { AppError } from '@gatebay/shared';
 import type { AuthContext, Role } from '../../server/auth/types';
+import { readBody } from '../../server/body';
 import { services } from '../../server/container';
 import { currentAuth } from '../../server/session';
 
-const MAX_BODY = 200_000;
+const MAX_BODY = 200_000; // bytes
 
 const json = (body: unknown, status = 200): Response =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -39,35 +40,19 @@ export async function api(
       if (!sameSite(req)) return json({ error: { code: 'forbidden' } }, 403);
       services().auth.checkCsrf(auth, req.headers.get('x-csrf'));
       if (opts.binary) {
-        // An image upload: the raw bytes, with a hard size limit checked before and after reading.
+        // An image upload: the raw bytes, with a hard size limit.
         if (!(req.headers.get('content-type') ?? '').startsWith('image/'))
           return json({ error: { code: 'invalid_image_type' } }, 415);
-        if (Number(req.headers.get('content-length') ?? 0) > opts.binary)
-          return json({ error: { code: 'image_too_large' } }, 413);
-        // Read as a stream with a running count, so a request that hides its size (chunked) is cut off at the limit
-        // instead of being held in memory first.
-        const chunks: Uint8Array[] = [];
-        let total = 0;
-        const reader = req.body?.getReader();
-        if (reader)
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            total += value.length;
-            if (total > opts.binary) {
-              await reader.cancel();
-              return json({ error: { code: 'image_too_large' } }, 413);
-            }
-            chunks.push(value);
-          }
-        return json(await fn(auth, Buffer.concat(chunks)));
+        const bytes = await readBody(req, opts.binary);
+        if (!bytes) return json({ error: { code: 'image_too_large' } }, 413);
+        return json(await fn(auth, bytes));
       }
       if (!(req.headers.get('content-type') ?? '').startsWith('application/json'))
         return json({ error: { code: 'invalid' } }, 415);
-      const text = await req.text();
-      if (text.length > MAX_BODY) return json({ error: { code: 'too_large' } }, 413);
+      const bytes = await readBody(req, MAX_BODY);
+      if (!bytes) return json({ error: { code: 'too_large' } }, 413);
       try {
-        body = JSON.parse(text);
+        body = JSON.parse(bytes.toString('utf8'));
       } catch {
         return json({ error: { code: 'invalid' } }, 400);
       }

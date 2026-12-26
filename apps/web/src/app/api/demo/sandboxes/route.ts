@@ -1,4 +1,5 @@
 import { AppError } from '@gatebay/shared';
+import { readBody } from '../../../../server/body';
 import { services } from '../../../../server/container';
 import { clientIp, setSessionCookie } from '../../../../server/session';
 
@@ -23,25 +24,9 @@ export async function POST(req: Request): Promise<Response> {
     if (!sameOrigin) return reply({ error: { code: 'forbidden' } }, 403);
     if (!(req.headers.get('content-type') ?? '').startsWith('application/json'))
       return reply({ error: { code: 'invalid' } }, 415);
-    if (Number(req.headers.get('content-length') ?? 0) > 2000)
-      return reply({ error: { code: 'too_large' } }, 413);
-    // Read as a stream with a running count so a body that hides its length is cut off at the limit.
-    const reader = req.body?.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    if (reader)
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.length;
-        if (total > 2000) {
-          await reader.cancel();
-          return reply({ error: { code: 'too_large' } }, 413);
-        }
-        chunks.push(value);
-      }
-    const text = Buffer.concat(chunks).toString('utf8');
-    const parsed: unknown = JSON.parse(text);
+    const bytes = await readBody(req, 2000);
+    if (!bytes) return reply({ error: { code: 'too_large' } }, 413);
+    const parsed: unknown = JSON.parse(bytes.toString('utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
       return reply({ error: { code: 'invalid' } }, 400);
     const b = parsed as { challenge?: unknown; nonce?: unknown; invite?: unknown };
