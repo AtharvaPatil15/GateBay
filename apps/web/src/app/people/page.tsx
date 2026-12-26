@@ -7,6 +7,7 @@ import { Shell } from '../_ui/Shell';
 import { q1 } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'People' };
 
 const ROLE: Record<string, string> = {
   building_manager: 'Building manager',
@@ -82,22 +83,36 @@ export default async function People({
                       </td>
                       <td>
                         {self ? null : (
-                          <form action={setStatusAction}>
-                            <input type="hidden" name="csrf" value={auth.csrf} />
-                            <input type="hidden" name="userId" value={p.userId} />
-                            <input
-                              type="hidden"
-                              name="status"
-                              value={p.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED'}
-                            />
-                            <button className="btn" type="submit">
-                              {p.status === 'DISABLED'
-                                ? 'Enable'
-                                : p.status === 'INVITED'
-                                  ? 'Cancel invite'
-                                  : 'Disable'}
-                            </button>
-                          </form>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                            {p.status === 'INVITED' && !auth.sandbox ? (
+                              <form action={inviteAction}>
+                                <input type="hidden" name="csrf" value={auth.csrf} />
+                                <input type="hidden" name="name" value={p.name} />
+                                <input type="hidden" name="email" value={p.email} />
+                                <input type="hidden" name="role" value={p.role} />
+                                <input type="hidden" name="companyId" value={p.companyId ?? ''} />
+                                <button className="btn" type="submit">
+                                  Send again
+                                </button>
+                              </form>
+                            ) : null}
+                            <form action={setStatusAction}>
+                              <input type="hidden" name="csrf" value={auth.csrf} />
+                              <input type="hidden" name="userId" value={p.userId} />
+                              <input
+                                type="hidden"
+                                name="status"
+                                value={p.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED'}
+                              />
+                              <button className="btn" type="submit">
+                                {p.status === 'DISABLED'
+                                  ? 'Enable'
+                                  : p.status === 'INVITED'
+                                    ? 'Cancel invite'
+                                    : 'Disable'}
+                              </button>
+                            </form>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -169,8 +184,9 @@ export default async function People({
               </form>
               <p className="mut" style={{ marginTop: 8 }}>
                 {auth.sandbox ? 'Invitations are switched off in the demo. ' : ''}
-                The person gets a link that works once for 7 days. Roles cannot be changed
-                afterwards: disable the person and invite them again.
+                The person gets a link that works once for 7 days. If it expired or was cancelled,
+                invite them again: the new link replaces the old one. To change a role, disable the
+                person and invite them again with the new role.
               </p>
             </div>
           </details>

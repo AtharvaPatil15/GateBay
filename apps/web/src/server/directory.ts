@@ -14,6 +14,7 @@ export class DirectoryService {
         where: { building_id: buildingId },
         select: {
           role: true,
+          company_id: true,
           company: { select: { name: true } },
           user: { select: { id: true, display_name: true, email: true, status: true } },
         },
@@ -26,6 +27,7 @@ export class DirectoryService {
         email: m.user.email,
         status: m.user.status,
         role: m.role,
+        companyId: m.company_id,
         company: m.company?.name ?? null,
       }));
     });
