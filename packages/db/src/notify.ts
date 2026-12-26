@@ -4,11 +4,12 @@ import type { Db, Tx } from './index';
 /**
  * Notifications (FR-29, FR-30). One row per message per channel; a sender never touches the network here. Adapters
  * are fakes in dev and demo (HANDOFF rule 6): nothing is sent, the row says so.
+ *
+ * Rows are written only by two database functions (known issue 32). They get ids and the finished text, and decide
+ * themselves who may be told, at which address, and when.
  */
 export interface Recipient {
   userId: string;
-  email: string;
-  phone: string | null;
   /** The raw approval token for this person's link. Only its hash is in the database. */
   token: string;
 }
@@ -16,13 +17,12 @@ export interface Recipient {
 const body = (r: Rendered) => `${r.subject}\n\n${r.text}`;
 
 /**
- * Queues the messages for one request: an inbox entry and an email now, and an SMS after `smsDelayMinutes` (at once
+ * Queues the messages for one request: an inbox entry and an email now, and an SMS after the building's delay (at once
  * for an escalation). An email that fails for good moves the SMS up (see dispatchDue).
  */
 export async function queueRequestMessages(
   tx: Tx,
   a: {
-    buildingId: string;
     requestId: string;
     plate: string;
     company: string;
@@ -30,12 +30,9 @@ export async function queueRequestMessages(
     purpose: string | null;
     appUrl: string;
     kind: 'new' | 'escalated';
-    smsDelayMinutes: number;
     recipients: Recipient[];
   },
 ): Promise<void> {
-  const delay = a.kind === 'new' ? a.smsDelayMinutes : 0;
-  const template = `request.${a.kind}`;
   for (const r of a.recipients) {
     const link = `${a.appUrl.replace(/\/$/, '')}/r/${r.token}`;
     const msg = requestMessage(a.kind, {
@@ -49,20 +46,15 @@ export async function queueRequestMessages(
       subject: msg.subject,
       text: `${a.plate} for ${a.company}.${a.purpose ? ` ${a.purpose}.` : ''} Open Requests to answer.`,
     };
-    await tx.$executeRaw`
-      INSERT INTO notification (building_id, access_request_id, user_id, channel, template, body_rendered, status, sent_at)
-      VALUES (${a.buildingId}::uuid, ${a.requestId}::uuid, ${r.userId}::uuid, 'INBOX', ${template}, ${body(inbox)}, 'SENT', now())`;
-    await tx.$executeRaw`
-      INSERT INTO notification (building_id, access_request_id, user_id, channel, recipient_address, template, body_rendered)
-      VALUES (${a.buildingId}::uuid, ${a.requestId}::uuid, ${r.userId}::uuid, 'EMAIL', ${r.email}, ${template}, ${body(msg)})`;
-    if (r.phone) {
-      const sms = smsText(msg, link);
-      await tx.$executeRaw`
-        INSERT INTO notification (building_id, access_request_id, user_id, channel, recipient_address, template, body_rendered, send_after)
-        VALUES (${a.buildingId}::uuid, ${a.requestId}::uuid, ${r.userId}::uuid, 'SMS', ${r.phone}, ${template}, ${sms},
-                now() + make_interval(mins => ${delay}::int))`;
-    }
+    await tx.$queryRaw`
+      SELECT queue_request_message(${a.requestId}::uuid, ${r.userId}::uuid, ${`request.${a.kind}`}, ${body(inbox)},
+                                   ${body(msg)}, ${smsText(msg, link)}) AS n`;
   }
+}
+
+/** Queues the visitor's link to the email address and phone number stored on the pass, if there are any. */
+export async function queuePassMessage(tx: Tx, passId: string, msg: Rendered, sms: string) {
+  await tx.$queryRaw`SELECT queue_pass_message(${passId}::uuid, ${body(msg)}, ${sms}) AS n`;
 }
 
 export interface Transport {
@@ -122,7 +114,8 @@ async function claimDue(
   const send = due.filter((n) => !stale(n));
   const cancel = due.filter(stale).map((n) => n.id);
   if (cancel.length > 0)
-    await tx.$executeRaw`UPDATE notification SET status = 'CANCELLED' WHERE id = ANY(${cancel}::uuid[])`;
+    await tx.$executeRaw`UPDATE notification SET status = 'CANCELLED', closed_at = ${now}::timestamptz
+                          WHERE id = ANY(${cancel}::uuid[])`;
   if (send.length > 0)
     await tx.$executeRaw`
       UPDATE notification SET claimed_until = ${new Date(now.getTime() + CLAIM_MS)}::timestamptz
@@ -186,12 +179,17 @@ export async function dispatchDue(
 
 async function recordResult(tx: Tx, n: Due, r: SendResult, at: Date): Promise<void> {
   if (r.ok) {
+    // A message that really went out holds a working answer link that nobody needs here any more, so the text goes in
+    // the same step (known issue 28). The demo sends nothing and shows the text in its outbox, so there it stays.
+    const status = r.status ?? 'SENT';
     await tx.$executeRaw`
-      UPDATE notification SET status = ${r.status ?? 'SENT'}::notification_status, provider_id = ${r.providerId ?? null},
+      UPDATE notification SET status = ${status}::notification_status, provider_id = ${r.providerId ?? null},
+             body_rendered = CASE WHEN ${status} = 'SENT' THEN NULL ELSE body_rendered END,
              sent_at = ${at}::timestamptz, claimed_until = NULL WHERE id = ${n.id}::uuid`;
     return;
   }
-  await tx.$executeRaw`UPDATE notification SET status = 'FAILED', claimed_until = NULL WHERE id = ${n.id}::uuid`;
+  await tx.$executeRaw`UPDATE notification SET status = 'FAILED', closed_at = ${at}::timestamptz,
+                                 claimed_until = NULL WHERE id = ${n.id}::uuid`;
   if (n.channel === 'EMAIL' && n.access_request_id && n.user_id)
     await tx.$executeRaw`
       UPDATE notification SET send_after = ${at}::timestamptz
@@ -235,7 +233,6 @@ export async function escalateAndExpire(
         purpose: string | null;
         company_name: string;
         building_name: string;
-        sms_after: number;
         hard_deadline_at: Date;
       }[]
     >`
@@ -244,14 +241,12 @@ export async function escalateAndExpire(
          WHERE status = 'PENDING' AND deadline_at <= ${now}::timestamptz AND hard_deadline_at > ${now}::timestamptz
         RETURNING id, building_id, company_id, plate_norm, purpose, hard_deadline_at)
       SELECT up.id, up.building_id, up.plate_norm, up.purpose, c.name AS company_name, b.name AS building_name,
-             b.sms_after_minutes AS sms_after, up.hard_deadline_at
+             up.hard_deadline_at
         FROM up JOIN company c ON c.id = up.company_id AND c.building_id = up.building_id
         JOIN building b ON b.id = up.building_id`;
     for (const r of esc) {
-      const managers = await tx.$queryRaw<
-        { id: string; email: string; phone_e164: string | null }[]
-      >`
-        SELECT u.id, u.email, u.phone_e164 FROM membership m JOIN "user" u ON u.id = m.user_id
+      const managers = await tx.$queryRaw<{ id: string }[]>`
+        SELECT u.id FROM membership m JOIN "user" u ON u.id = m.user_id
          WHERE m.building_id = ${r.building_id}::uuid AND m.role = 'building_manager' AND u.status = 'ACTIVE'`;
       const recipients = [];
       for (const m of managers) {
@@ -260,10 +255,9 @@ export async function escalateAndExpire(
           INSERT INTO approval_token (building_id, access_request_id, recipient_user_id, token_hash, channel, expires_at)
           VALUES (${r.building_id}::uuid, ${r.id}::uuid, ${m.id}::uuid, ${hashToken(token)}, 'EMAIL',
                   ${r.hard_deadline_at}::timestamptz + interval '1 hour')`;
-        recipients.push({ userId: m.id, email: m.email, phone: m.phone_e164, token });
+        recipients.push({ userId: m.id, token });
       }
       await queueRequestMessages(tx, {
-        buildingId: r.building_id,
         requestId: r.id,
         plate: r.plate_norm,
         company: r.company_name,
@@ -271,7 +265,6 @@ export async function escalateAndExpire(
         purpose: r.purpose,
         appUrl,
         kind: 'escalated',
-        smsDelayMinutes: r.sms_after,
         recipients,
       });
       await tx.$executeRaw`

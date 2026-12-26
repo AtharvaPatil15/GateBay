@@ -29,11 +29,16 @@ const notes = async (id: string) =>
     )
   ).rows;
 
+/** The addresses come from the person's own row, never from the caller. */
 async function queue(requestId: string, o: { phone?: string | null; email?: string } = {}) {
   const token = newToken();
+  await admin.query(`UPDATE "user" SET email = $2, phone_e164 = $3 WHERE id = $1`, [
+    ID.adminA1,
+    o.email ?? 'a1@example.com',
+    o.phone === undefined ? '+910000000001' : o.phone,
+  ]);
   await db.withContext({ role: 'worker' }, (tx) =>
     queueRequestMessages(tx, {
-      buildingId: ID.buildingA,
       requestId,
       plate: 'MH12NT0001',
       company: 'Fixture Co',
@@ -41,15 +46,7 @@ async function queue(requestId: string, o: { phone?: string | null; email?: stri
       purpose: 'delivery',
       appUrl: 'http://localhost:3000',
       kind: 'new',
-      smsDelayMinutes: 2,
-      recipients: [
-        {
-          userId: ID.adminA1,
-          email: o.email ?? 'a1@example.com',
-          phone: o.phone === undefined ? '+910000000001' : o.phone,
-          token,
-        },
-      ],
+      recipients: [{ userId: ID.adminA1, token }],
     }),
   );
   return token;
@@ -128,6 +125,54 @@ describe('delivery', () => {
     // The SMS was due a couple of minutes later; the failure made it due now, so the next pass sends it.
     await dispatchDue(db, undefined, new Date());
     expect((await notes(id)).filter((x) => x.channel === 'SMS')[0].status).toBe('SUPPRESSED_DEMO');
+  });
+
+  it('a message that was really sent keeps no text, and so no answer link (known issue 28)', async () => {
+    const id = await newRequest('MH12NT0014');
+    const token = await queue(id);
+    const real = { send: async () => ({ ok: true, providerId: 'p-1' }) };
+    await dispatchDue(db, real, new Date(Date.now() + 3 * MIN));
+    const n = await notes(id);
+    for (const channel of ['EMAIL', 'SMS'])
+      expect(n.find((x) => x.channel === channel)).toMatchObject({
+        status: 'SENT',
+        body_rendered: null,
+      });
+    // The inbox entry is what the person reads in the console. It never held the link.
+    const inbox = n.find((x) => x.channel === 'INBOX').body_rendered as string;
+    expect(inbox).toContain('MH12NT0001');
+    expect(inbox).not.toContain(token);
+  });
+
+  it('a demo message keeps its text for the outbox', async () => {
+    const id = await newRequest('MH12NT0015');
+    const token = await queue(id);
+    await dispatchDue(db);
+    const email = (await notes(id)).find((x) => x.channel === 'EMAIL');
+    expect(email.status).toBe('SUPPRESSED_DEMO');
+    expect(email.body_rendered).toContain(token);
+  });
+
+  it('a failed or cancelled message records when', async () => {
+    const failed = await newRequest('MH12NT0016');
+    await queue(failed, { email: 'bounce@example.com' });
+    const answered = await newRequest('MH12NT0017');
+    await queue(answered);
+    await admin.query(`UPDATE access_request SET status='APPROVED' WHERE id=$1`, [answered]);
+    await dispatchDue(db, undefined, new Date(Date.now() + 3 * MIN));
+    const closed = async (id: string) =>
+      (
+        await admin.query(
+          `SELECT channel, status FROM notification
+            WHERE access_request_id=$1 AND closed_at IS NOT NULL ORDER BY channel::text`,
+          [id],
+        )
+      ).rows;
+    expect(await closed(failed)).toEqual([{ channel: 'EMAIL', status: 'FAILED' }]);
+    expect(await closed(answered)).toEqual([
+      { channel: 'EMAIL', status: 'CANCELLED' },
+      { channel: 'SMS', status: 'CANCELLED' },
+    ]);
   });
 
   it('two workers do not send the same message twice', async () => {

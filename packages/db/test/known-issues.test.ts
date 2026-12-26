@@ -41,14 +41,19 @@ describe('known issue 16: membership changes leave an audit row', () => {
       ])
       .then((r) => r.rows);
 
-  it('records who moved a company admin, even through direct SQL', async () => {
+  it('records who moved a company admin; direct SQL cannot do it at all', async () => {
     await inContext(app, mgrA, async (c) => {
       expect(
         await tryStmt(c, `UPDATE membership SET company_id=$1 WHERE user_id=$2`, [
           ID.companyA2,
           ID.adminA1,
         ]),
-      ).toBe(1);
+      ).toBe('denied');
+      await c.query(`SELECT change_membership($1,'company_admin',$2,'company_admin',$3)`, [
+        ID.adminA1,
+        ID.companyA1,
+        ID.companyA2,
+      ]);
       const r = await rows(c, 'membership.changed');
       expect(r).toHaveLength(1);
       expect(r[0].actor_id).toBe(ID.mgrA);
@@ -68,6 +73,30 @@ describe('known issue 16: membership changes leave an audit row', () => {
 });
 
 describe('known issue 32: the web role may only mark a notification read', () => {
+  it('cannot create one for anybody, not even in its own building', async () => {
+    for (const ctx of [
+      mgrA,
+      { userId: ID.guardA, buildingId: ID.buildingA, role: 'guard' },
+      {
+        userId: ID.adminA1,
+        buildingId: ID.buildingA,
+        companyId: ID.companyA1,
+        role: 'company_admin',
+      },
+    ])
+      await inContext(app, ctx, async (c) => {
+        expect(
+          await tryStmt(
+            c,
+            `INSERT INTO notification (building_id, channel, recipient_address, template, body_rendered)
+             VALUES ($1,'EMAIL','anyone@example.com','x','text')`,
+            [ID.buildingA],
+          ),
+        ).toBe('denied');
+        expect(await tryStmt(c, `DELETE FROM notification`)).toBe('denied');
+      });
+  });
+
   it('cannot rewrite the text, address or status of a notification', async () => {
     const n = (
       await admin.query(

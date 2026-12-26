@@ -129,6 +129,8 @@ model building {
   approval_window_minutes Int                   @default(180)
   photo_retention_days   Int                    @default(30)
   event_retention_months Int                    @default(12)
+  pass_default_hours     Int                    @default(4)
+  pass_default_entries   Int                    @default(1)
   notify_channels        notification_channel[] @default([INBOX, EMAIL, SMS])
   created_at             DateTime               @default(now()) @db.Timestamptz(6)
   updated_at             DateTime               @default(now()) @db.Timestamptz(6)
@@ -320,6 +322,7 @@ model notification {
   created_at        DateTime             @default(now()) @db.Timestamptz(6)
   updated_at        DateTime             @default(now()) @db.Timestamptz(6)
   claimed_until     DateTime?            @db.Timestamptz(6)
+  closed_at         DateTime?            @db.Timestamptz(6)
   access_request    access_request?      @relation(fields: [access_request_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
   building          building             @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   user              user?                @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -610,6 +613,7 @@ enum notification_status {
   DELIVERED
   FAILED
   SUPPRESSED_DEMO
+  CANCELLED
 }
 
 enum pass_status {
