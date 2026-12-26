@@ -1,4 +1,5 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { addGateAction, renameGateAction, saveSettingsAction } from '../actions';
 import { Flash } from '../_ui/Flash';
@@ -14,8 +15,12 @@ export default async function Settings({
 }) {
   const auth = await requireAuth(['building_manager']);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
+  const typed = notice?.form === 'rules' ? notice.values : undefined;
   const { building } = services();
   const [s, gates] = await Promise.all([building.getSettings(auth), building.listGates(auth)]);
+  const gateTyped = notice?.form === 'gate' ? notice.values : undefined;
+  const kept = <T,>(name: string, saved: T): T | string => typed?.[name] ?? saved;
   const num = (
     id: string,
     label: string,
@@ -34,7 +39,7 @@ export default async function Settings({
         type="number"
         min={min}
         max={max}
-        defaultValue={value}
+        defaultValue={kept(name, value)}
         required
       />
       {hint ? <span className="hint">{hint}</span> : null}
@@ -42,10 +47,10 @@ export default async function Settings({
   );
   return (
     <Shell auth={auth} current="settings" title="Settings" sub="Rules for this building">
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <div className="page">
         <section aria-label="Building rules">
-          <form action={saveSettingsAction}>
+          <form action={saveSettingsAction} key={typed ? notice!.nonce : 'saved'}>
             <input type="hidden" name="csrf" value={auth.csrf} />
             <div className="row cols">
               {num(
@@ -59,7 +64,12 @@ export default async function Settings({
               )}
               <div className="field">
                 <label htmlFor="s-quota">When a limit is reached</label>
-                <select id="s-quota" className="in" name="quotaMode" defaultValue={s.quotaMode}>
+                <select
+                  id="s-quota"
+                  className="in"
+                  name="quotaMode"
+                  defaultValue={kept('quotaMode', s.quotaMode)}
+                >
                   <option value="WARN">Let the vehicle in and flag it</option>
                   <option value="BLOCK">Ask the guard to stop it</option>
                 </select>
@@ -70,7 +80,7 @@ export default async function Settings({
                   id="s-unknown"
                   className="in"
                   name="unknownPolicy"
-                  defaultValue={s.unknownPolicy}
+                  defaultValue={kept('unknownPolicy', s.unknownPolicy)}
                 >
                   <option value="REQUIRE_APPROVAL">Need approval from the company</option>
                   <option value="ADMIT_AND_FLAG">Let in and flag</option>
@@ -179,14 +189,21 @@ export default async function Settings({
               </tbody>
             </table>
           </div>
-          <details className="add">
+          <details className="add" open={gateTyped !== undefined}>
             <summary>Add a gate</summary>
             <form className="body" action={addGateAction}>
               <input type="hidden" name="csrf" value={auth.csrf} />
               <div className="row">
                 <div className="field">
                   <label htmlFor="g-name">Name</label>
-                  <input id="g-name" className="in" name="name" required maxLength={60} />
+                  <input
+                    id="g-name"
+                    className="in"
+                    name="name"
+                    required
+                    maxLength={60}
+                    defaultValue={gateTyped?.name}
+                  />
                 </div>
                 <button className="btn primary" type="submit">
                   Add gate

@@ -1,4 +1,5 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { createPassAction, revokePassAction } from '../actions';
 import { Flash } from '../_ui/Flash';
@@ -27,13 +28,16 @@ export default async function Passes({
 }) {
   const auth = await requireAuth(['building_manager', 'company_admin']);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
+  const typed = notice?.form === 'pass' ? notice.values : undefined;
   const { passes, fleet } = services();
   const [list, companies] = await Promise.all([
     passes.list(auth),
     auth.role === 'building_manager' ? fleet.listCompanies(auth) : Promise.resolve([]),
   ]);
-  const featured = list.find((p) => p.id === (q1(q.shown) ?? q1(q.existing)));
-  const existing = q1(q.existing) !== undefined;
+  const { timeZone } = await services().directory.me(auth);
+  const featured = list.find((p) => p.id === notice?.ref);
+  const existing = notice?.ok === 'existing';
 
   return (
     <Shell
@@ -42,7 +46,7 @@ export default async function Passes({
       title="Visitor passes"
       sub="A pass admits one visitor vehicle through the gate with a link, a QR and a six-digit code"
     >
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      {notice?.ref ? null : <Flash notice={notice} />}
       <div className="page">
         {featured ? (
           <section aria-label="Pass details" className="msg ok">
@@ -64,15 +68,21 @@ export default async function Passes({
         ) : null}
 
         <section aria-label="New pass">
-          <details className="add" open={list.length === 0}>
+          <details className="add" open={list.length === 0 || typed !== undefined}>
             <summary>New pass</summary>
-            <form className="body" action={createPassAction}>
+            <form className="body" action={createPassAction} key={typed ? notice!.nonce : 'blank'}>
               <input type="hidden" name="csrf" value={auth.csrf} />
               <div className="row cols">
                 {auth.role === 'building_manager' ? (
                   <div className="field">
                     <label htmlFor="p-company">Company</label>
-                    <select id="p-company" className="in" name="companyId" required>
+                    <select
+                      id="p-company"
+                      className="in"
+                      name="companyId"
+                      required
+                      defaultValue={typed?.companyId}
+                    >
                       {companies.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
@@ -83,7 +93,14 @@ export default async function Passes({
                 ) : null}
                 <div className="field">
                   <label htmlFor="p-name">Visitor name</label>
-                  <input id="p-name" className="in" name="visitorName" required maxLength={60} />
+                  <input
+                    id="p-name"
+                    className="in"
+                    name="visitorName"
+                    required
+                    maxLength={60}
+                    defaultValue={typed?.visitorName}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="p-plate">Plate (optional)</label>
@@ -91,6 +108,7 @@ export default async function Passes({
                     id="p-plate"
                     className="in mono"
                     name="plate"
+                    defaultValue={typed?.plate}
                     maxLength={20}
                     autoComplete="off"
                   />
@@ -99,11 +117,24 @@ export default async function Passes({
               <div className="row cols">
                 <div className="field">
                   <label htmlFor="p-email">Email (optional)</label>
-                  <input id="p-email" className="in" name="email" type="email" maxLength={120} />
+                  <input
+                    id="p-email"
+                    className="in"
+                    name="email"
+                    type="email"
+                    maxLength={120}
+                    defaultValue={typed?.email}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="p-phone">Phone (optional)</label>
-                  <input id="p-phone" className="in" name="phone" maxLength={20} />
+                  <input
+                    id="p-phone"
+                    className="in"
+                    name="phone"
+                    maxLength={20}
+                    defaultValue={typed?.phone}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="p-hours">Valid for (hours)</label>
@@ -114,7 +145,7 @@ export default async function Passes({
                     type="number"
                     min={1}
                     max={72}
-                    defaultValue={4}
+                    defaultValue={typed?.hours ?? 4}
                   />
                 </div>
                 <div className="field">
@@ -126,14 +157,19 @@ export default async function Passes({
                     type="number"
                     min={1}
                     max={50}
-                    defaultValue={1}
+                    defaultValue={typed?.maxEntries ?? 1}
                   />
                 </div>
               </div>
               <div className="row">
                 <label>
-                  <input type="checkbox" name="forceNew" value="1" /> Make a new pass even if one
-                  exists
+                  <input
+                    type="checkbox"
+                    name="forceNew"
+                    value="1"
+                    defaultChecked={typed?.forceNew === '1'}
+                  />{' '}
+                  Make a new pass even if one exists
                 </label>
                 <button className="btn primary" type="submit">
                   Create pass
@@ -176,7 +212,7 @@ export default async function Passes({
                       <td className="mono">
                         {p.plate ? showPlate(p.plate) : <span className="mut">Any</span>}
                       </td>
-                      <td className="mono mut">{dateTimeText(p.validTo)}</td>
+                      <td className="mono mut">{dateTimeText(p.validTo, timeZone)}</td>
                       <td className="mono">
                         {p.entriesUsed} of {p.maxEntries}
                       </td>

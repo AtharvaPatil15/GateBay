@@ -1,10 +1,11 @@
 import Link from 'next/link';
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
-import { addVehicleAction, deactivateVehicleAction } from '../actions';
+import { addVehicleAction, deactivateVehicleAction, editVehicleAction } from '../actions';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
-import { TYPE_LABEL, dateText, q1, showPlate } from '../_ui/format';
+import { TYPE_LABEL, q1, showPlate } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,14 +16,23 @@ export default async function Vehicles({
 }) {
   const auth = await requireAuth(['building_manager', 'company_admin']);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
+  const typed = notice?.form === 'add' ? notice.values : undefined;
   const { fleet } = services();
-  const search = q1(q.q) ?? '';
+  const search = (q1(q.q) ?? '').replaceAll('\u0000', '\uFFFD');
   const page = Math.min(Math.max(Math.trunc(Number(q1(q.page))) || 1, 1), 100_000);
   const inactive = q1(q.inactive) === '1';
   const [list, companies] = await Promise.all([
     fleet.listVehicles(auth, { search, page, includeInactive: inactive }),
     fleet.listCompanies(auth),
   ]);
+  const editing = await fleet.getVehicle(auth, q1(q.edit) ?? '');
+  const edited = notice?.form === 'edit' ? notice.values : undefined;
+  const here = new URLSearchParams({
+    ...(search ? { q: search } : {}),
+    ...(inactive ? { inactive: '1' } : {}),
+    page: String(page),
+  }).toString();
   const manager = auth.role === 'building_manager';
   const pages = Math.max(Math.ceil(list.total / list.pageSize), 1);
   const href = (p: number) =>
@@ -35,7 +45,7 @@ export default async function Vehicles({
       title="Vehicles"
       sub={`${list.total} ${inactive ? 'in total' : 'active'}`}
     >
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <form className="searchbar" action="/vehicles" role="search">
         <input
           className="in"
@@ -55,6 +65,63 @@ export default async function Vehicles({
       </form>
 
       <div className="page">
+        {editing ? (
+          <section aria-label="Edit a vehicle">
+            <div className="sh">
+              <h2>Edit {showPlate(editing.plate)}</h2>
+              <Link className="link" href={`/vehicles?${here}`}>
+                Cancel
+              </Link>
+            </div>
+            <form
+              action={editVehicleAction}
+              className="row"
+              key={edited ? notice!.nonce : editing.id}
+            >
+              <input type="hidden" name="csrf" value={auth.csrf} />
+              <input type="hidden" name="id" value={editing.id} />
+              <input type="hidden" name="list" value={here} />
+              <div className="field">
+                <label htmlFor="e-owner">Owner</label>
+                <input
+                  className="in"
+                  id="e-owner"
+                  name="ownerName"
+                  maxLength={80}
+                  defaultValue={edited?.ownerName ?? editing.ownerName ?? ''}
+                />
+              </div>
+              <div className="field sm">
+                <label htmlFor="e-type">Type</label>
+                <select
+                  className="in"
+                  id="e-type"
+                  name="vehicleType"
+                  defaultValue={edited?.vehicleType ?? editing.vehicleType}
+                >
+                  {Object.entries(TYPE_LABEL).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field sm">
+                <label htmlFor="e-until">Valid until</label>
+                <input
+                  className="in"
+                  id="e-until"
+                  name="validUntil"
+                  type="date"
+                  defaultValue={edited?.validUntil ?? editing.validUntil ?? ''}
+                />
+              </div>
+              <button className="btn primary wide" type="submit">
+                Save vehicle
+              </button>
+            </form>
+          </section>
+        ) : null}
         <section aria-label="Registered vehicles">
           {list.rows.length === 0 ? (
             <p className="empty">No vehicles match.</p>
@@ -67,7 +134,7 @@ export default async function Vehicles({
                   <col style={{ width: 112 }} />
                   <col style={{ width: 160 }} />
                   <col style={{ width: 112 }} />
-                  <col style={{ width: 112 }} />
+                  <col style={{ width: 232 }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -96,9 +163,17 @@ export default async function Vehicles({
                       <td className="mut tip" tabIndex={0} data-tip={v.company.name}>
                         <span className="c">{v.company.name}</span>
                       </td>
-                      <td className="mono mut">{dateText(v.validUntil)}</td>
+                      <td className="mono mut">{v.validUntil}</td>
                       <td>
-                        <form action={deactivateVehicleAction}>
+                        <Link
+                          className="btn quiet"
+                          href={`/vehicles?${here}&edit=${v.id}`}
+                          aria-label={`Edit ${showPlate(v.plate)}`}
+                        >
+                          Edit
+                        </Link>
+                        <form action={deactivateVehicleAction} className="inl">
+                          <input type="hidden" name="list" value={here} />
                           <input type="hidden" name="csrf" value={auth.csrf} />
                           <input type="hidden" name="id" value={v.id} />
                           <input type="hidden" name="active" value={v.active ? '0' : '1'} />
@@ -125,22 +200,40 @@ export default async function Vehicles({
         </section>
 
         <section aria-label="Add a vehicle">
-          <details className="add">
+          <details className="add" open={typed !== undefined}>
             <summary>Add a vehicle</summary>
             <div className="body">
-              <form action={addVehicleAction} className="row">
+              <form action={addVehicleAction} className="row" key={typed ? notice!.nonce : 'blank'}>
                 <input type="hidden" name="csrf" value={auth.csrf} />
                 <div className="field">
                   <label htmlFor="plate">Plate</label>
-                  <input className="in mono" id="plate" name="plate" required maxLength={20} />
+                  <input
+                    className="in mono"
+                    id="plate"
+                    name="plate"
+                    required
+                    maxLength={20}
+                    defaultValue={typed?.plate}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="ownerName">Owner</label>
-                  <input className="in" id="ownerName" name="ownerName" maxLength={80} />
+                  <input
+                    className="in"
+                    id="ownerName"
+                    name="ownerName"
+                    maxLength={80}
+                    defaultValue={typed?.ownerName}
+                  />
                 </div>
                 <div className="field sm">
                   <label htmlFor="vehicleType">Type</label>
-                  <select className="in" id="vehicleType" name="vehicleType" defaultValue="CAR">
+                  <select
+                    className="in"
+                    id="vehicleType"
+                    name="vehicleType"
+                    defaultValue={typed?.vehicleType ?? 'CAR'}
+                  >
                     <option value="CAR">Car</option>
                     <option value="TWO_WHEELER">Two wheeler</option>
                     <option value="OTHER">Other</option>
@@ -149,7 +242,13 @@ export default async function Vehicles({
                 {manager ? (
                   <div className="field">
                     <label htmlFor="companyId">Company</label>
-                    <select className="in" id="companyId" name="companyId" required defaultValue="">
+                    <select
+                      className="in"
+                      id="companyId"
+                      name="companyId"
+                      required
+                      defaultValue={typed?.companyId ?? ''}
+                    >
                       <option value="" disabled>
                         Choose
                       </option>
@@ -163,7 +262,13 @@ export default async function Vehicles({
                 ) : null}
                 <div className="field sm">
                   <label htmlFor="validUntil">Valid until</label>
-                  <input className="in" id="validUntil" name="validUntil" type="date" />
+                  <input
+                    className="in"
+                    id="validUntil"
+                    name="validUntil"
+                    type="date"
+                    defaultValue={typed?.validUntil}
+                  />
                 </div>
                 <button className="btn primary wide" type="submit">
                   Add vehicle

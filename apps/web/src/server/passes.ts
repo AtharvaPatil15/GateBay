@@ -12,6 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
+import { dateTimeText } from '../app/_ui/format';
 import { MemoryThrottle } from './throttle';
 
 const uuid = z.string().uuid();
@@ -81,7 +82,11 @@ export class PassService {
     if (!auth.buildingId || (auth.role !== 'company_admin' && auth.role !== 'building_manager'))
       throw forbidden();
     const parsed = input.safeParse(raw);
-    if (!parsed.success) throw invalid('invalid_pass');
+    if (!parsed.success)
+      throw invalid(
+        'invalid_pass',
+        parsed.error.issues.map((i) => i.path.join('.')),
+      );
     const p = parsed.data;
     const companyId = auth.role === 'company_admin' ? auth.companyId : (p.companyId ?? null);
     if (!companyId) throw invalid('company_required');
@@ -167,15 +172,16 @@ export class PassService {
           where: { id: companyId },
           select: { name: true },
         }),
-        tx.building.findFirst({ select: { name: true } }),
+        tx.building.findFirst({ select: { name: true, timezone: true } }),
       ]);
+      const zone = building?.timezone ?? 'Asia/Kolkata';
       const msg = passMessage({
         visitor: p.visitorName.split(' ')[0]!,
         company: company?.name ?? 'The company',
         building: building?.name ?? '',
         link,
-        validFrom: from.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
-        validTo: p.validTo.toISOString().slice(0, 16).replace('T', ' ') + ' UTC',
+        validFrom: `${dateTimeText(from, zone)} (${zone})`,
+        validTo: `${dateTimeText(p.validTo, zone)} (${zone})`,
       });
       const text = `${msg.subject}\n\n${msg.text}`;
       if (p.email)

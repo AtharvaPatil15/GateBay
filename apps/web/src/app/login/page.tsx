@@ -2,21 +2,19 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { currentAuth } from '../../server/session';
 import { loginAction } from '../actions';
+import { readNotice } from '../../server/flash';
 import { Flash } from '../_ui/Flash';
 import { Gate } from '../_ui/Gate';
 
 export const dynamic = 'force-dynamic';
 
-export default async function Login({
-  searchParams,
-}: {
-  searchParams: Promise<{ e?: string; ok?: string }>;
-}) {
+export default async function Login({ searchParams }: { searchParams: Promise<{ m?: string }> }) {
   if (await currentAuth()) redirect('/');
   const q = await searchParams;
+  const notice = await readNotice(q.m);
   return (
     <Gate title="Sign in" lead="Gate and parking access for office buildings">
-      <Flash e={q.e} ok={q.ok} />
+      <Flash notice={notice} />
       <form action={loginAction}>
         <div className="field">
           <label htmlFor="email">Email</label>
@@ -26,6 +24,7 @@ export default async function Login({
             name="email"
             type="email"
             autoComplete="username"
+            defaultValue={notice?.values?.email}
             required
           />
         </div>

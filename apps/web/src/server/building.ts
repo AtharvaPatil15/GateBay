@@ -331,8 +331,8 @@ export class BuildingService {
     const since24 = new Date(this.now().getTime() - 24 * 3600_000);
     const overstayBefore = new Date(this.now().getTime() - OVERSTAY_HOURS * 3600_000);
     return this.db.withContext(toTenant(auth), async (tx) => {
-      const [b, bo, companies, occ, inside, flagged24, issues, waiting, recent] = await Promise.all(
-        [
+      const [b, bo, companies, occ, inside, flagged24, issues, waiting, recent, open] =
+        await Promise.all([
           tx.building.findFirst({ select: { name: true, total_bays: true } }),
           tx.building_occupancy.findFirst({ select: { inside_total: true } }),
           tx.company.findMany({
@@ -366,8 +366,18 @@ export class BuildingService {
             orderBy: [{ occurred_at: 'desc' }, { id: 'desc' }],
             take: 8,
           }),
-        ],
-      );
+          tx.access_request.findMany({
+            where: { status: { in: ['PENDING', 'ESCALATED'] } },
+            select: {
+              id: true,
+              plate_norm: true,
+              created_at: true,
+              company: { select: { name: true } },
+            },
+            orderBy: { created_at: 'asc' },
+            take: 20,
+          }),
+        ]);
       return {
         building: {
           name: b?.name ?? '',
@@ -391,6 +401,12 @@ export class BuildingService {
         flaggedLast24h: flagged24,
         openSyncIssues: issues,
         requestsWaiting: waiting,
+        waiting: open.map((r) => ({
+          id: r.id,
+          plate: r.plate_norm,
+          company: r.company.name,
+          since: r.created_at,
+        })),
         recent: recent.map((e) => ({
           id: e.id,
           plate: e.plate_norm,

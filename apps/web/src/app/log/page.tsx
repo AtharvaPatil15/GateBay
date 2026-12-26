@@ -21,6 +21,7 @@ export default async function Log({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const auth = await requireAuth(['building_manager', 'company_admin']);
+  const { timeZone } = await services().directory.me(auth);
   const raw = await searchParams;
   const flat = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, q1(v)]));
   const filter = parseLogFilter(flat);
@@ -123,7 +124,7 @@ export default async function Log({
                     const v = resultView(r.result, r.flagged);
                     return (
                       <tr key={r.id}>
-                        <td className="mono mut">{dateTimeText(r.at)}</td>
+                        <td className="mono mut">{dateTimeText(r.at, timeZone)}</td>
                         <td className="mono">{showPlate(r.plate)}</td>
                         <td className="mut">{r.direction === 'IN' ? 'In' : 'Out'}</td>
                         <td className="mut">

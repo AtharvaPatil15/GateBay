@@ -434,7 +434,8 @@ export class AuthService {
   ): Promise<void> {
     const email = emailSchema.safeParse(a.email);
     const name = z.string().trim().min(1).max(100).safeParse(a.displayName);
-    if (!email.success || !name.success) throw invalid('invalid_invite');
+    if (!email.success || !name.success)
+      throw invalid('invalid_invite', [email.success ? 'displayName' : 'email']);
     if (!auth.buildingId && auth.role !== 'platform_admin') throw forbidden();
     // A person invited from a sandbox would be a real account (no sandbox_id) that outlives the sandbox. Not allowed.
     if (auth.sandbox) throw forbidden('forbidden');

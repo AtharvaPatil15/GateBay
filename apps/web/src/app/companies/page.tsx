@@ -1,4 +1,5 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { addCompanyAction, updateCompanyAction } from '../actions';
 import { Flash } from '../_ui/Flash';
@@ -14,6 +15,8 @@ export default async function Companies({
 }) {
   const auth = await requireAuth(['building_manager']);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
+  const typed = notice?.form === 'add' ? notice.values : undefined;
   const companies = await services().fleet.listCompanies(auth);
   return (
     <Shell
@@ -22,7 +25,7 @@ export default async function Companies({
       title="Companies"
       sub={`${companies.length} in the building`}
     >
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <div className="page">
         <section aria-label="Companies and bay limits">
           <div className="tw">
@@ -48,14 +51,23 @@ export default async function Companies({
               <tbody>
                 {companies.map((c) => (
                   <tr key={c.id}>
-                    <td className="tip l" tabIndex={0} data-tip={c.name}>
-                      <span className="c">{c.name}</span>
+                    <td>
+                      <input
+                        className="in"
+                        form={`company-${c.id}`}
+                        name="name"
+                        defaultValue={c.name}
+                        required
+                        maxLength={80}
+                        aria-label={`Name of ${c.name}`}
+                      />
                     </td>
                     <td className="mono mut">{c.vehicles}</td>
                     <td className="mono mut">{c.inside}</td>
                     <td colSpan={3} style={{ padding: 0 }}>
                       <form
                         action={updateCompanyAction}
+                        id={`company-${c.id}`}
                         style={{
                           display: 'grid',
                           gridTemplateColumns: '104px 136px 112px',
@@ -64,6 +76,7 @@ export default async function Companies({
                       >
                         <input type="hidden" name="csrf" value={auth.csrf} />
                         <input type="hidden" name="id" value={c.id} />
+                        <input type="hidden" name="was" value={c.name} />
                         <input
                           className="in mono"
                           style={{ width: 88 }}
@@ -97,15 +110,25 @@ export default async function Companies({
             </table>
           </div>
         </section>
+        <p className="mut">
+          A bay limit of 0 means every vehicle of that company counts as over the limit.
+        </p>
         <section aria-label="Add a company">
-          <details className="add">
+          <details className="add" open={typed !== undefined}>
             <summary>Add a company</summary>
             <div className="body">
-              <form action={addCompanyAction} className="row">
+              <form action={addCompanyAction} className="row" key={typed ? notice!.nonce : 'blank'}>
                 <input type="hidden" name="csrf" value={auth.csrf} />
                 <div className="field">
                   <label htmlFor="name">Name</label>
-                  <input className="in" id="name" name="name" required maxLength={80} />
+                  <input
+                    className="in"
+                    id="name"
+                    name="name"
+                    required
+                    maxLength={80}
+                    defaultValue={typed?.name}
+                  />
                 </div>
                 <div className="field sm">
                   <label htmlFor="bayLimit">Bay limit</label>
@@ -116,7 +139,7 @@ export default async function Companies({
                     type="number"
                     min={0}
                     required
-                    defaultValue={10}
+                    defaultValue={typed?.bayLimit ?? 10}
                   />
                 </div>
                 <button className="btn primary wide" type="submit">

@@ -1,5 +1,7 @@
 import Link from 'next/link';
 import { services } from '../../../server/container';
+import { readNotice } from '../../../server/flash';
+import { recordedAnswer } from '../../../server/messages';
 import { clientIp } from '../../../server/session';
 import { answerLinkAction } from '../../actions';
 import { Gate } from '../../_ui/Gate';
@@ -8,14 +10,6 @@ import { q1, showPlate } from '../../_ui/format';
 
 export const dynamic = 'force-dynamic';
 
-const DONE: Record<string, PubKey> = {
-  approved: 'approvedDone',
-  declined: 'declinedDone',
-  request_closed: 'linkUsed',
-  token_expired: 'linkExpired',
-  not_found: 'notFound',
-  forbidden: 'forbidden',
-};
 const STATUS: Record<string, PubKey> = {
   APPROVED: 'alreadyApproved',
   DECLINED: 'alreadyDeclined',
@@ -39,30 +33,30 @@ export default async function ApprovalLink({
   const q = await searchParams;
   const lang = pickLang(q1(q.lang));
   const done = q1(q.done);
+  const m = q1(q.m);
+  const notice = await readNotice(m);
   const page = await services().requests.linkPage(token, await clientIp());
+
+  // Success comes from the request itself, never from the address alone (AC-LINK-4).
+  const answered = recordedAnswer(page, done);
+  const refused = page !== null && notice?.e === 'forbidden';
+  const keep = answered ? `&done=${answered}` : refused ? `&m=${encodeURIComponent(m!)}` : '';
 
   const langs = (
     <p className="links" aria-label={pt(lang, 'language')}>
       {PUB_LANGS.map((l) => (
-        <Link
-          key={l}
-          href={`/r/${encodeURIComponent(token)}?lang=${l}${done ? `&done=${done}` : ''}`}
-          lang={l}
-        >
+        <Link key={l} href={`/r/${encodeURIComponent(token)}?lang=${l}${keep}`} lang={l}>
           {PUB_LANG_NAME[l]}
         </Link>
       ))}
     </p>
   );
 
-  if (page && done && DONE[done])
+  if (answered || refused)
     return (
       <Gate title={pt(lang, 'approveTitle')}>
-        <p
-          className={`msg ${done === 'approved' || done === 'declined' ? 'ok' : 'err'}`}
-          role="status"
-        >
-          {pt(lang, DONE[done]!)}
+        <p className={`msg ${answered ? 'ok' : 'err'}`} role="status">
+          {pt(lang, answered ? `${answered}Done` : 'forbidden')}
         </p>
         {langs}
       </Gate>

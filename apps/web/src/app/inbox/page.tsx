@@ -9,6 +9,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function Inbox() {
   const auth = await requireAuth(['building_manager', 'company_admin']);
+  const { timeZone } = await services().directory.me(auth);
   const list = await services().requests.inbox(auth);
   return (
     <Shell auth={auth} current="inbox" title="Inbox" sub="Messages about requests at the gate">
@@ -32,7 +33,7 @@ export default async function Inbox() {
                       <strong style={{ fontWeight: m.read ? 400 : 500 }}>{m.subject}</strong>
                       <div className="mut">{m.text}</div>
                     </td>
-                    <td className="mono mut">{dateTimeText(m.at)}</td>
+                    <td className="mono mut">{dateTimeText(m.at, timeZone)}</td>
                     <td className="c">
                       <Link className="btn quiet" href="/requests">
                         Open requests

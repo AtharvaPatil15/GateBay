@@ -64,6 +64,12 @@ function requireManager(auth: AuthContext): string {
   return auth.buildingId;
 }
 
+/** Company names are unique within a building. */
+function nameTaken(e: unknown): never {
+  if (dbErrorCode(e) === '23505') throw conflict('company_name_in_use');
+  throw e;
+}
+
 export interface CsvRowOk {
   line: number;
   plate: string;
@@ -80,6 +86,8 @@ export interface CsvRowBad {
 /** Pure part of the import: turns the file text into accepted and rejected rows. */
 export function checkCsv(text: string): { accepted: CsvRowOk[]; rejected: CsvRowBad[] } {
   if (new TextEncoder().encode(text).length > CSV_MAX_BYTES) throw invalid('csv_too_large');
+  // A NUL means a binary or UTF-16 file; the database could not store it either.
+  if (text.includes('\u0000')) throw invalid('csv_unreadable');
   let rows: string[][];
   try {
     rows = parseCsv(text, { maxRows: CSV_MAX_ROWS + 1 });
@@ -90,8 +98,10 @@ export function checkCsv(text: string): { accepted: CsvRowOk[]; rejected: CsvRow
   const col = (name: string) => header.indexOf(name);
   const iPlate = col('plate');
   if (iPlate < 0) throw invalid('csv_missing_plate_column');
-  const iOwner = col('owner_name');
-  const iType = col('vehicle_type');
+  // The screen says owner and type; the longer column names are accepted too.
+  const either = (a: string, b: string) => (col(a) >= 0 ? col(a) : col(b));
+  const iOwner = either('owner', 'owner_name');
+  const iType = either('type', 'vehicle_type');
   const iUntil = col('valid_until');
   const accepted: CsvRowOk[] = [];
   const rejected: CsvRowBad[] = [];
@@ -166,24 +176,30 @@ export class FleetService {
   async createCompany(auth: AuthContext, input: { name: string; bayLimit: number }) {
     const buildingId = requireManager(auth);
     const p = companyInput.safeParse(input);
-    if (!p.success) throw invalid('invalid_company');
+    if (!p.success)
+      throw invalid(
+        'invalid_company',
+        p.error.issues.map((i) => i.path.join('.')),
+      );
     plainInSandbox(auth.sandbox, p.data.name, 'invalid_company');
-    return this.db.withContext(toTenant(auth), async (tx) => {
-      const c = await tx.company.create({
-        data: { building_id: buildingId, name: p.data.name, bay_limit: p.data.bayLimit },
-        select: { id: true },
-      });
-      await appendAudit(tx, {
-        actorKind: 'USER',
-        actorId: auth.userId,
-        buildingId,
-        action: 'company.created',
-        subjectType: 'company',
-        subjectId: c.id,
-        detail: { bayLimit: p.data.bayLimit },
-      });
-      return c.id;
-    });
+    return this.db
+      .withContext(toTenant(auth), async (tx) => {
+        const c = await tx.company.create({
+          data: { building_id: buildingId, name: p.data.name, bay_limit: p.data.bayLimit },
+          select: { id: true },
+        });
+        await appendAudit(tx, {
+          actorKind: 'USER',
+          actorId: auth.userId,
+          buildingId,
+          action: 'company.created',
+          subjectType: 'company',
+          subjectId: c.id,
+          detail: { bayLimit: p.data.bayLimit },
+        });
+        return c.id;
+      })
+      .catch(nameTaken);
   }
 
   async updateCompany(
@@ -196,28 +212,34 @@ export class FleetService {
       .partial()
       .extend({ status: z.enum(['ACTIVE', 'SUSPENDED']).optional() })
       .safeParse(patch);
-    if (!p.success) throw invalid('invalid_company');
+    if (!p.success)
+      throw invalid(
+        'invalid_company',
+        p.error.issues.map((i) => i.path.join('.')),
+      );
     if (p.data.name !== undefined) plainInSandbox(auth.sandbox, p.data.name, 'invalid_company');
-    await this.db.withContext(toTenant(auth), async (tx) => {
-      const r = await tx.company.updateMany({
-        where: { id },
-        data: {
-          ...(p.data.name !== undefined && { name: p.data.name }),
-          ...(p.data.bayLimit !== undefined && { bay_limit: p.data.bayLimit }),
-          ...(p.data.status && { status: p.data.status }),
-        },
-      });
-      if (r.count === 0) throw notFound();
-      await appendAudit(tx, {
-        actorKind: 'USER',
-        actorId: auth.userId,
-        buildingId,
-        action: 'company.updated',
-        subjectType: 'company',
-        subjectId: id,
-        detail: { fields: Object.keys(p.data).join(',') },
-      });
-    });
+    await this.db
+      .withContext(toTenant(auth), async (tx) => {
+        const r = await tx.company.updateMany({
+          where: { id },
+          data: {
+            ...(p.data.name !== undefined && { name: p.data.name }),
+            ...(p.data.bayLimit !== undefined && { bay_limit: p.data.bayLimit }),
+            ...(p.data.status && { status: p.data.status }),
+          },
+        });
+        if (r.count === 0) throw notFound();
+        await appendAudit(tx, {
+          actorKind: 'USER',
+          actorId: auth.userId,
+          buildingId,
+          action: 'company.updated',
+          subjectType: 'company',
+          subjectId: id,
+          detail: { fields: Object.keys(p.data).join(',') },
+        });
+      })
+      .catch(nameTaken);
   }
 
   // ------------------------------------------------------------ vehicles
@@ -235,7 +257,8 @@ export class FleetService {
     if (!auth.buildingId) throw forbidden();
     const pageSize = Math.min(Math.max(q.pageSize ?? 50, 1), 200);
     const page = Math.max(q.page ?? 1, 1);
-    const search = (q.search ?? '').trim().slice(0, 40);
+    // The database refuses a NUL character; replaced, the search simply matches nothing.
+    const search = (q.search ?? '').replaceAll('\u0000', '\uFFFD').trim().slice(0, 40);
     const plateBits = search.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const where = {
       ...(q.includeInactive ? {} : { active: true }),
@@ -285,6 +308,33 @@ export class FleetService {
     });
   }
 
+  /** One vehicle the caller may see, for the edit form; null for anything else. */
+  async getVehicle(auth: AuthContext, id: string) {
+    requireOperator(auth);
+    if (!z.string().uuid().safeParse(id).success) return null;
+    const v = await this.db.withContext(toTenant(auth), (tx) =>
+      tx.vehicle.findFirst({
+        where: { id },
+        select: {
+          id: true,
+          plate_norm: true,
+          owner_name: true,
+          vehicle_type: true,
+          valid_until: true,
+        },
+      }),
+    );
+    return v
+      ? {
+          id: v.id,
+          plate: v.plate_norm,
+          ownerName: v.owner_name,
+          vehicleType: v.vehicle_type,
+          validUntil: v.valid_until ? v.valid_until.toISOString().slice(0, 10) : null,
+        }
+      : null;
+  }
+
   async addVehicle(auth: AuthContext, input: z.input<typeof vehicleInput>) {
     const buildingId = requireOperator(auth);
     const p = vehicleInput.safeParse(input);
@@ -332,7 +382,11 @@ export class FleetService {
   async updateVehicle(auth: AuthContext, id: string, patch: z.input<typeof vehiclePatch>) {
     const buildingId = requireOperator(auth);
     const p = vehiclePatch.safeParse(patch);
-    if (!p.success) throw invalid('invalid_vehicle');
+    if (!p.success)
+      throw invalid(
+        'invalid_vehicle',
+        p.error.issues.map((i) => i.path.join('.')),
+      );
     try {
       await this.db.withContext(toTenant(auth), async (tx) => {
         const r = await tx.vehicle.updateMany({

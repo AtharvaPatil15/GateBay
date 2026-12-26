@@ -1,16 +1,18 @@
 import Link from 'next/link';
 import { forgotAction } from '../actions';
+import { readNotice } from '../../server/flash';
 import { Flash } from '../_ui/Flash';
 import { Gate } from '../_ui/Gate';
 
-export default async function Forgot({ searchParams }: { searchParams: Promise<{ ok?: string }> }) {
+export default async function Forgot({ searchParams }: { searchParams: Promise<{ m?: string }> }) {
   const q = await searchParams;
+  const notice = await readNotice(q.m);
   return (
     <Gate
       title="Reset your password"
       lead="Enter your email and we will send a link that works once."
     >
-      <Flash ok={q.ok} />
+      <Flash notice={notice} />
       <form action={forgotAction}>
         <div className="field">
           <label htmlFor="email">Email</label>

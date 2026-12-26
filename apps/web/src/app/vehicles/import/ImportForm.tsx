@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useActionState } from 'react';
+import { startTransition, useActionState, useState } from 'react';
+import { errorText } from '../../../server/messages';
 import { importCheckAction, importCommitAction, type ImportState } from '../../actions';
 
 const REASON: Record<string, string> = {
@@ -14,28 +15,21 @@ const REASON: Record<string, string> = {
   bad_date: 'Date is not YYYY-MM-DD',
   bad_vehicle_type: 'Type is not car, two wheeler or other',
 };
-const ERR: Record<string, string> = {
-  csv_too_large: 'That file is larger than 1 MB.',
-  csv_too_many_rows: 'That file has more than 2000 rows.',
-  company_required: 'Choose a company.',
-  import_unavailable: 'This check has expired or was already applied. Check the file again.',
-  forbidden: 'You are not allowed to do that.',
-};
-
 export function ImportForm(props: {
   csrf: string;
   companies: { id: string; name: string }[] | null;
 }) {
   const [checked, check, checking] = useActionState<ImportState, FormData>(importCheckAction, {});
   const [done, commit, committing] = useActionState<ImportState, FormData>(importCommitAction, {});
-  const err = checked.error ?? done.error;
+  const [tooLarge, setTooLarge] = useState(false);
+  const err = tooLarge ? 'csv_too_large' : (checked.error ?? done.error);
   const c = checked.checked;
 
   return (
     <div className="page">
       {err ? (
         <p className="msg err" role="alert">
-          {ERR[err] ?? 'Something went wrong. Try again.'}
+          {errorText(err)}
         </p>
       ) : null}
       {done.done ? (
@@ -54,7 +48,20 @@ export function ImportForm(props: {
               One vehicle per line: <span className="mono">plate,owner,type,valid_until</span>. Type
               is car, two wheeler or other. The date is YYYY-MM-DD. Up to 2000 rows and 1 MB.
             </p>
-            <form action={check} className="row">
+            <form
+              action={check}
+              className="row"
+              onSubmit={(e) => {
+                // Sent by hand so the pasted rows and the chosen file stay in the form after a refusal. A file
+                // over the limit is stopped here: the server would cut the upload off before it could say why.
+                e.preventDefault();
+                const data = new FormData(e.currentTarget);
+                const file = data.get('file');
+                const large = file instanceof File && file.size > 1_000_000;
+                setTooLarge(large);
+                if (!large) startTransition(() => check(data));
+              }}
+            >
               <input type="hidden" name="csrf" value={props.csrf} />
               {props.companies ? (
                 <div className="field">

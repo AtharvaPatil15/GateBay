@@ -1,4 +1,5 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { decideRequestAction, revokeRequestAction } from '../actions';
 import { Flash } from '../_ui/Flash';
@@ -23,7 +24,9 @@ export default async function Requests({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const auth = await requireAuth(['building_manager', 'company_admin']);
+  const { timeZone } = await services().directory.me(auth);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
   const all = await services().requests.list(auth);
   const open = all.filter((r) => r.status === 'PENDING' || r.status === 'ESCALATED');
   const recent = all.filter((r) => r.status !== 'PENDING' && r.status !== 'ESCALATED');
@@ -36,7 +39,7 @@ export default async function Requests({
       title="Requests"
       sub="Vehicles at the gate that are not registered"
     >
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <div className="page">
         <section aria-label="Waiting for an answer">
           <div className="sh">
@@ -119,12 +122,14 @@ export default async function Requests({
                           {STATUS[r.status]!.text}
                         </span>
                       </td>
-                      <td className="mono mut">{r.decidedAt ? dateTimeText(r.decidedAt) : ''}</td>
+                      <td className="mono mut">
+                        {r.decidedAt ? dateTimeText(r.decidedAt, timeZone) : ''}
+                      </td>
                       <td className="mut">
                         {r.status === 'APPROVED'
                           ? r.used
                             ? 'Used'
-                            : `Valid until ${dateTimeText(r.admitUntil!)}`
+                            : `Valid until ${dateTimeText(r.admitUntil!, timeZone)}`
                           : ''}
                       </td>
                       {manager ? (

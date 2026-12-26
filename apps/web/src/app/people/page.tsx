@@ -1,4 +1,5 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { inviteAction, setStatusAction } from '../actions';
 import { Flash } from '../_ui/Flash';
@@ -26,6 +27,8 @@ export default async function People({
 }) {
   const auth = await requireAuth(['building_manager']);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
+  const typed = notice?.form === 'invite' ? notice.values : undefined;
   const { directory, fleet } = services();
   const [people, companies] = await Promise.all([
     directory.listPeople(auth),
@@ -33,7 +36,7 @@ export default async function People({
   ]);
   return (
     <Shell auth={auth} current="people" title="People" sub={`${people.length} with access`}>
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <div className="page">
         <section aria-label="People with access">
           <div className="tw">
@@ -105,31 +108,54 @@ export default async function People({
           </div>
         </section>
         <section aria-label="Invite a person">
-          <details className="add">
+          <details className="add" open={typed !== undefined}>
             <summary>Invite a person</summary>
             <div className="body">
-              <form action={inviteAction} className="row">
+              <form action={inviteAction} className="row" key={typed ? notice!.nonce : 'blank'}>
                 <input type="hidden" name="csrf" value={auth.csrf} />
                 <div className="field">
                   <label htmlFor="name">Name</label>
-                  <input className="in" id="name" name="name" required maxLength={100} />
+                  <input
+                    className="in"
+                    id="name"
+                    name="name"
+                    required
+                    maxLength={100}
+                    defaultValue={typed?.name}
+                  />
                 </div>
                 <div className="field">
                   <label htmlFor="email">Email</label>
-                  <input className="in" id="email" name="email" type="email" required />
+                  <input
+                    className="in"
+                    id="email"
+                    name="email"
+                    type="email"
+                    required
+                    defaultValue={typed?.email}
+                  />
                 </div>
                 <div className="field sm">
                   <label htmlFor="role">Role</label>
-                  <select className="in" id="role" name="role" defaultValue="guard">
+                  <select
+                    className="in"
+                    id="role"
+                    name="role"
+                    defaultValue={typed?.role ?? 'guard'}
+                  >
                     <option value="guard">Guard</option>
                     <option value="company_admin">Company admin</option>
-                    <option value="building_manager">Building manager</option>
                   </select>
                 </div>
                 <div className="field">
                   <label htmlFor="companyId">Company</label>
-                  <select className="in" id="companyId" name="companyId" defaultValue="">
-                    <option value="">None (guards and managers)</option>
+                  <select
+                    className="in"
+                    id="companyId"
+                    name="companyId"
+                    defaultValue={typed?.companyId ?? ''}
+                  >
+                    <option value="">None (guards)</option>
                     {companies.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
@@ -142,6 +168,7 @@ export default async function People({
                 </button>
               </form>
               <p className="mut" style={{ marginTop: 8 }}>
+                {auth.sandbox ? 'Invitations are switched off in the demo. ' : ''}
                 The person gets a link that works once for 7 days. Roles cannot be changed
                 afterwards: disable the person and invite them again.
               </p>

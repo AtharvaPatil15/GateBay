@@ -1,5 +1,6 @@
 'use client';
 import { useActionState } from 'react';
+import { errorText } from '../../server/messages';
 import { registerDeviceAction } from '../actions';
 
 /** Registers a gate tablet. The key is shown once, here, and cannot be read again. */
@@ -26,7 +27,7 @@ export function RegisterDevice({ csrf }: { csrf: string }) {
       </form>
       {state.error ? (
         <p className="msg err" role="alert">
-          Enter a device name of 1 to 60 characters.
+          {errorText(state.error)}
         </p>
       ) : null}
       {state.key ? (

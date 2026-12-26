@@ -9,8 +9,9 @@ export const dynamic = 'force-dynamic';
 export default async function Overview() {
   const auth = await requireAuth(['building_manager']);
   const o = await services().building.overview(auth);
+  const { timeZone } = await services().directory.me(auth);
   const overstays = o.inside.filter((v) => v.overstay);
-  const overLimit = o.companies.filter((c) => c.bayLimit > 0 && c.inside > c.bayLimit);
+  const overLimit = o.companies.filter((c) => c.inside > c.bayLimit);
   const attention = overstays.length + overLimit.length + o.openSyncIssues + o.requestsWaiting;
 
   return (
@@ -19,7 +20,9 @@ export default async function Overview() {
       current="overview"
       title="Overview"
       sub={
-        o.building.totalBays > 0 ? `${o.building.inside} of ${o.building.totalBays} bays` : 'Live'
+        o.building.totalBays > 0
+          ? `${o.building.inside} of ${o.building.totalBays} bays`
+          : 'As of when the page was opened'
       }
     >
       <dl className="kpis">
@@ -121,14 +124,16 @@ export default async function Overview() {
               <table>
                 <colgroup>
                   <col />
-                  <col style={{ width: 144 }} />
-                  <col style={{ width: 136 }} />
+                  <col style={{ width: 128 }} />
+                  <col style={{ width: 120 }} />
+                  <col style={{ width: 112 }} />
                 </colgroup>
                 <thead>
                   <tr>
                     <th>Issue</th>
                     <th>Plate</th>
                     <th>Company</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -145,6 +150,7 @@ export default async function Overview() {
                       <td className="mut">
                         <span className="c">{v.company ?? 'Visitor'}</span>
                       </td>
+                      <td />
                     </tr>
                   ))}
                   {overLimit.map((c) => (
@@ -162,6 +168,27 @@ export default async function Overview() {
                       <td className="mut">
                         <span className="c">{c.name}</span>
                       </td>
+                      <td />
+                    </tr>
+                  ))}
+                  {o.waiting.map((r) => (
+                    <tr key={r.id}>
+                      <td>
+                        <span className="st ask">
+                          <span>Waiting for an answer, {sinceText(r.since)}</span>
+                        </span>
+                      </td>
+                      <td className="mono">
+                        <span className="c">{showPlate(r.plate)}</span>
+                      </td>
+                      <td className="mut">
+                        <span className="c">{r.company}</span>
+                      </td>
+                      <td>
+                        <Link className="btn" href="/requests">
+                          Answer
+                        </Link>
+                      </td>
                     </tr>
                   ))}
                   {o.openSyncIssues > 0 && (
@@ -174,6 +201,7 @@ export default async function Overview() {
                       <td className="mut">
                         <span className="c">All</span>
                       </td>
+                      <td />
                       <td>
                         <Link className="btn" href="/sync">
                           Review
@@ -189,7 +217,7 @@ export default async function Overview() {
 
         <section className="wide" aria-labelledby="h-live">
           <div className="sh">
-            <h2 id="h-live">Live gate activity</h2>
+            <h2 id="h-live">Latest gate activity</h2>
             <Link className="link" href="/log">
               Open gate log
             </Link>
@@ -220,7 +248,7 @@ export default async function Overview() {
                     const v = resultView(e.result, e.flagged);
                     return (
                       <tr key={e.id}>
-                        <td className="mono mut">{timeText(e.at)}</td>
+                        <td className="mono mut">{timeText(e.at, timeZone)}</td>
                         <td className="mono">{showPlate(e.plate)}</td>
                         <td className="mut">{e.direction === 'IN' ? 'In' : 'Out'}</td>
                         <td className="mut">

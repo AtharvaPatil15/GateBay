@@ -1,9 +1,10 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { revokeSessionAction } from '../actions';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
-import { q1 } from '../_ui/format';
+import { dateTimeText, q1 } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,7 +14,6 @@ const ROLE: Record<string, string> = {
   guard: 'Guard',
   platform_admin: 'Platform admin',
 };
-const when = (d: Date) => d.toISOString().slice(0, 16).replace('T', ' ');
 
 export default async function Account({
   searchParams,
@@ -21,12 +21,14 @@ export default async function Account({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const auth = await requireAuth();
+  const { timeZone } = await services().directory.me(auth);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
   const { auth: authSvc, directory } = services();
   const [sessions, me] = await Promise.all([authSvc.listSessions(auth), directory.me(auth)]);
   return (
     <Shell auth={auth} current="account" title="Account" sub={me.name}>
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <div className="page">
         <section aria-label="Your role">
           <dl className="kv">
@@ -62,8 +64,8 @@ export default async function Account({
               <thead>
                 <tr>
                   <th>Session</th>
-                  <th>Started (UTC)</th>
-                  <th>Expires (UTC)</th>
+                  <th>Started</th>
+                  <th>Expires</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -73,8 +75,8 @@ export default async function Account({
                     <td>
                       {s.current ? 'This browser' : s.device_id ? 'Gate tablet' : 'Another browser'}
                     </td>
-                    <td className="mono mut">{when(s.created_at)}</td>
-                    <td className="mono mut">{when(s.expires_at)}</td>
+                    <td className="mono mut">{dateTimeText(s.created_at, timeZone)}</td>
+                    <td className="mono mut">{dateTimeText(s.expires_at, timeZone)}</td>
                     <td>
                       {s.current ? null : (
                         <form action={revokeSessionAction}>

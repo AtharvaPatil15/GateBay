@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { CHALLENGE_COOKIE } from '../../../server/session';
 import { codeAction } from '../../actions';
+import { readNotice } from '../../../server/flash';
 import { Flash } from '../../_ui/Flash';
 import { Gate } from '../../_ui/Gate';
 
@@ -11,13 +12,14 @@ export const dynamic = 'force-dynamic';
 export default async function CodePage({
   searchParams,
 }: {
-  searchParams: Promise<{ e?: string }>;
+  searchParams: Promise<{ m?: string }>;
 }) {
   if (!(await cookies()).get(CHALLENGE_COOKIE)) redirect('/login');
   const q = await searchParams;
+  const notice = await readNotice(q.m);
   return (
     <Gate title="Enter your code" lead="We emailed a 6-digit code. It works for 10 minutes.">
-      <Flash e={q.e} />
+      <Flash notice={notice} />
       <form action={codeAction}>
         <div className="field">
           <label htmlFor="code">Code</label>

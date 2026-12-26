@@ -1,4 +1,5 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { resolveIssueAction } from '../actions';
 import { Flash } from '../_ui/Flash';
@@ -21,7 +22,9 @@ export default async function Sync({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const auth = await requireAuth(['building_manager']);
+  const { timeZone } = await services().directory.me(auth);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
   const issues = await services().building.listSyncIssues(auth);
   return (
     <Shell
@@ -30,7 +33,7 @@ export default async function Sync({
       title="Sync issues"
       sub="Events from gate phones that need a manager to look at them"
     >
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <div className="page">
         <section aria-label="Open sync issues">
           {issues.length === 0 ? (
@@ -63,8 +66,10 @@ export default async function Sync({
                         </span>
                       </td>
                       <td className="mono">{i.plate ? showPlate(i.plate) : ''}</td>
-                      <td className="mono mut">{i.occurredAt ? dateTimeText(i.occurredAt) : ''}</td>
-                      <td className="mono mut">{dateTimeText(i.createdAt)}</td>
+                      <td className="mono mut">
+                        {i.occurredAt ? dateTimeText(i.occurredAt, timeZone) : ''}
+                      </td>
+                      <td className="mono mut">{dateTimeText(i.createdAt, timeZone)}</td>
                       <td>
                         <form action={resolveIssueAction}>
                           <input type="hidden" name="csrf" value={auth.csrf} />

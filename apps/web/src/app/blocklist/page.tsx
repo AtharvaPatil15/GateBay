@@ -1,4 +1,5 @@
 import { services } from '../../server/container';
+import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { addBlockAction, removeBlockAction } from '../actions';
 import { Flash } from '../_ui/Flash';
@@ -14,7 +15,10 @@ export default async function Blocklist({
 }) {
   const auth = await requireAuth(['building_manager']);
   const q = await searchParams;
+  const notice = await readNotice(q1(q.m));
+  const typed = notice?.form === 'block' ? notice.values : undefined;
   const list = await services().building.listBlocklist(auth);
+  const { timeZone } = await services().directory.me(auth);
   return (
     <Shell
       auth={auth}
@@ -22,12 +26,12 @@ export default async function Blocklist({
       title="Blocklist"
       sub="A plate on this list is refused at the gate, even with an approval or a pass"
     >
-      <Flash e={q1(q.e)} ok={q1(q.ok)} />
+      <Flash notice={notice} />
       <div className="page">
         <section aria-label="Add a plate">
-          <details className="add">
+          <details className="add" open={typed !== undefined}>
             <summary>Add a plate</summary>
-            <form className="body" action={addBlockAction}>
+            <form className="body" action={addBlockAction} key={typed ? notice!.nonce : 'blank'}>
               <input type="hidden" name="csrf" value={auth.csrf} />
               <div className="row">
                 <div className="field">
@@ -36,6 +40,7 @@ export default async function Blocklist({
                     id="b-plate"
                     className="in mono"
                     name="plate"
+                    defaultValue={typed?.plate}
                     required
                     maxLength={20}
                     autoComplete="off"
@@ -47,6 +52,7 @@ export default async function Blocklist({
                     id="b-reason"
                     className="in"
                     name="reason"
+                    defaultValue={typed?.reason}
                     maxLength={200}
                     autoComplete="off"
                   />
@@ -88,15 +94,23 @@ export default async function Blocklist({
                       <td className="mut">
                         <span className="c">{e.reason ?? ''}</span>
                       </td>
-                      <td className="mono mut">{dateText(e.createdAt)}</td>
+                      <td className="mono mut">{dateText(e.createdAt, timeZone)}</td>
                       <td>
-                        <form action={removeBlockAction}>
-                          <input type="hidden" name="csrf" value={auth.csrf} />
-                          <input type="hidden" name="id" value={e.id} />
-                          <button className="btn" type="submit">
-                            Remove
-                          </button>
-                        </form>
+                        {/* Two steps without script: open, then confirm. */}
+                        <details>
+                          <summary className="btn">Remove</summary>
+                          <form action={removeBlockAction}>
+                            <input type="hidden" name="csrf" value={auth.csrf} />
+                            <input type="hidden" name="id" value={e.id} />
+                            <button
+                              className="btn danger"
+                              type="submit"
+                              aria-label={`Confirm removing ${showPlate(e.plate)}`}
+                            >
+                              Confirm
+                            </button>
+                          </form>
+                        </details>
                       </td>
                     </tr>
                   ))}

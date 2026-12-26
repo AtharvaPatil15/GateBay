@@ -49,15 +49,22 @@ export class DirectoryService {
   }
 
   /** Name and building shown in the page frame. */
-  async me(auth: AuthContext): Promise<{ name: string; building: string }> {
+  async me(auth: AuthContext): Promise<{ name: string; building: string; timeZone: string }> {
     return this.db.withContext(toTenant(auth), async (tx) => {
       const [u, b] = await Promise.all([
         tx.user.findFirst({ where: { id: auth.userId }, select: { display_name: true } }),
         auth.buildingId
-          ? tx.building.findFirst({ where: { id: auth.buildingId }, select: { name: true } })
+          ? tx.building.findFirst({
+              where: { id: auth.buildingId },
+              select: { name: true, timezone: true },
+            })
           : null,
       ]);
-      return { name: u?.display_name ?? '', building: b?.name ?? '' };
+      return {
+        name: u?.display_name ?? '',
+        building: b?.name ?? '',
+        timeZone: b?.timezone ?? 'Asia/Kolkata',
+      };
     });
   }
 }

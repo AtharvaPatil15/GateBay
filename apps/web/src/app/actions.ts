@@ -1,26 +1,45 @@
 'use server';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { AppError, invalid, notFound } from '@gatebay/shared';
+import { AppError, forbidden, invalid, notFound } from '@gatebay/shared';
 import { z } from 'zod';
 import { plainInSandbox } from '../server/demo-text';
+import { problemCode } from '../server/messages';
 import { CSV_MAX_BYTES } from '../server/fleet';
 import { services } from '../server/container';
 import {
   CHALLENGE_COOKIE,
   SESSION_COOKIE,
   clientIp,
-  flash,
   requireAuth,
   setSessionCookie,
 } from '../server/session';
+import { flash, redirectWith } from '../server/flash';
 
 // Next checks that a form post comes from this site. Each signed-in action also checks the per-session token.
 
 const str = (f: FormData, k: string): string => {
   const v = f.get(k);
-  return typeof v === 'string' ? v : '';
+  // A NUL character cannot be stored; drop it here rather than fail in the database.
+  return typeof v === 'string' ? v.replaceAll('\u0000', '') : '';
 };
+
+/** What was typed, to put back into a refused form. */
+const typed = (f: FormData, form: string, ...keys: string[]) => ({
+  form,
+  values: Object.fromEntries(keys.map((k) => [k, str(f, k).slice(0, 200)])),
+});
+
+/** The vehicle list the person was looking at. Built only from known parts, never used as an address as it is. */
+function vehicleList(f: FormData): string {
+  const q = new URLSearchParams(str(f, 'list'));
+  const keep = new URLSearchParams();
+  for (const k of ['q', 'page', 'inactive']) {
+    const v = q.get(k);
+    if (v) keep.set(k, v);
+  }
+  return keep.size ? `/vehicles?${keep}` : '/vehicles';
+}
 
 /** A form id that must be a uuid; anything else is treated as not found instead of reaching the database. */
 function idOf(f: FormData, k: string): string {
@@ -63,7 +82,7 @@ export async function loginAction(f: FormData): Promise<void> {
     }
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
-    redirect(`/login?e=${encodeURIComponent(e.code)}`);
+    await redirectWith('/login', { e: e.code, ...typed(f, 'login', 'email') });
   }
   redirect(next);
 }
@@ -83,33 +102,33 @@ export async function codeAction(f: FormData): Promise<void> {
     await setSessionCookie(r.token, r.expiresAt);
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
-    redirect(`/login/code?e=${encodeURIComponent(e.code)}`);
+    await redirectWith('/login/code', { e: e.code });
   }
   redirect('/');
 }
 
 export async function forgotAction(f: FormData): Promise<void> {
   await services().auth.requestPasswordReset(str(f, 'email'), await clientIp());
-  redirect('/forgot?ok=reset_sent');
+  await redirectWith('/forgot', { ok: 'reset_sent' });
 }
 
 export async function resetAction(f: FormData): Promise<void> {
   const token = str(f, 'token');
   const back = `/reset?token=${encodeURIComponent(token)}`;
-  if (str(f, 'password') !== str(f, 'again')) redirect(`${back}&e=password_mismatch`);
+  if (str(f, 'password') !== str(f, 'again')) await redirectWith(back, { e: 'password_mismatch' });
   await flash(back, async () => {
     await services().auth.resetPassword(token, str(f, 'password'));
-    redirect('/login?ok=password_set');
+    await redirectWith('/login', { ok: 'password_set' });
   });
 }
 
 export async function acceptAction(f: FormData): Promise<void> {
   const token = str(f, 'token');
   const back = `/accept?token=${encodeURIComponent(token)}`;
-  if (str(f, 'password') !== str(f, 'again')) redirect(`${back}&e=password_mismatch`);
+  if (str(f, 'password') !== str(f, 'again')) await redirectWith(back, { e: 'password_mismatch' });
   await flash(back, async () => {
     await services().auth.acceptInvitation(token, str(f, 'password'));
-    redirect('/login?ok=password_set');
+    await redirectWith('/login', { ok: 'password_set' });
   });
 }
 
@@ -138,21 +157,46 @@ const TYPES = ['CAR', 'TWO_WHEELER', 'OTHER'] as const;
 export async function addVehicleAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager', 'company_admin']);
   const type = TYPES.find((t) => t === str(f, 'vehicleType')) ?? 'CAR';
-  await flash('/vehicles', async () => {
-    await services().fleet.addVehicle(auth, {
-      plate: str(f, 'plate'),
+  await flash(
+    '/vehicles',
+    async () => {
+      await services().fleet.addVehicle(auth, {
+        plate: str(f, 'plate'),
+        ownerName: str(f, 'ownerName') || null,
+        vehicleType: type,
+        validUntil: str(f, 'validUntil') || null,
+        ...(str(f, 'companyId') ? { companyId: str(f, 'companyId') } : {}),
+      });
+      return 'added';
+    },
+    typed(f, 'add', 'plate', 'ownerName', 'vehicleType', 'validUntil', 'companyId'),
+  );
+}
+
+export async function editVehicleAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager', 'company_admin']);
+  const id = idOf(f, 'id');
+  const list = vehicleList(f);
+  let notice: Parameters<typeof redirectWith>[1] = { ok: 'saved' };
+  let back = list;
+  try {
+    const type = TYPES.find((t) => t === str(f, 'vehicleType'));
+    await services().fleet.updateVehicle(auth, id, {
       ownerName: str(f, 'ownerName') || null,
-      vehicleType: type,
+      ...(type ? { vehicleType: type } : {}),
       validUntil: str(f, 'validUntil') || null,
-      ...(str(f, 'companyId') ? { companyId: str(f, 'companyId') } : {}),
     });
-    return 'added';
-  });
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    notice = { e: problemCode(e), ...typed(f, 'edit', 'ownerName', 'vehicleType', 'validUntil') };
+    back = `${list}${list.includes('?') ? '&' : '?'}edit=${id}`;
+  }
+  await redirectWith(back, notice);
 }
 
 export async function deactivateVehicleAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager', 'company_admin']);
-  await flash('/vehicles', async () => {
+  await flash(vehicleList(f), async () => {
     await services().fleet.updateVehicle(auth, idOf(f, 'id'), { active: str(f, 'active') === '1' });
     return 'saved';
   });
@@ -178,6 +222,7 @@ export async function importCheckAction(_: ImportState, f: FormData): Promise<Im
       if (file.size > CSV_MAX_BYTES) return { error: 'csv_too_large' };
       text = await file.text();
     }
+    if (!text.trim()) return { error: 'csv_empty' };
     const r = await services().fleet.csvDryRun(auth, {
       text,
       ...(str(f, 'companyId') ? { companyId: str(f, 'companyId') } : {}),
@@ -211,14 +256,19 @@ export async function importCommitAction(_: ImportState, f: FormData): Promise<I
 
 export async function addCompanyAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager']);
-  await flash('/companies', async () => {
-    const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
-    await services().fleet.createCompany(auth, {
-      name: str(f, 'name'),
-      bayLimit: limit.success ? limit.data : -1,
-    });
-    return 'added';
-  });
+  await flash(
+    '/companies',
+    async () => {
+      const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
+      plainInSandbox(auth.sandbox, str(f, 'name'), 'plain_name_only');
+      await services().fleet.createCompany(auth, {
+        name: str(f, 'name'),
+        bayLimit: limit.success ? limit.data : -1,
+      });
+      return 'added';
+    },
+    typed(f, 'add', 'name', 'bayLimit'),
+  );
 }
 
 export async function updateCompanyAction(f: FormData): Promise<void> {
@@ -226,9 +276,14 @@ export async function updateCompanyAction(f: FormData): Promise<void> {
   await flash('/companies', async () => {
     const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
     const status = str(f, 'status') === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
+    // The name is sent only when it was changed, so saving a limit never re-checks an old name.
+    const name = str(f, 'name').trim();
+    const renamed = f.has('name') && name !== str(f, 'was');
+    if (renamed && name) plainInSandbox(auth.sandbox, name, 'plain_name_only');
     await services().fleet.updateCompany(auth, idOf(f, 'id'), {
       bayLimit: limit.success ? limit.data : -1,
       status,
+      ...(renamed ? { name } : {}),
     });
     return 'saved';
   });
@@ -239,16 +294,21 @@ export async function updateCompanyAction(f: FormData): Promise<void> {
 export async function inviteAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager']);
   const role = ['building_manager', 'company_admin', 'guard'].find((r) => r === str(f, 'role'));
-  await flash('/people', async () => {
-    if (!role) throw invalid('invalid_invite');
-    await services().auth.invite(auth, {
-      email: str(f, 'email'),
-      displayName: str(f, 'name'),
-      role: role as 'building_manager' | 'company_admin' | 'guard',
-      companyId: str(f, 'companyId') || null,
-    });
-    return 'invited';
-  });
+  await flash(
+    '/people',
+    async () => {
+      if (auth.sandbox) throw forbidden('invite_in_demo');
+      if (!role) throw invalid('invalid_invite');
+      await services().auth.invite(auth, {
+        email: str(f, 'email'),
+        displayName: str(f, 'name'),
+        role: role as 'building_manager' | 'company_admin' | 'guard',
+        companyId: str(f, 'companyId') || null,
+      });
+      return 'invited';
+    },
+    typed(f, 'invite', 'name', 'email', 'role', 'companyId'),
+  );
 }
 
 export async function setStatusAction(f: FormData): Promise<void> {
@@ -286,28 +346,47 @@ export async function revokeDeviceAction(f: FormData): Promise<void> {
 
 export async function saveSettingsAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager']);
-  await flash('/settings', async () => {
-    const n = (k: string) => Number(str(f, k));
-    await services().building.updateSettings(auth, {
-      totalBays: n('totalBays'),
-      quotaMode: str(f, 'quotaMode'),
-      unknownPolicy: str(f, 'unknownPolicy'),
-      escalationMinutes: n('escalationMinutes'),
-      smsAfterMinutes: n('smsAfterMinutes'),
-      hardTimeoutMinutes: n('hardTimeoutMinutes'),
-      autoCloseHours: n('autoCloseHours'),
-      approvalWindowMinutes: n('approvalWindowMinutes'),
-    });
-    return 'saved';
-  });
+  await flash(
+    '/settings',
+    async () => {
+      const n = (k: string) => Number(str(f, k));
+      await services().building.updateSettings(auth, {
+        totalBays: n('totalBays'),
+        quotaMode: str(f, 'quotaMode'),
+        unknownPolicy: str(f, 'unknownPolicy'),
+        escalationMinutes: n('escalationMinutes'),
+        smsAfterMinutes: n('smsAfterMinutes'),
+        hardTimeoutMinutes: n('hardTimeoutMinutes'),
+        autoCloseHours: n('autoCloseHours'),
+        approvalWindowMinutes: n('approvalWindowMinutes'),
+      });
+      return 'saved';
+    },
+    typed(
+      f,
+      'rules',
+      'totalBays',
+      'quotaMode',
+      'unknownPolicy',
+      'escalationMinutes',
+      'smsAfterMinutes',
+      'hardTimeoutMinutes',
+      'autoCloseHours',
+      'approvalWindowMinutes',
+    ),
+  );
 }
 
 export async function addGateAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager']);
-  await flash('/settings', async () => {
-    await services().building.addGate(auth, str(f, 'name'));
-    return 'added';
-  });
+  await flash(
+    '/settings',
+    async () => {
+      await services().building.addGate(auth, str(f, 'name'));
+      return 'added';
+    },
+    typed(f, 'gate', 'name'),
+  );
 }
 
 export async function renameGateAction(f: FormData): Promise<void> {
@@ -320,13 +399,17 @@ export async function renameGateAction(f: FormData): Promise<void> {
 
 export async function addBlockAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['building_manager']);
-  await flash('/blocklist', async () => {
-    await services().building.addToBlocklist(auth, {
-      plate: str(f, 'plate'),
-      reason: str(f, 'reason'),
-    });
-    return 'added';
-  });
+  await flash(
+    '/blocklist',
+    async () => {
+      await services().building.addToBlocklist(auth, {
+        plate: str(f, 'plate'),
+        reason: str(f, 'reason'),
+      });
+      return 'added';
+    },
+    typed(f, 'block', 'plate', 'reason'),
+  );
 }
 
 export async function removeBlockAction(f: FormData): Promise<void> {
@@ -384,7 +467,10 @@ export async function answerLinkAction(f: FormData): Promise<void> {
     if (e instanceof AppError) result = e.code;
     else throw e;
   }
-  redirect(`${back}${back.includes('?') ? '&' : '?'}done=${encodeURIComponent(result)}`);
+  const to = `${back}${back.includes('?') ? '&' : '?'}done=${encodeURIComponent(result)}`;
+  // The page reads success and most refusals from the request itself. This one it cannot see, so it is carried.
+  if (result === 'forbidden') await redirectWith(to, { e: result });
+  redirect(to);
 }
 
 export async function createPassAction(f: FormData): Promise<void> {
@@ -393,10 +479,10 @@ export async function createPassAction(f: FormData): Promise<void> {
   const hours = Number(str(f, 'hours')) || 4;
   const days = Number(str(f, 'days')) || 0;
   const validTo = new Date(Date.now() + hours * 3600_000 + days * 86400_000);
-  let target: string;
+  let notice: Parameters<typeof redirectWith>[1];
   try {
     // In a demo sandbox a visitor name is plain text, so the link page cannot carry a link or a message (DEMO-9).
-    plainInSandbox(auth.sandbox, str(f, 'visitorName'), 'invalid_pass');
+    plainInSandbox(auth.sandbox, str(f, 'visitorName'), 'plain_name_only');
     const r = await services().passes.create(auth, {
       visitorName: str(f, 'visitorName'),
       phone: str(f, 'phone'),
@@ -407,12 +493,26 @@ export async function createPassAction(f: FormData): Promise<void> {
       forceNew: str(f, 'forceNew') === '1',
       ...(companyId ? { companyId } : {}),
     });
-    target = r.existing ? `/passes?existing=${r.pass.id}` : `/passes?shown=${r.id}`;
+    notice = r.existing ? { ok: 'existing', ref: r.pass.id } : { ok: 'created', ref: r.id };
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
-    target = `/passes?e=${encodeURIComponent(e.code)}`;
+    notice = {
+      e: problemCode(e),
+      ...typed(
+        f,
+        'pass',
+        'companyId',
+        'visitorName',
+        'plate',
+        'email',
+        'phone',
+        'hours',
+        'maxEntries',
+        'forceNew',
+      ),
+    };
   }
-  redirect(target);
+  await redirectWith('/passes', notice);
 }
 
 export async function revokePassAction(f: FormData): Promise<void> {
