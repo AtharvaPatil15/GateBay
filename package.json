@@ -26,6 +26,7 @@
     "prepare": "git config core.hooksPath .githooks || true",
     "db:migrate": "node --env-file-if-exists=.env node_modules/prisma/build/index.js migrate deploy --config db/prisma.config.ts",
     "db:reset": "docker compose down -v && npm run db:up && npm run db:migrate && npm run db:seed",
+    "admin:create": "tsx --env-file-if-exists=.env tools/admin-create.ts",
     "demo:invite": "tsx --env-file-if-exists=.env tools/demo-invite.ts",
     "free:setup": "node deploy/free/setup.mjs",
     "demo:pause": "tsx --env-file-if-exists=.env tools/demo-pause.ts",
