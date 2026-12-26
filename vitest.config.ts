@@ -29,10 +29,10 @@ export default defineConfig({
       reporter: ['text-summary', 'json-summary', 'html'],
       thresholds: {
         // Just below what was measured, so coverage cannot slide. Raise them when it grows.
-        statements: 67,
-        branches: 66,
-        functions: 67,
-        lines: 69,
+        statements: 71,
+        branches: 69,
+        functions: 71,
+        lines: 74,
         // The decision engine must keep every branch covered (doc 07 section 3).
         'packages/decision/src/**/*.ts': {
           branches: 100,

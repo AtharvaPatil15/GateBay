@@ -104,8 +104,8 @@ erDiagram
 
 | What | Count or result |
 | --- | --- |
-| Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 692 in 25 files |
-| Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 24 tests |
+| Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 743 in 29 files |
+| Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 28 tests |
 | Load test, one machine | 409 requests per second, p95 55 ms at 20 concurrent (target: under 300 ms) |
 | Restore drill | counts, 110 policies and 37 definer functions identical after restore |
 | Plate reading, held-out synthetic images | easy and medium 94.5 percent (bar 90); **hard 40 percent (bar 75, not met)** |
