@@ -97,6 +97,22 @@ export function toFacts(j: FactsJson): Facts & { alreadyInside: boolean } {
   };
 }
 
+/** Today's date in the building's time zone, as midnight UTC (how a DATE column is compared). Unknown zone: India. */
+export function buildingDay(now: Date, timeZone: string): Date {
+  const day = (zone: string) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+  try {
+    return new Date(day(timeZone));
+  } catch {
+    return new Date(day('Asia/Kolkata'));
+  }
+}
+
 function requireGateUser(auth: AuthContext): string {
   if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
     throw forbidden();
@@ -331,10 +347,9 @@ export class GateService {
   /** Plates a gate phone may keep for offline use: active vehicles of active companies, plate and company name only (PRD FR-13). */
   async offlineCache(auth: AuthContext) {
     requireGateUser(auth);
-    const today = new Date(
-      new Date(this.now().getTime() + 330 * 60_000).toISOString().slice(0, 10),
-    ); // building day, India time
     return this.db.withContext(toTenant(auth), async (tx) => {
+      const b = await tx.building.findFirst({ select: { timezone: true } });
+      const today = buildingDay(this.now(), b?.timezone ?? 'Asia/Kolkata');
       const rows = await tx.vehicle.findMany({
         where: {
           active: true,
@@ -356,7 +371,7 @@ export class GateService {
       const [gates, building, b, companies] = await Promise.all([
         tx.gate.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
         tx.building_occupancy.findFirst({ select: { inside_total: true } }),
-        tx.building.findFirst({ select: { total_bays: true } }),
+        tx.building.findFirst({ select: { total_bays: true, timezone: true } }),
         tx.company.findMany({
           where: { status: 'ACTIVE' },
           select: { id: true, name: true },
@@ -368,6 +383,7 @@ export class GateService {
         companies,
         inside: building?.inside_total ?? 0,
         totalBays: b?.total_bays ?? 0,
+        timeZone: b?.timezone ?? 'Asia/Kolkata',
       };
     });
   }

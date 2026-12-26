@@ -18,6 +18,7 @@ export default async function GatePage() {
     <>
       <DemoBar auth={auth} flat />
       <GateApp
+        timeZone={board.timeZone}
         csrf={auth.csrf}
         owner={`${auth.userId}:${auth.buildingId}`}
         building={me.building}

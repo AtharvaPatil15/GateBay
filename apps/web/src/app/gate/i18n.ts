@@ -68,12 +68,21 @@ const en = {
   reason_UNKNOWN_FLAG: 'Unknown vehicle, admitted by building policy',
 
   askNote: 'This vehicle is not registered. Ask the company it is visiting, or turn it away.',
-  offlineBanner: 'No connection. Entries are saved on this phone and sent when it is back.',
+  offlineBanner:
+    'No connection. The blocklist and approvals cannot be checked. Entries are saved on this phone and sent when it is back.',
   notSynced: '{n} not synced',
   syncing: 'Sending saved entries',
   synced: 'All entries sent',
-  offlineRegistered: 'Registered vehicle. Offline, this may be out of date.',
+  offlineRegistered: 'Registered vehicle in the saved list. Offline, this may be out of date.',
   offlineUnknown: 'Not in the saved list. Offline, you decide.',
+  offlineSavedAs: 'Saved as registered: you decide',
+  offlineDecide: 'Not checked: you decide',
+  offlineInside: 'Inside when last seen',
+  offlineNoChecks: 'The blocklist and company approvals cannot be checked offline.',
+  offlineUnknownEntry:
+    'No approval can be asked for now. If you let this vehicle in, the manager sees it flagged.',
+  offlineMustLog: 'Record what you do with the buttons below, so it is logged.',
+  offlinePass: 'No connection. A visitor pass cannot be checked offline',
   offlineSaved: 'Saved on this phone, not sent yet',
   lostEvents: '{n} saved entries could not be recorded {plates}. Tell the building manager',
 
@@ -173,12 +182,21 @@ const hi: Catalog = {
   reason_UNKNOWN_FLAG: 'अज्ञात वाहन, इमारत की नीति से अंदर लिया गया',
 
   askNote: 'यह वाहन पंजीकृत नहीं है। जिस कंपनी में जाना है उससे पूछें, या वापस भेजें।',
-  offlineBanner: 'कनेक्शन नहीं है। प्रविष्टियाँ इस फ़ोन में सहेजी जा रही हैं और कनेक्शन आने पर भेजी जाएँगी।',
+  offlineBanner:
+    'कनेक्शन नहीं है। प्रतिबंधित सूची और मंज़ूरी की जाँच नहीं हो सकती। प्रविष्टियाँ इस फ़ोन में सहेजी जा रही हैं और कनेक्शन आने पर भेजी जाएँगी।',
   notSynced: '{n} अभी भेजी नहीं गईं',
   syncing: 'सहेजी हुई प्रविष्टियाँ भेजी जा रही हैं',
   synced: 'सभी प्रविष्टियाँ भेज दी गईं',
-  offlineRegistered: 'पंजीकृत वाहन। ऑफ़लाइन होने से जानकारी पुरानी हो सकती है।',
+  offlineRegistered: 'सहेजी सूची में पंजीकृत वाहन। ऑफ़लाइन होने से जानकारी पुरानी हो सकती है।',
   offlineUnknown: 'सहेजी सूची में नहीं है। ऑफ़लाइन में निर्णय आपका है।',
+  offlineSavedAs: 'सूची में पंजीकृत: निर्णय आपका',
+  offlineDecide: 'जाँच नहीं हुई: निर्णय आपका',
+  offlineInside: 'आखिरी जानकारी के अनुसार अंदर',
+  offlineNoChecks: 'ऑफ़लाइन में प्रतिबंधित सूची और कंपनी की मंज़ूरी की जाँच नहीं हो सकती।',
+  offlineUnknownEntry:
+    'अभी मंज़ूरी नहीं माँगी जा सकती। अगर आप इस वाहन को अंदर आने देते हैं, तो प्रबंधक को यह निशान के साथ दिखेगा।',
+  offlineMustLog: 'आप जो भी करें, नीचे के बटन से दर्ज करें।',
+  offlinePass: 'कनेक्शन नहीं है। ऑफ़लाइन में आगंतुक पास की जाँच नहीं हो सकती',
   offlineSaved: 'इस फ़ोन में सहेजा गया, अभी भेजा नहीं गया',
   lostEvents: '{n} सहेजी प्रविष्टियाँ दर्ज नहीं हो सकीं {plates}। इमारत के प्रबंधक को बताएँ',
 
@@ -275,12 +293,20 @@ const mr: Catalog = {
   reason_UNKNOWN_FLAG: 'अनोळखी वाहन, इमारतीच्या धोरणानुसार आत घेतले',
 
   askNote: 'हे वाहन नोंदणीकृत नाही. ज्या कंपनीत जायचे आहे तिला विचारा किंवा परत पाठवा.',
-  offlineBanner: 'कनेक्शन नाही. नोंदी या फोनमध्ये साठवल्या जात आहेत आणि कनेक्शन आल्यावर पाठवल्या जातील.',
+  offlineBanner:
+    'कनेक्शन नाही. प्रतिबंधित यादी आणि मंजुरी तपासता येत नाही. नोंदी या फोनमध्ये साठवल्या जात आहेत आणि कनेक्शन आल्यावर पाठवल्या जातील.',
   notSynced: '{n} अजून पाठवलेल्या नाहीत',
   syncing: 'साठवलेल्या नोंदी पाठवत आहे',
   synced: 'सर्व नोंदी पाठवल्या',
-  offlineRegistered: 'नोंदणीकृत वाहन. ऑफलाइन असल्याने माहिती जुनी असू शकते.',
+  offlineRegistered: 'साठवलेल्या यादीत नोंदणीकृत वाहन. ऑफलाइन असल्याने माहिती जुनी असू शकते.',
   offlineUnknown: 'साठवलेल्या यादीत नाही. ऑफलाइन असताना निर्णय तुमचा आहे.',
+  offlineSavedAs: 'यादीत नोंदणीकृत: निर्णय तुमचा',
+  offlineDecide: 'तपासणी झाली नाही: निर्णय तुमचा',
+  offlineInside: 'शेवटच्या माहितीनुसार आत',
+  offlineNoChecks: 'ऑफलाइन असताना प्रतिबंधित यादी आणि कंपनीची मंजुरी तपासता येत नाही.',
+  offlineUnknownEntry: 'सध्या मंजुरी मागता येत नाही. हे वाहन आत घेतल्यास व्यवस्थापकाला ते खूण केलेले दिसेल.',
+  offlineMustLog: 'तुम्ही जे कराल ते खालील बटणांनी नोंदवा.',
+  offlinePass: 'कनेक्शन नाही. ऑफलाइन असताना पाहुण्यांचा पास तपासता येत नाही',
   offlineSaved: 'या फोनमध्ये साठवले, अजून पाठवले नाही',
   lostEvents: '{n} साठवलेल्या नोंदी नोंदवता आल्या नाहीत {plates}. इमारतीच्या व्यवस्थापकाला सांगा',
 

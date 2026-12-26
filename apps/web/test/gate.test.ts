@@ -299,3 +299,33 @@ describe('lookup rate limit', () => {
     ).resolves.toBeDefined();
   }, 60_000);
 });
+
+describe('building time zone', () => {
+  const zone = (tz: string) =>
+    f.admin.query(`UPDATE building SET timezone = $2 WHERE id = $1`, [ID.buildingA, tz]);
+
+  it('tells the guard screen which zone to show times in', async () => {
+    try {
+      await zone('Asia/Dubai');
+      expect((await gate.board(guard)).timeZone).toBe('Asia/Dubai');
+    } finally {
+      await zone('Asia/Kolkata');
+    }
+  });
+
+  it('drops an expired registration from the saved list by the building day', async () => {
+    const p = plate();
+    await register(p);
+    await f.admin.query(`UPDATE vehicle SET valid_until = '2030-01-01' WHERE plate_norm = $1`, [p]);
+    // 11:00 UTC on 1 January is already 2 January at UTC+14, and still 1 January in India.
+    const at = new GateService(f.db, () => new Date('2030-01-01T11:00:00Z'));
+    const saved = async () => (await at.offlineCache(guard)).map((x) => x.plate);
+    expect(await saved()).toContain(p);
+    try {
+      await zone('Pacific/Kiritimati');
+      expect(await saved()).not.toContain(p);
+    } finally {
+      await zone('Asia/Kolkata');
+    }
+  });
+});

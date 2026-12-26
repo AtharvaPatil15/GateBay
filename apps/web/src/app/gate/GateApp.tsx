@@ -1,21 +1,13 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { looksLikeIndianPlate } from '@gatebay/shared/plate';
+import { looksLikeIndianPlate, normalisePlate } from '@gatebay/shared/plate';
 import { CATALOGS, LANGS, LANG_NAME, isLang, t, type Key, type Lang } from './i18n';
 import * as store from './offline';
+import { clock, offlineLook, offlineNotes, resultHeadline, resultTone, type Lookup } from './view';
 
 interface Gate {
   id: string;
   name: string;
-}
-interface Lookup {
-  plate: string;
-  outcome: 'ALLOW' | 'ASK' | 'DENY';
-  reason: string;
-  flagged: boolean;
-  alreadyInside: boolean;
-  company: { id: string; name: string } | null;
-  usage: { buildingInside: number; totalBays: number };
 }
 interface Inside {
   plate: string;
@@ -25,7 +17,6 @@ interface Inside {
 interface Shown {
   look: Lookup;
   offline: boolean;
-  note?: Key;
   passId?: string;
 }
 interface Req {
@@ -78,16 +69,12 @@ interface PhotoRead {
   candidates: { text: string; confidence: number }[];
 }
 
-const clock = (iso: string, lang: Lang) =>
-  new Date(iso).toLocaleTimeString(lang === 'en' ? 'en-IN' : `${lang}-IN`, {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-
 export function GateApp(props: {
   csrf: string;
   owner: string;
   building: string;
+  /** The building's time zone: every time on this screen is shown in it, not in the phone's. */
+  timeZone: string;
   name: string;
   gates: Gate[];
   companies: { id: string; name: string }[];
@@ -294,23 +281,21 @@ export function GateApp(props: {
       if ((err as { api?: boolean }).api)
         setMsg({ text: errText((err as Error).message), kind: 'err' });
       else {
-        // No network: the saved list is a hint, and the guard decides.
+        // No network: the saved list is a hint, and the guard decides. The plate is checked by the same rules as on
+        // the server, so a letter the server would refuse is never silently dropped here.
         setOnline(false);
-        const norm = p.toUpperCase().replace(/[^A-Z0-9]/g, '');
-        const company = cache.current?.get(norm) ?? null;
-        setShown({
-          offline: true,
-          note: company ? 'offlineRegistered' : 'offlineUnknown',
-          look: {
-            plate: norm,
-            outcome: 'ALLOW',
-            reason: company ? 'REG_ACTIVE_OK' : 'UNKNOWN_ASK',
-            flagged: !company,
-            alreadyInside: await insideWithQueue(norm),
-            company: company ? { id: '', name: company } : null,
-            usage: { buildingInside: count?.inside ?? 0, totalBays: count?.bays ?? 0 },
-          },
-        });
+        const n = normalisePlate(p);
+        if (!n.ok) setMsg({ text: errText(`plate_${n.reason}`), kind: 'err' });
+        else
+          setShown({
+            offline: true,
+            look: offlineLook(
+              n.plate,
+              cache.current?.get(n.plate) ?? null,
+              await insideWithQueue(n.plate),
+              { buildingInside: count?.inside ?? 0, totalBays: count?.bays ?? 0 },
+            ),
+          });
       }
     } finally {
       setPhotoId(null);
@@ -494,7 +479,10 @@ export function GateApp(props: {
       setPassCode('');
     } catch (err) {
       const c = (err as Error).message;
-      setMsg({ text: c === 'pass_not_found' ? L('passNotFound') : errText(c), kind: 'err' });
+      if (!(err as { api?: boolean }).api) {
+        setOnline(false);
+        setMsg({ text: L('offlinePass'), kind: 'err' });
+      } else setMsg({ text: c === 'pass_not_found' ? L('passNotFound') : errText(c), kind: 'err' });
     }
     setBusy(false);
   }
@@ -510,24 +498,9 @@ export function GateApp(props: {
   }
 
   const v = shown?.look;
-  const tone = !v
-    ? ''
-    : v.outcome === 'ALLOW'
-      ? v.flagged
-        ? 'flag'
-        : 'ok'
-      : v.outcome === 'ASK'
-        ? 'ask'
-        : 'deny';
-  const headline = !v
-    ? ''
-    : v.alreadyInside
-      ? L('alreadyInside')
-      : v.outcome === 'ALLOW'
-        ? L(v.flagged ? 'allowedFlagged' : 'allowed')
-        : v.outcome === 'ASK'
-          ? L('notYet')
-          : L('refused');
+  const offline = shown?.offline === true;
+  const tone = v ? resultTone(v, offline) : '';
+  const headline = v ? L(resultHeadline(v, offline)) : '';
 
   return (
     <div className="gapp">
@@ -716,12 +689,24 @@ export function GateApp(props: {
         <section className={`gresult ${tone}`} aria-live="assertive">
           <div className="gh">{headline}</div>
           <div className="gp mono">{v.plate}</div>
-          <p className="gwhy">
-            {t(lang, `reason_${v.reason}` as Key)}
-            {v.company ? ` · ${v.company.name}` : ''}
-          </p>
-          {shown?.note ? <p className="gwhy">{L(shown.note)}</p> : null}
-          {v.outcome === 'ASK' && !shown?.offline ? <p className="gwhy">{L('askNote')}</p> : null}
+          {offline ? (
+            <>
+              {v.company ? <p className="gwhy">{v.company.name}</p> : null}
+              {offlineNotes(v).map((k) => (
+                <p key={k} className="gwhy">
+                  {L(k)}
+                </p>
+              ))}
+            </>
+          ) : (
+            <>
+              <p className="gwhy">
+                {t(lang, `reason_${v.reason}` as Key)}
+                {v.company ? ` · ${v.company.name}` : ''}
+              </p>
+              {v.outcome === 'ASK' ? <p className="gwhy">{L('askNote')}</p> : null}
+            </>
+          )}
           <div className="grow">
             {v.alreadyInside ? (
               <button
@@ -731,7 +716,7 @@ export function GateApp(props: {
               >
                 {L('checkOut')}
               </button>
-            ) : v.outcome === 'ALLOW' ? (
+            ) : offline || v.outcome === 'ALLOW' ? (
               <>
                 <button
                   className="btn primary big"
@@ -750,7 +735,7 @@ export function GateApp(props: {
                   {L('turnAway')}
                 </button>
               </>
-            ) : v.outcome === 'ASK' && !shown?.offline && companies.length > 0 ? (
+            ) : v.outcome === 'ASK' && companies.length > 0 ? (
               <div className="gask">
                 <label className="glabel" htmlFor="ask-company">
                   {L('company')}
@@ -914,7 +899,8 @@ export function GateApp(props: {
                   <span className="mono">{i.plate}</span>
                   <span className="mut">
                     {' '}
-                    {i.company ?? L('visitor')} · {L('since', { t: clock(i.since, lang) })}
+                    {i.company ?? L('visitor')} ·{' '}
+                    {L('since', { t: clock(i.since, lang, props.timeZone) })}
                   </span>
                 </div>
                 <button className="btn" disabled={busy} onClick={() => void act('OUT', i.plate)}>
