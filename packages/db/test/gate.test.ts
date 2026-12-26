@@ -613,7 +613,7 @@ describe('approved requests and passes', () => {
 });
 
 describe('offline events', () => {
-  it('records an offline entry whose basis went stale as flagged, with no basis attached', async () => {
+  it('records an offline entry whose basis went stale as flagged, and uses no company bay for it', async () => {
     await scenario(async (c, as) => {
       const vid = await addVehicle(c, 'MH12OF0001');
       await c.query(`UPDATE vehicle SET active = false WHERE id = $1`, [vid]);
@@ -642,7 +642,8 @@ describe('offline events', () => {
       const e = await c.query(`SELECT vehicle_id, company_counted FROM gate_event WHERE id = $1`, [
         stale.out_event_id,
       ]);
-      expect(e.rows).toEqual([{ vehicle_id: null, company_counted: false }]);
+      // The log still says whose car it is.
+      expect(e.rows).toEqual([{ vehicle_id: vid, company_counted: false }]);
     });
   });
 
@@ -683,7 +684,10 @@ describe('offline events', () => {
         basis: vid,
         offline: true,
       });
-      expect(dup.out_status).toBe('rejected_already_inside');
+      // Recorded, because it may be the only trace of a car that left unseen; the building still counts it once.
+      expect(dup.out_status).toBe('accepted_flagged');
+      const n = await c.query(`SELECT 1 FROM vehicle_inside WHERE plate_norm = 'MH12OF0006'`);
+      expect(n.rowCount).toBe(1);
       await as(MANAGER);
       const i = await c.query(`SELECT kind FROM gate_sync_issue WHERE plate_norm = 'MH12OF0006'`);
       expect(i.rows).toEqual([{ kind: 'DUPLICATE_IN' }]);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@gatebay/shared';
-import { BATCH_MAX, GateService } from '../src/server/gate';
+import { BATCH_MAX, GateService, clockShift } from '../src/server/gate';
 import { ID, setup, signIn, type Fixture } from './helpers';
 import type { AuthContext } from '../src/server/auth/types';
 
@@ -262,6 +262,129 @@ describe('offline batch', () => {
     const p = plate();
     await register(p);
     expect((await gate.batch(mgr, [ev(p)]))[0]!.status).toBe('rejected_device');
+  });
+});
+
+describe('a phone whose clock is wrong', () => {
+  const HOUR = 3600_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const logged = async (p: string) =>
+    (
+      await f.admin.query(
+        `SELECT direction, occurred_at, flagged FROM gate_event WHERE plate_norm = $1 ORDER BY occurred_at`,
+        [p],
+      )
+    ).rows as { direction: string; occurred_at: Date; flagged: boolean }[];
+  const kinds = async (p: string) =>
+    (await f.admin.query(`SELECT kind FROM gate_sync_issue WHERE plate_norm = $1`, [p])).rows.map(
+      (r) => r.kind as string,
+    );
+
+  it.each([
+    ['three hours fast', 3 * HOUR],
+    ['a day and a half slow', -36 * HOUR],
+  ])('%s: the times are corrected from its clock at sending', async (_, wrong) => {
+    const p = plate();
+    await register(p);
+    const phone = Date.now() + wrong; // what the phone believes it is now
+    const res = await gate.batch(
+      guard,
+      [
+        ev(p, 'IN', { occurredAt: iso(phone - 2 * HOUR) }),
+        ev(p, 'OUT', { occurredAt: iso(phone - HOUR) }),
+      ],
+      iso(phone),
+    );
+    expect(res.map((r) => r.status)).toEqual(['accepted', 'accepted']);
+    const [vin, out] = await logged(p);
+    expect(Math.abs(vin!.occurred_at.getTime() - (Date.now() - 2 * HOUR))).toBeLessThan(30_000);
+    expect(Math.abs(out!.occurred_at.getTime() - (Date.now() - HOUR))).toBeLessThan(30_000);
+    expect(await kinds(p)).toEqual([]);
+  });
+
+  it('without the phone time an entry from the future is kept, flagged and listed, not dropped', async () => {
+    const p = plate();
+    await register(p);
+    const res = await gate.batch(guard, [ev(p, 'IN', { occurredAt: iso(Date.now() + HOUR) })]);
+    expect(res[0]).toMatchObject({ status: 'accepted_flagged', flagged: true });
+    expect((await gate.inside(guard)).map((x) => x.plate)).toContain(p);
+    expect((await logged(p))[0]!.occurred_at.getTime()).toBeLessThan(Date.now() + 1000);
+    expect(await kinds(p)).toEqual(['CLOCK_WRONG']);
+  });
+
+  it('the correction is bounded, ignores travel time and ignores nonsense', () => {
+    const now = new Date('2030-01-01T12:00:00Z');
+    const at = (ms: number) => iso(now.getTime() + ms);
+    expect(clockShift(at(HOUR), now)).toBe(-HOUR);
+    expect(clockShift(at(-HOUR), now)).toBe(HOUR);
+    expect(clockShift(at(-40_000), now)).toBe(0);
+    expect(clockShift(at(73 * HOUR), now)).toBe(0);
+    for (const x of [undefined, null, 5, {}, '', 'yesterday']) expect(clockShift(x, now)).toBe(0);
+  });
+
+  it('a time that cannot be moved is refused without holding up the rest', async () => {
+    const p = plate();
+    await register(p);
+    const last = new Date(8.64e15);
+    const res = await gate.batch(
+      guard,
+      [ev(plate(), 'OUT', { occurredAt: last }), ev(p)],
+      iso(Date.now() - 2 * HOUR),
+    );
+    expect(res.map((r) => r.status)).toEqual(['invalid', 'accepted']);
+  });
+});
+
+describe('offline entries and exits, as the log keeps them', () => {
+  it('a registered car over its limit in "stop it" mode stays a registered car', async () => {
+    const p = plate();
+    await register(p);
+    await f.admin.query(`UPDATE company SET bay_limit = 0 WHERE id = $1`, [ID.companyA1]);
+    await f.admin.query(`UPDATE building SET quota_mode = 'BLOCK' WHERE id = $1`, [ID.buildingA]);
+    try {
+      const r = (await gate.batch(guard, [ev(p)]))[0]!;
+      expect(r).toMatchObject({ status: 'accepted_flagged', reason: 'REG_OVER_LIMIT_ASK' });
+      const { rows } = await f.admin.query(
+        `SELECT company_id, reason_code, vehicle_id IS NOT NULL AS known FROM gate_event WHERE plate_norm = $1`,
+        [p],
+      );
+      expect(rows).toEqual([
+        { company_id: ID.companyA1, reason_code: 'REG_OVER_LIMIT_ASK', known: true },
+      ]);
+    } finally {
+      await f.admin.query(`UPDATE company SET bay_limit = 10 WHERE id = $1`, [ID.companyA1]);
+      await f.admin.query(`UPDATE building SET quota_mode = 'WARN' WHERE id = $1`, [ID.buildingA]);
+    }
+  });
+
+  it('the same queue sent by two syncs at once is recorded once', async () => {
+    const p = plate();
+    await register(p);
+    const queue = [ev(p), ev(p, 'OUT')];
+    const both = await Promise.all([gate.batch(guard, queue), gate.batch(guard, queue)]);
+    for (const i of [0, 1])
+      expect(both.map((r) => r[i]!.status).sort()).toEqual(['accepted', 'duplicate']);
+  });
+});
+
+describe('two companies approve the same plate', () => {
+  it('using the newer approval leaves the older one usable', async () => {
+    const p = plate();
+    for (const [company, minutes] of [
+      [ID.companyA1, 20],
+      [ID.companyA2, 10],
+    ])
+      await f.admin.query(
+        `INSERT INTO access_request (building_id, company_id, plate_norm, status, deadline_at, hard_deadline_at, admit_until, decided_at)
+         VALUES ($1,$2,$3,'APPROVED', now() + interval '1 hour', now() + interval '2 hours', now() + interval '3 hours',
+                 now() - make_interval(mins => $4))`,
+        [ID.buildingA, company, p, minutes],
+      );
+    for (let i = 0; i < 2; i++) {
+      expect(await gate.record(guard, ev(p))).toMatchObject({ reason: 'APPROVED_REQUEST' });
+      expect((await gate.record(guard, ev(p, 'OUT'))).status).toBe('accepted');
+    }
+    expect((await gate.record(guard, ev(p))).status).toBe('ask'); // both are used now
   });
 });
 

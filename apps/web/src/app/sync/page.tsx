@@ -15,6 +15,7 @@ const KIND: Record<string, string> = {
   DUPLICATE_IN: 'Entry for a vehicle already inside',
   OUT_WITHOUT_IN: 'Exit with no entry',
   OFFLINE_OVERRIDE: 'Admitted offline against a rule',
+  CLOCK_WRONG: 'Phone clock was ahead, recorded at the time it arrived',
 };
 
 export default async function Sync({
