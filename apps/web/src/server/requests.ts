@@ -18,6 +18,7 @@ import {
 } from '@gatebay/shared';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
+import { limitAddress } from './network';
 
 const uuid = z.string().uuid();
 
@@ -243,7 +244,7 @@ export class RequestService {
   ): Promise<'approved' | 'declined'> {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) throw notFound();
     // Counted before the lookup, so parallel guesses cannot all pass; a link that exists gives the attempt back.
-    const miss: LimitUse[] = ip ? [[LINK_MISSES, ip]] : [];
+    const miss: LimitUse[] = ip ? [[LINK_MISSES, limitAddress(ip)]] : [];
     if (!(await this.db.limits.take(...miss))) throw new AppError('too_many_attempts', 429);
     const r = await this.db.anonymous.decideWithToken(hashToken(token), approve);
     if (r.status !== 'not_found') await this.db.limits.refund(...miss);
@@ -276,7 +277,7 @@ export class RequestService {
   async linkPage(token: string, ip?: string) {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
     // Past the limit a lookup answers as if the link did not exist, so the limit tells a guesser nothing.
-    const miss: LimitUse[] = ip ? [[LINK_MISSES, ip]] : [];
+    const miss: LimitUse[] = ip ? [[LINK_MISSES, limitAddress(ip)]] : [];
     if (!(await this.db.limits.take(...miss))) return null;
     const page = await this.db.anonymous.approvalPage(hashToken(token));
     if (page) await this.db.limits.refund(...miss);

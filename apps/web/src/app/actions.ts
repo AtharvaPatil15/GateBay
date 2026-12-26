@@ -131,7 +131,9 @@ export async function acceptAction(f: FormData): Promise<void> {
   const back = `/accept?token=${encodeURIComponent(token)}`;
   if (str(f, 'password') !== str(f, 'again')) await redirectWith(back, { e: 'password_mismatch' });
   await flash(back, async () => {
-    await services().auth.acceptInvitation(token, str(f, 'password'));
+    await setKnownDeviceCookie(
+      await services().auth.acceptInvitation(token, str(f, 'password'), await signInClient()),
+    );
     await redirectWith('/login', { ok: 'password_set' });
   });
 }

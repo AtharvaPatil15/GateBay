@@ -12,7 +12,8 @@ import {
   imageKey,
   recomputeOccupancy,
 } from '@gatebay/db';
-import { DemoService, POW_BITS, networkOf } from '../src/server/demo';
+import { DemoService, POW_BITS } from '../src/server/demo';
+import { networkOf } from '../src/server/network';
 import { plainInSandbox } from '../src/server/demo-text';
 import { setup, env, ID, type Fixture } from './helpers';
 

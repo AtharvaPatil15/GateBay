@@ -31,6 +31,7 @@ import {
 import { z } from 'zod';
 import type { Config } from '../config';
 import type { Mailer } from '../mail';
+import { limitAddress } from '../network';
 import { KnownDevices, type KnownDeviceCookie } from './known-device';
 import { toTenant, type AuthContext, type Role } from './types';
 
@@ -53,6 +54,7 @@ const BY_DEVICE: Limit = { name: 'login-device', max: 5, seconds: QUARTER }; // 
 const CODES: Limit = { name: 'codes', max: 5, seconds: QUARTER }; // one-time codes sent, per email
 const CODES_DEVICE: Limit = { name: 'codes-device', max: 5, seconds: QUARTER }; // the same, for a known device
 const RESETS: Limit = { name: 'reset', max: 5, seconds: QUARTER }; // per email and client
+const UNKNOWN: Limit = { name: 'unknown', max: 1, seconds: 1 }; // stops nobody: see requestPasswordReset
 const RESETS_BY_EMAIL: Limit = { name: 'reset-email', max: 10, seconds: QUARTER }; // per email alone
 
 interface NewSession {
@@ -98,11 +100,11 @@ export class AuthService {
 
   /** With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit. */
   private ipUse(ip: string | undefined): LimitUse {
-    return ip ? [BY_IP, ip] : [BY_UNTRUSTED, '*'];
+    return ip ? [BY_IP, limitAddress(ip)] : [BY_UNTRUSTED, '*'];
   }
   /** With no trustworthy address every client shares one count per email, so the limit stays at five there. */
   private emailUse(email: string, ip: string | undefined): LimitUse {
-    return [BY_EMAIL, `${email}|${ip ?? '*untrusted*'}`];
+    return [BY_EMAIL, `${email}|${ip ? limitAddress(ip) : '*untrusted*'}`];
   }
   private plus(ms: number): Date {
     return new Date(this.now().getTime() + ms);
@@ -159,7 +161,9 @@ export class AuthService {
 
     const user = owner ?? (parsed.success ? await anonymous.authLookupUser(email) : null);
     if (!user || !user.passwordHash || user.status !== 'ACTIVE') {
-      await burnPasswordCheck(input.password); // same cost whether or not the address exists
+      // same cost whether or not the address exists: the password check, and the transaction that records a failure
+      await burnPasswordCheck(input.password);
+      await this.idleWrite();
       return bad();
     }
     if (!(await verifyPassword(user.passwordHash, input.password))) {
@@ -215,6 +219,7 @@ export class AuthService {
           select: { id: true },
         }),
       );
+      // Waited for, unlike a reset message: only somebody with the right password gets here, and has to know if it failed.
       await this.d.mailer.send({
         to: email,
         subject: 'Your GateBay sign-in code',
@@ -524,13 +529,18 @@ export class AuthService {
     });
   }
 
-  async acceptInvitation(token: string, password: string): Promise<void> {
-    await this.checkNewPassword(token, 'INVITATION', password);
-    const ok = await this.d.db.anonymous.acceptInvitation(
-      hashToken(token),
-      await hashPassword(password),
-    );
-    if (!ok) throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+  /** Sets the first password. The browser becomes a known device, so nobody can lock a new person out beforehand. */
+  async acceptInvitation(
+    token: string,
+    password: string,
+    client: Client = {},
+  ): Promise<KnownDeviceCookie> {
+    const email = await this.checkNewPassword(token, 'INVITATION', password);
+    const passwordHash = await hashPassword(password);
+    const ok = await this.d.db.anonymous.acceptInvitation(hashToken(token), passwordHash);
+    if (!ok || !email)
+      throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    return this.known.add(client.knownDevice, email, passwordHash, this.now());
   }
 
   /**
@@ -549,27 +559,43 @@ export class AuthService {
     return account?.email ?? null;
   }
 
-  /** Always resolves the same way, so it cannot be used to find out who has an account. */
+  /**
+   * Always resolves the same way, so it cannot be used to find out who has an account. The message is sent after the
+   * answer: waiting for it, or passing on its failure, would tell a known address from an unknown one.
+   */
   async requestPasswordReset(emailInput: string, ip?: string): Promise<void> {
     const parsed = emailSchema.safeParse(emailInput);
     if (!parsed.success) return;
     const allowed = await this.d.db.limits.take(
-      [RESETS, `${parsed.data}|${ip ?? ''}`],
+      [RESETS, `${parsed.data}|${ip ? limitAddress(ip) : ''}`],
       [RESETS_BY_EMAIL, parsed.data],
     );
     if (!allowed) return;
     const token = newToken();
-    const userId = await this.d.db.anonymous.createPasswordReset(
-      parsed.data,
-      hashToken(token),
-      this.plus(RESET_HOURS * 3_600_000),
-    );
+    // The second call is there so that an unknown address, for which the first writes nothing, waits for a write too.
+    const [userId] = await Promise.all([
+      this.d.db.anonymous.createPasswordReset(
+        parsed.data,
+        hashToken(token),
+        this.plus(RESET_HOURS * 3_600_000),
+      ),
+      this.d.db.limits.take([UNKNOWN, newToken()]),
+    ]);
     if (!userId) return;
-    await this.d.mailer.send({
+    void this.sendLater({
       to: parsed.data,
       subject: 'Reset your GateBay password',
       text: `Choose a new password here: ${this.d.config.APP_URL}/reset?token=${token}\nThe link works once and expires in ${RESET_HOURS} hour.`,
     });
+  }
+
+  /** Never rejects. The log gets the kind of failure only: a mail error can quote the address or the message. */
+  private async sendLater(mail: Parameters<Mailer['send']>[0]): Promise<void> {
+    try {
+      await this.d.mailer.send(mail);
+    } catch (e) {
+      console.error('password reset message failed', e instanceof Error ? e.name : 'unknown');
+    }
   }
 
   /**
@@ -696,6 +722,22 @@ export class AuthService {
       );
     } catch {
       /* an audit failure must not turn a refused sign-in into a server error */
+    }
+  }
+
+  /**
+   * What `auditAuth` costs, for an email that is not in use: a transaction with one small write (a counter nobody reads,
+   * gone at the next sweep). Without it a wrong password is answered measurably sooner when there is no account.
+   */
+  private async idleWrite(): Promise<void> {
+    try {
+      await this.d.db.withContext(
+        { role: 'guard' },
+        (tx) =>
+          tx.$queryRaw`SELECT rate_limit_take(ARRAY[${hashToken(newToken())}], ARRAY[1], ARRAY[1])`,
+      );
+    } catch {
+      /* as in auditAuth */
     }
   }
 

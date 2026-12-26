@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { isIPv6 } from 'node:net';
 import { join } from 'node:path';
 import type { Db, DemoCaps, Limit, OutboxRow } from '@gatebay/db';
 import { AppError, forbidden, hashToken, hmac, safeEqual } from '@gatebay/shared';
 import { addDemoStory, generateTestWorld, type DemoStory, type TestWorld } from '@gatebay/seed';
 import type { AuthService } from './auth/service';
 import type { Config } from './config';
+import { networkOf } from './network';
 import { codeFor, tokenFor } from './passes';
 import samples from '../../public/demo-plates/labels.json';
 
@@ -24,29 +24,6 @@ const POW_TTL_MS = 10 * 60_000;
 /** One use per challenge, remembered for twice as long as a challenge lasts, so a clock that is off changes nothing. */
 const POW_USE: Limit = { name: 'demo-pow', max: 1, seconds: (2 * POW_TTL_MS) / 1000 };
 const SAMPLE_PLATES = 4; // the first four sample photos belong to registered cars; the rest are unknown cars
-
-/** The part of an address that stands for one client: the IPv4 address, or the first 64 bits of an IPv6 one. */
-export function networkOf(ip: string): string | null {
-  const v4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(ip); // includes IPv4-mapped IPv6
-  if (v4) {
-    const parts = v4.slice(1).map(Number);
-    return parts.every((n) => n <= 255) ? parts.join('.') : null;
-  }
-  if (!isIPv6(ip)) return null;
-  const [head = '', tail] = ip.split('::') as [string, string | undefined];
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const missing = 8 - left.length - right.length;
-  const groups =
-    tail === undefined
-      ? left
-      : [...left, ...Array<string>(Math.max(missing, 0)).fill('0'), ...right];
-  if (groups.length !== 8) return null;
-  return groups
-    .slice(0, 4)
-    .map((g) => g.toLowerCase().padStart(4, '0'))
-    .join(':');
-}
 
 function bitsOk(hash: Buffer, bits: number): boolean {
   let left = bits;

@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, type Db } from '@gatebay/db';
 import type { AppError } from '@gatebay/shared';
 import { AuthService, type LoginResult } from '../src/server/auth/service';
 import { DemoService, POW_BITS } from '../src/server/demo';
-import { PASSWORD, env, setup, type Fixture } from './helpers';
+import type { Mailer } from '../src/server/mail';
+import { RequestService } from '../src/server/requests';
+import { ID, PASSWORD, env, setup, signIn, type Fixture } from './helpers';
 
 /** Limits that all web processes share (known issues 12, 42, 47), and the way past a lockout for the owner (61). */
 const OWNER = 'admin.a2@example.com'; // signs in with a password alone
@@ -290,5 +292,124 @@ describe('a password reset is the way back in on a new browser', () => {
     );
     await setPassword(OWNER, PASSWORD);
     expect((await auth.login({ email: OWNER, password: PASSWORD })).step).toBe('done');
+  });
+});
+
+describe('an invited person', () => {
+  it('gets in although the email was attacked before the invitation was accepted', async () => {
+    const email = 'invited.early@example.com';
+    const mgr = await signIn(f, MANAGER);
+    await auth.invite(mgr.ctx, {
+      email,
+      displayName: 'Invited Early',
+      role: 'company_admin',
+      companyId: ID.companyA1,
+    });
+    await attack(email);
+    const mark = await auth.acceptInvitation(emailed(/token=([\w-]+)/, email), PASSWORD);
+    const login = (knownDevice?: string) =>
+      auth.login({ email, password: PASSWORD, ip: HOME, ...(knownDevice ? { knownDevice } : {}) });
+    expect(await codeOf(login())).toBe('too_many_attempts');
+    expect((await login(mark.value)).step).toBe('code');
+    // accepting did not reopen the email for anyone else
+    expect(await wrong('192.0.2.1', email)).toBe('too_many_attempts');
+  });
+});
+
+describe('IPv6 addresses count by /64', () => {
+  const NET = '2001:db8:1:1:';
+  const inNet = (i: number) => `${NET}:${(i + 1).toString(16)}`;
+
+  it('for sign-in, per email and per address', async () => {
+    for (let i = 0; i < 5; i++) expect(await wrong(inNet(i))).toBe('invalid_credentials');
+    expect(await wrong(inNet(9))).toBe('too_many_attempts');
+    expect(await wrong('2001:db8:1:2::1')).toBe('invalid_credentials');
+    for (let i = 0; i < 25; i++) await wrong(inNet(i), `nobody${i}@example.com`);
+    expect(await wrong(inNet(40), 'nobody@example.com')).toBe('too_many_attempts');
+    expect(
+      await codeOf(auth.verifyCode({ challengeId: randomUUID(), code: '123456', ip: inNet(41) })),
+    ).toBe('too_many_attempts');
+  });
+
+  it('for reset requests', async () => {
+    const sent = () => f.mailer.outbox.filter((m) => m.to === OWNER).length;
+    const before = sent();
+    for (let i = 0; i < 7; i++) await auth.requestPasswordReset(OWNER, inNet(i));
+    expect(sent() - before).toBe(5);
+    await auth.requestPasswordReset(OWNER, '2001:db8:1:2::1');
+    expect(sent() - before).toBe(6);
+  });
+
+  it('for approval links', async () => {
+    const requests = new RequestService(f.freshDb(), 'http://localhost:3000');
+    const guess = (ip: string) => codeOf(requests.decideWithToken('x'.repeat(43), true, ip));
+    for (let i = 0; i < 30; i++) expect(await guess(inNet(i))).toBe('not_found');
+    expect(await guess(inNet(50))).toBe('too_many_attempts');
+    expect(await guess('2001:db8:1:2::1')).toBe('not_found');
+  });
+});
+
+describe('asking for a reset, or guessing, does not show who has an account', () => {
+  const withMailer = (send: Mailer['send']) =>
+    new AuthService({
+      db: f.freshDb(),
+      config: f.config,
+      mailer: { send },
+    });
+
+  it('answers without waiting for a slow mail server', async () => {
+    let sent: () => void = () => undefined;
+    const send = vi.fn(() => new Promise<void>((resolve) => (sent = resolve)));
+    const a = withMailer(send);
+    // the send never finishes before this resolves: a service that waited for it would hang here
+    await expect(a.requestPasswordReset(OWNER, HOME)).resolves.toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(a.requestPasswordReset('nobody@example.com', HOME)).resolves.toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+    sent();
+  });
+
+  it('answers the same when the mail server fails, and logs no address', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      for (const send of [
+        () => Promise.reject(new Error(`550 no such user ${OWNER}`)),
+        () => {
+          throw new Error(`550 no such user ${OWNER}`);
+        },
+      ])
+        await expect(withMailer(send).requestPasswordReset(OWNER, HOME)).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(2));
+      expect(JSON.stringify(log.mock.calls)).not.toContain(OWNER);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('a wrong password costs one transaction with one write, known email or not', async () => {
+    const steps = async (email: string) => {
+      const db = f.freshDb();
+      let transactions = 0;
+      const counted: Db = {
+        ...db,
+        withContext: (ctx, fn) => {
+          transactions++;
+          return db.withContext(ctx, fn);
+        },
+      };
+      const written = async () =>
+        (
+          await f.admin.query<{ n: number }>(
+            'SELECT (SELECT count(*) FROM audit_log)::int + (SELECT count(*) FROM rate_limit)::int AS n',
+          )
+        ).rows[0]!.n;
+      const before = await written();
+      const a = new AuthService({ db: counted, config: f.config, mailer: f.mailer });
+      expect(await wrong(HOME, email, a)).toBe('invalid_credentials');
+      return { transactions, rows: (await written()) - before };
+    };
+    const known = await steps(OWNER);
+    expect(known).toEqual({ transactions: 1, rows: 4 }); // three counters and the record of the failure
+    expect(await steps('nobody@example.com')).toEqual(known);
   });
 });
