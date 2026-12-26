@@ -30,6 +30,18 @@ const POLL_MS = 2000;
 
 const LAST_SYNC_MS = 60_000;
 
+/** Kept as a key and its values, and put into words when shown, so it always reads in the language chosen now. */
+interface Msg {
+  key: Key;
+  vars?: Record<string, string | number>;
+  kind: 'ok' | 'err';
+}
+
+const errKey = (code: string): Key => {
+  const k = `err_${code}`;
+  return k in CATALOGS.en ? (k as Key) : 'err_generic';
+};
+
 /** Called when any request is answered 401: the session is gone, so the saved data must go (set by the component). */
 let onSessionLost: (() => void) | null = null;
 
@@ -82,7 +94,7 @@ export function GateApp(props: {
   /** Demo only: the synthetic photos offered in place of a camera. */
   samples?: { file: string; known: boolean }[];
 }) {
-  const { csrf, gates, companies } = props;
+  const { csrf, gates, companies, owner } = props;
   const [lang, setLang] = useState<Lang>('en');
   const [gateId, setGateId] = useState(gates[0]?.id ?? '');
   const [plate, setPlate] = useState('');
@@ -98,7 +110,7 @@ export function GateApp(props: {
   const [online, setOnline] = useState(true);
   const [queued, setQueued] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
+  const [msg, setMsg] = useState<Msg | null>(null);
   const acting = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [photoId, setPhotoId] = useState<string | null>(null);
@@ -128,8 +140,8 @@ export function GateApp(props: {
     cache.current = null;
     localStorage.removeItem('gb-req');
     setInside([]);
-    setMsg({ text: t(lang, 'err_unauthenticated'), kind: 'err' });
-  }, [lang]);
+    setMsg({ key: 'err_unauthenticated', kind: 'err' });
+  }, []);
 
   useEffect(() => {
     onSessionLost = () => void dropSavedData();
@@ -165,21 +177,25 @@ export function GateApp(props: {
     const lost = dropped + r.rejected.length;
     if (lost > 0) {
       const plates = r.rejected.map((x) => x.plate).join(', ');
-      setMsg({ text: t(lang, 'lostEvents', { n: lost, plates }), kind: 'err' });
-    } else if (!r.failed && r.sent > 0) setMsg({ text: t(lang, 'synced'), kind: 'ok' });
+      setMsg({ key: 'lostEvents', vars: { n: lost, plates }, kind: 'err' });
+    } else if (!r.failed && r.sent > 0) setMsg({ key: 'synced', kind: 'ok' });
     if (r.sent > 0) void refreshInside();
     setOnline(!r.failed);
-  }, [csrf, lang, refreshInside, refreshQueue, dropSavedData]);
+  }, [csrf, refreshInside, refreshQueue, dropSavedData]);
 
-  // Startup: remembered language and gate, the service worker, the saved plate list, then the first sync.
+  // The language and gate remembered on this phone.
   useEffect(() => {
     const l = localStorage.getItem('gb-lang');
     if (isLang(l)) setLang(l);
     const g = localStorage.getItem('gb-gate');
     if (g && gates.some((x) => x.id === g)) setGateId(g);
+  }, [gates]);
+
+  // Startup: the service worker, the saved plate list, then the first sync, repeated every minute and on reconnecting.
+  useEffect(() => {
     if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');
     void (async () => {
-      await store.claim(props.owner);
+      await store.claim(owner);
       cache.current = await store.loadCache();
       await refreshQueue();
       await refreshInside();
@@ -205,7 +221,7 @@ export function GateApp(props: {
       window.removeEventListener('online', up);
       window.removeEventListener('offline', down);
     };
-  }, []);
+  }, [csrf, owner, refreshInside, refreshQueue, sync]);
 
   // An open request survives a reload of the page (known issue 31): it is kept on this phone until it is answered
   // or the guard signs out, and the poll below then fetches its real state. A saved one the server no longer knows
@@ -257,17 +273,12 @@ export function GateApp(props: {
     localStorage.setItem('gb-lang', lang);
   }, [lang]);
 
-  const errText = (code: string): string => {
-    const k = `err_${code}` as Key;
-    return k in CATALOGS.en ? L(k) : L('err_generic');
-  };
-
   async function check(e: React.FormEvent) {
     e.preventDefault();
     setMsg(null);
     setShown(null);
     const p = plate.trim();
-    if (!p) return setMsg({ text: L('err_plate_empty'), kind: 'err' });
+    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
     setBusy(true);
     try {
       const look = await call<Lookup>(csrf, '/api/gate/lookup', {
@@ -279,13 +290,13 @@ export function GateApp(props: {
       setOnline(true);
     } catch (err) {
       if ((err as { api?: boolean }).api)
-        setMsg({ text: errText((err as Error).message), kind: 'err' });
+        setMsg({ key: errKey((err as Error).message), kind: 'err' });
       else {
         // No network: the saved list is a hint, and the guard decides. The plate is checked by the same rules as on
         // the server, so a letter the server would refuse is never silently dropped here.
         setOnline(false);
         const n = normalisePlate(p);
-        if (!n.ok) setMsg({ text: errText(`plate_${n.reason}`), kind: 'err' });
+        if (!n.ok) setMsg({ key: errKey(`plate_${n.reason}`), kind: 'err' });
         else
           setShown({
             offline: true,
@@ -332,13 +343,14 @@ export function GateApp(props: {
       if (r.status === 'ok' && top) {
         setPlate(top.text);
         setMsg({
-          text: L('photoRead', { pct: String(Math.round(top.confidence * 100)) }),
+          key: 'photoRead',
+          vars: { pct: String(Math.round(top.confidence * 100)) },
           kind: 'ok',
         });
-      } else setMsg({ text: L(r.status === 'none' ? 'photoNone' : 'photoDown'), kind: 'ok' });
+      } else setMsg({ key: r.status === 'none' ? 'photoNone' : 'photoDown', kind: 'ok' });
     } catch (err) {
       const code = (err as Error).message;
-      setMsg({ text: errText(code), kind: 'err' });
+      setMsg({ key: errKey(code), kind: 'err' });
     } finally {
       if (fileInput.current) fileInput.current.value = '';
       setBusy(false);
@@ -372,21 +384,21 @@ export function GateApp(props: {
           r.status !== 'accepted_flagged' &&
           r.status !== 'duplicate'
         ) {
-          setMsg({ text: errText(r.status), kind: 'err' });
+          setMsg({ key: errKey(r.status), kind: 'err' });
           acting.current = false;
           setBusy(false);
           return;
         }
       }
       setMsg({
-        text: L(kind === 'IN' ? 'recordedIn' : kind === 'OUT' ? 'recordedOut' : 'recordedAway'),
+        key: kind === 'IN' ? 'recordedIn' : kind === 'OUT' ? 'recordedOut' : 'recordedAway',
         kind: 'ok',
       });
       setOnline(true);
       void refreshInside();
     } catch (err) {
       if ((err as { api?: boolean }).api) {
-        setMsg({ text: errText((err as Error).message), kind: 'err' });
+        setMsg({ key: errKey((err as Error).message), kind: 'err' });
         acting.current = false;
         setBusy(false);
         return;
@@ -410,7 +422,7 @@ export function GateApp(props: {
         });
       await refreshQueue();
       setOnline(false);
-      setMsg({ text: L('offlineSaved'), kind: 'ok' });
+      setMsg({ key: 'offlineSaved', kind: 'ok' });
     }
     setShown(null);
     // Only the request this action belongs to is finished; another plate's open request stays on screen.
@@ -440,7 +452,7 @@ export function GateApp(props: {
       setShown(null);
       setPurpose('');
     } catch (err) {
-      setMsg({ text: errText((err as Error).message), kind: 'err' });
+      setMsg({ key: errKey((err as Error).message), kind: 'err' });
     }
     setBusy(false);
   }
@@ -457,7 +469,7 @@ export function GateApp(props: {
         setReq({ ...req, status: cur.status });
       }
     } catch (err) {
-      setMsg({ text: errText((err as Error).message), kind: 'err' });
+      setMsg({ key: errKey((err as Error).message), kind: 'err' });
     }
     setBusy(false);
   }
@@ -467,7 +479,7 @@ export function GateApp(props: {
     setMsg(null);
     setShown(null);
     const p = plate.trim();
-    if (!p) return setMsg({ text: L('err_plate_empty'), kind: 'err' });
+    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
     setBusy(true);
     try {
       const r = await call<{ passId: string; look: Lookup }>(csrf, '/api/gate/pass-check', {
@@ -481,8 +493,8 @@ export function GateApp(props: {
       const c = (err as Error).message;
       if (!(err as { api?: boolean }).api) {
         setOnline(false);
-        setMsg({ text: L('offlinePass'), kind: 'err' });
-      } else setMsg({ text: c === 'pass_not_found' ? L('passNotFound') : errText(c), kind: 'err' });
+        setMsg({ key: 'offlinePass', kind: 'err' });
+      } else setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
     }
     setBusy(false);
   }
@@ -681,7 +693,7 @@ export function GateApp(props: {
 
       {msg ? (
         <p className={`gmsg ${msg.kind}`} role={msg.kind === 'err' ? 'alert' : 'status'}>
-          {msg.text}
+          {L(msg.key, msg.vars)}
         </p>
       ) : null}
 
