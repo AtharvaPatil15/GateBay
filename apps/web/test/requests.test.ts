@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AppError } from '@gatebay/shared';
+import { AppError, hashToken } from '@gatebay/shared';
 import { GateService } from '../src/server/gate';
 import { PassService, codeFor } from '../src/server/passes';
 import { RequestService } from '../src/server/requests';
@@ -402,5 +402,101 @@ describe('limits and races (known issues 26, 33, 34, 48 to 53)', () => {
       gate.lookup(guard, { plate: plate(), gateId: ID.gateA, passId: 'nope' }),
       'invalid_pass',
     );
+  });
+});
+
+describe('a suspended company', () => {
+  const setStatus = (status: string) =>
+    f.admin.query(`UPDATE company SET status = $1::company_status WHERE id = $2`, [
+      status,
+      ID.companyA1,
+    ]);
+  const statusOf = async (id: string) =>
+    (await f.admin.query(`SELECT status FROM access_request WHERE id = $1`, [id])).rows[0].status;
+
+  it('cannot answer by link or in the console; the building manager still can', async () => {
+    const byLink = await requests.create(guard, { plate: plate(), companyId: ID.companyA1 });
+    const byConsole = await requests.create(guard, { plate: plate(), companyId: ID.companyA1 });
+    const token = await tokenFor(byLink.id, ID.adminA1);
+    await setStatus('SUSPENDED');
+    try {
+      const answer = (c: typeof mgr, id: string) =>
+        f.db.withContext(
+          {
+            userId: c.userId,
+            buildingId: ID.buildingA,
+            companyId: c.companyId ?? '',
+            role: c.role!,
+          },
+          (tx) =>
+            tx.$queryRaw<{ out_status: string }[]>`
+              SELECT out_status FROM request_decide(${id}::uuid, true, NULL)`,
+        );
+      expect((await f.db.anonymous.decideWithToken(hashToken(token), true)).status).toBe(
+        'forbidden',
+      );
+      expect((await answer(ca1, byConsole.id))[0]!.out_status).toBe('forbidden');
+      expect(await statusOf(byLink.id)).toBe('PENDING');
+      expect(await statusOf(byConsole.id)).toBe('PENDING');
+      expect((await answer(mgr, byConsole.id))[0]!.out_status).toBe('approved');
+    } finally {
+      await setStatus('ACTIVE');
+    }
+  });
+
+  it('an approval given at the moment of the suspension does not survive it', async () => {
+    const r = await requests.create(guard, { plate: plate(), companyId: ID.companyA1 });
+    const c = await f.admin.connect();
+    let suspended: Promise<unknown> | undefined;
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `SELECT set_config('app.user_id',$1,true), set_config('app.building_id',$2,true),
+                set_config('app.company_id',$3,true), set_config('app.role','company_admin',true)`,
+        [ID.adminA1, ID.buildingA, ID.companyA1],
+      );
+      const d = await c.query(`SELECT out_status FROM request_decide($1, true, NULL)`, [r.id]);
+      expect(d.rows[0].out_status).toBe('approved');
+      // The suspension starts while the answer is not committed yet, and has to wait for it.
+      suspended = setStatus('SUSPENDED');
+      await new Promise((done) => setTimeout(done, 200));
+      await c.query('COMMIT');
+      await suspended;
+      expect(await statusOf(r.id)).toBe('REVOKED');
+    } finally {
+      await c.query('ROLLBACK');
+      c.release();
+      await suspended;
+      await setStatus('ACTIVE');
+    }
+  });
+
+  it('loses the approvals its own admin gave and nobody used; a manager approval and a used one stand', async () => {
+    const make = async (by: string, consumed: boolean) =>
+      (
+        await f.admin.query(
+          `INSERT INTO access_request (building_id, company_id, plate_norm, status, deadline_at, hard_deadline_at,
+                                       decided_by, decided_channel, decided_at, admit_until, consumed_at)
+           VALUES ($1,$2,$3,'APPROVED', now() + interval '5 minutes', now() + interval '30 minutes', $4, 'INBOX',
+                   now(), now() + interval '30 minutes', CASE WHEN $5 THEN now() END) RETURNING id`,
+          [ID.buildingA, ID.companyA1, plate(), by, consumed],
+        )
+      ).rows[0].id as string;
+    const own = await make(ID.adminA1, false);
+    const used = await make(ID.adminA1, true);
+    const managers = await make(ID.mgrA, false);
+    await setStatus('SUSPENDED');
+    try {
+      expect(await statusOf(own)).toBe('REVOKED');
+      expect(await statusOf(used)).toBe('APPROVED');
+      expect(await statusOf(managers)).toBe('APPROVED');
+      const audit = await f.admin.query(
+        `SELECT detail FROM audit_log WHERE action = 'request.revoked' AND subject_id = $1`,
+        [own],
+      );
+      expect(audit.rows).toEqual([{ detail: { reason: 'company_suspended' } }]);
+    } finally {
+      await setStatus('ACTIVE');
+    }
   });
 });

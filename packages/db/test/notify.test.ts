@@ -141,6 +141,64 @@ describe('delivery', () => {
   });
 });
 
+describe('a slow provider (no transaction is open while it is called)', () => {
+  const COUNT = 40;
+  const slow = (calls: string[], ms: number) => ({
+    async send(m: { to: string }) {
+      calls.push(m.to);
+      await new Promise((done) => setTimeout(done, ms));
+      return { ok: true as const, status: 'SENT' as const };
+    },
+  });
+  const fill = async (tag: string) => {
+    // whatever other tests left waiting would be counted here
+    await admin.query(`UPDATE notification SET status = 'CANCELLED' WHERE status = 'QUEUED'`);
+    await admin.query(
+      `INSERT INTO notification (building_id, user_id, channel, recipient_address, template, body_rendered)
+       SELECT $1, $2, 'EMAIL', $3 || g || '@example.com', 'test.slow', 'text' FROM generate_series(1, $4::int) g`,
+      [ID.buildingA, ID.adminA1, tag, COUNT],
+    );
+  };
+  const statuses = async (tag: string) =>
+    (
+      await admin.query(
+        `SELECT status, count(*)::int AS n FROM notification WHERE recipient_address LIKE $1 || '%' GROUP BY status`,
+        [tag],
+      )
+    ).rows;
+
+  it('sends forty messages at 150 ms each, once each', async () => {
+    await fill('slow');
+    const calls: string[] = [];
+    const r = await dispatchDue(db, slow(calls, 150));
+    expect(r).toEqual({ sent: COUNT, failed: 0, cancelled: 0 });
+    expect(await statuses('slow')).toEqual([{ status: 'SENT', n: COUNT }]);
+    expect(calls).toHaveLength(COUNT);
+  });
+
+  it('two runs at the same time share the work and never send one message twice', async () => {
+    await fill('pair');
+    const calls: string[] = [];
+    const runs = await Promise.all([
+      dispatchDue(db, slow(calls, 20)),
+      dispatchDue(db, slow(calls, 20)),
+    ]);
+    expect(runs.reduce((a, r) => a + r.sent, 0)).toBe(COUNT);
+    expect(calls).toHaveLength(COUNT);
+    expect(new Set(calls).size).toBe(COUNT);
+    expect(await statuses('pair')).toEqual([{ status: 'SENT', n: COUNT }]);
+  });
+
+  it('a message claimed by a worker that died waits for the claim to end, then is sent', async () => {
+    await fill('dead');
+    await admin.query(
+      `UPDATE notification SET claimed_until = now() + interval '5 minutes' WHERE recipient_address LIKE 'dead%'`,
+    );
+    expect((await dispatchDue(db)).sent).toBe(0);
+    expect((await dispatchDue(db, undefined, new Date(Date.now() + 6 * MIN))).sent).toBe(COUNT);
+  });
+});
+
 describe('timeouts', () => {
   it('escalates at the deadline: the manager is told with their own working link', async () => {
     const id = await newRequest('MH12NT0020', { deadlineMin: -1, hardMin: 30 });

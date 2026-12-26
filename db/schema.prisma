@@ -40,6 +40,8 @@ model access_request {
   @@index([company_id], map: "access_request_company_idx")
   @@index([building_id, status, deadline_at], map: "access_request_deadline_idx")
   @@index([building_id, status, hard_deadline_at], map: "access_request_hard_deadline_idx")
+  @@index([hard_deadline_at], map: "access_request_open_end_idx", where: raw("(status = ANY (ARRAY['PENDING'::request_status, 'ESCALATED'::request_status]))"))
+  @@index([deadline_at], map: "access_request_pending_idx", where: raw("(status = 'PENDING'::request_status)"))
 }
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
@@ -259,6 +261,7 @@ model gate_event {
   @@index([building_id, plate_norm, occurred_at(sort: Desc)], map: "gate_event_plate_idx")
   @@index([building_id, occurred_at(sort: Desc)], map: "gate_event_time_idx")
   @@index([company_id, occurred_at(sort: Desc)], map: "gate_event_company_idx")
+  @@index([access_request_id], map: "gate_event_request_idx", where: raw("(access_request_id IS NOT NULL)"))
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
@@ -316,12 +319,15 @@ model notification {
   read_at           DateTime?            @db.Timestamptz(6)
   created_at        DateTime             @default(now()) @db.Timestamptz(6)
   updated_at        DateTime             @default(now()) @db.Timestamptz(6)
+  claimed_until     DateTime?            @db.Timestamptz(6)
   access_request    access_request?      @relation(fields: [access_request_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
   building          building             @relation(fields: [building_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   user              user?                @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   visitor_pass      visitor_pass?        @relation(fields: [visitor_pass_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
 
-  @@index([status, send_after], map: "notification_due_idx")
+  @@index([send_after], map: "notification_due_idx", where: raw("(status = 'QUEUED'::notification_status)"))
+  @@index([access_request_id], map: "notification_request_idx", where: raw("(access_request_id IS NOT NULL)"))
+  @@index([visitor_pass_id], map: "notification_pass_idx", where: raw("(visitor_pass_id IS NOT NULL)"))
   @@index([user_id], map: "notification_user_idx", where: raw("(user_id IS NOT NULL)"))
 }
 
@@ -488,6 +494,7 @@ model visitor_pass {
   @@unique([building_id, code_hmac], map: "visitor_pass_active_code_key", where: raw("(status = 'ACTIVE'::pass_status)"))
   @@unique([id, building_id])
   @@index([company_id], map: "visitor_pass_company_idx")
+  @@index([valid_to], map: "visitor_pass_active_end_idx", where: raw("(status = 'ACTIVE'::pass_status)"))
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.

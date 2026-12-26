@@ -263,6 +263,7 @@ const DEFINER_FUNCTIONS = [
   'approval_public',
   'auth_lookup_user',
   'building_create_occupancy',
+  'company_suspended',
   'create_password_reset',
   'demo_create_sandbox',
   'demo_device_of',

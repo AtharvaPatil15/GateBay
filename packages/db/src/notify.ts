@@ -93,10 +93,69 @@ interface Due {
   request_status: string | null;
 }
 
+/** One run sends at most this many, claimed a few at a time so that one claim never has to cover a long queue. */
+const RUN_LIMIT = 100;
+const CLAIM_SIZE = 10;
+/** A provider that does not answer is treated like one that refused. */
+const SEND_TIMEOUT_MS = 20_000;
+/** Longer than CLAIM_SIZE sends that all time out, so a claim cannot run out under a worker that is still busy. */
+const CLAIM_MS = 5 * 60_000;
+
+/** Takes the next few messages for this worker. SKIP LOCKED and `claimed_until` keep every other worker off them. */
+async function claimDue(
+  tx: Tx,
+  now: Date,
+  limit: number,
+): Promise<{ send: Due[]; cancelled: number }> {
+  const due = await tx.$queryRaw<Due[]>`
+    SELECT n.id, n.channel, n.recipient_address, n.body_rendered, n.access_request_id, n.user_id, n.template,
+           r.status::text AS request_status
+      FROM notification n LEFT JOIN access_request r ON r.id = n.access_request_id AND r.building_id = n.building_id
+     WHERE n.status = 'QUEUED' AND n.channel IN ('EMAIL', 'SMS') AND n.send_after <= ${now}::timestamptz
+       AND (n.claimed_until IS NULL OR n.claimed_until <= ${now}::timestamptz)
+     ORDER BY n.send_after LIMIT ${limit} FOR UPDATE OF n SKIP LOCKED`;
+  const stale = (n: Due) =>
+    (n.template.startsWith('request.') &&
+      !['PENDING', 'ESCALATED'].includes(n.request_status ?? '')) ||
+    !n.recipient_address ||
+    !n.body_rendered;
+  const send = due.filter((n) => !stale(n));
+  const cancel = due.filter(stale).map((n) => n.id);
+  if (cancel.length > 0)
+    await tx.$executeRaw`UPDATE notification SET status = 'CANCELLED' WHERE id = ANY(${cancel}::uuid[])`;
+  if (send.length > 0)
+    await tx.$executeRaw`
+      UPDATE notification SET claimed_until = ${new Date(now.getTime() + CLAIM_MS)}::timestamptz
+       WHERE id = ANY(${send.map((n) => n.id)}::uuid[])`;
+  return { send, cancelled: cancel.length };
+}
+
+type SendResult = Awaited<ReturnType<Transport['send']>>;
+
+/** A transport that throws or hangs counts as a failed send, so the fallback runs and the rest of the batch goes on. */
+async function trySend(transport: Transport, n: Due): Promise<SendResult> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      transport.send({ channel: n.channel, to: n.recipient_address!, body: n.body_rendered! }),
+      new Promise<SendResult>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false }), SEND_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Sends what is due. A message about a request that is no longer open is cancelled instead of sent. A hard failure of
- * the email brings the same person's SMS forward (FR-30). Rows are claimed with SKIP LOCKED so two workers never send
- * the same message.
+ * the email brings the same person's SMS forward (FR-30).
+ *
+ * No transaction is open while a provider is being called: messages are claimed in one short transaction, sent, and
+ * each result is recorded on its own. A worker that dies in between leaves its claim to run out, and the message is
+ * then sent by the next run: possibly twice, never not at all.
  */
 export async function dispatchDue(
   db: Db,
@@ -104,43 +163,40 @@ export async function dispatchDue(
   now: Date = new Date(),
 ): Promise<{ sent: number; failed: number; cancelled: number }> {
   const out = { sent: 0, failed: 0, cancelled: 0 };
-  return db.withContext({ role: 'worker' }, async (tx) => {
-    const due = await tx.$queryRaw<Due[]>`
-      SELECT n.id, n.channel, n.recipient_address, n.body_rendered, n.access_request_id, n.user_id, n.template,
-             r.status::text AS request_status
-        FROM notification n LEFT JOIN access_request r ON r.id = n.access_request_id AND r.building_id = n.building_id
-       WHERE n.status = 'QUEUED' AND n.channel IN ('EMAIL', 'SMS') AND n.send_after <= ${now}::timestamptz
-       ORDER BY n.send_after LIMIT 100 FOR UPDATE OF n SKIP LOCKED`;
-    for (const n of due) {
-      const stale =
-        n.template.startsWith('request.') &&
-        !['PENDING', 'ESCALATED'].includes(n.request_status ?? '');
-      if (stale || !n.recipient_address || !n.body_rendered) {
-        await tx.$executeRaw`UPDATE notification SET status = 'CANCELLED' WHERE id = ${n.id}::uuid`;
-        out.cancelled++;
-        continue;
-      }
-      // A transport that throws counts as a failed send, so the fallback runs and the rest of the batch goes on.
-      const r = await transport
-        .send({ channel: n.channel, to: n.recipient_address, body: n.body_rendered })
-        .catch(() => ({ ok: false as const }));
-      if (r.ok) {
-        await tx.$executeRaw`
-          UPDATE notification SET status = ${r.status ?? 'SENT'}::notification_status, provider_id = ${r.providerId ?? null},
-                 sent_at = ${now}::timestamptz WHERE id = ${n.id}::uuid`;
-        out.sent++;
-      } else {
-        await tx.$executeRaw`UPDATE notification SET status = 'FAILED' WHERE id = ${n.id}::uuid`;
-        out.failed++;
-        if (n.channel === 'EMAIL' && n.access_request_id && n.user_id)
-          await tx.$executeRaw`
-            UPDATE notification SET send_after = ${now}::timestamptz
-             WHERE access_request_id = ${n.access_request_id}::uuid AND user_id = ${n.user_id}::uuid
-               AND channel = 'SMS' AND status = 'QUEUED' AND send_after > ${now}::timestamptz`;
-      }
+  const started = Date.now();
+  // The caller's time plus what this run has taken, so that late claims are as long as early ones.
+  const clock = () => new Date(now.getTime() + (Date.now() - started));
+  for (let left = RUN_LIMIT; left > 0;) {
+    const batch = await db.withContext({ role: 'worker' }, (tx) =>
+      claimDue(tx, clock(), Math.min(left, CLAIM_SIZE)),
+    );
+    const claimed = batch.send.length + batch.cancelled;
+    if (claimed === 0) break;
+    left -= claimed;
+    out.cancelled += batch.cancelled;
+    for (const n of batch.send) {
+      const r = await trySend(transport, n);
+      await db.withContext({ role: 'worker' }, (tx) => recordResult(tx, n, r, clock()));
+      if (r.ok) out.sent++;
+      else out.failed++;
     }
-    return out;
-  });
+  }
+  return out;
+}
+
+async function recordResult(tx: Tx, n: Due, r: SendResult, at: Date): Promise<void> {
+  if (r.ok) {
+    await tx.$executeRaw`
+      UPDATE notification SET status = ${r.status ?? 'SENT'}::notification_status, provider_id = ${r.providerId ?? null},
+             sent_at = ${at}::timestamptz, claimed_until = NULL WHERE id = ${n.id}::uuid`;
+    return;
+  }
+  await tx.$executeRaw`UPDATE notification SET status = 'FAILED', claimed_until = NULL WHERE id = ${n.id}::uuid`;
+  if (n.channel === 'EMAIL' && n.access_request_id && n.user_id)
+    await tx.$executeRaw`
+      UPDATE notification SET send_after = ${at}::timestamptz
+       WHERE access_request_id = ${n.access_request_id}::uuid AND user_id = ${n.user_id}::uuid
+         AND channel = 'SMS' AND status = 'QUEUED' AND send_after > ${at}::timestamptz`;
 }
 
 /**
