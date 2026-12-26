@@ -7,13 +7,15 @@ try {
   /* CI sets the variables directly */
 }
 
+const baseURL = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:3000';
+
 export default defineConfig({
   testDir: 'e2e',
   timeout: 120_000,
   workers: 1,
   reporter: [['list']],
   use: {
-    baseURL: 'http://127.0.0.1:3000',
+    baseURL,
     viewport: { width: 390, height: 844 },
     trace: 'retain-on-failure',
   },
@@ -23,7 +25,7 @@ export default defineConfig({
     command: process.env.CI
       ? 'npm run build --workspace apps/web && npm run start --workspace apps/web'
       : 'npm run dev',
-    url: 'http://127.0.0.1:3000/login',
+    url: `${baseURL}/login`,
     reuseExistingServer: !process.env.CI,
     timeout: process.env.CI ? 420_000 : 180_000,
   },
