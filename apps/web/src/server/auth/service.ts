@@ -51,6 +51,7 @@ export interface AuthDeps {
   mailer: Mailer;
   now?: () => Date;
   byEmail?: Throttle;
+  byEmailAnywhere?: Throttle;
   byIp?: Throttle;
 }
 
@@ -65,7 +66,8 @@ const RANK: Record<string, number> = {
 /** Everything about who a person is and whether they may come in. */
 export class AuthService {
   private readonly now: () => Date;
-  private readonly byEmail: Throttle;
+  private readonly byEmail: Throttle; // per address and client, so a stranger cannot lock the owner out
+  private readonly byEmailAnywhere: Throttle; // cap per address alone, against guessing from many clients
   private readonly byIp: Throttle;
   private readonly byUntrusted: Throttle; // shared ceiling used only when no client address is available
   private readonly challenges = new MemoryThrottle(5);
@@ -75,6 +77,7 @@ export class AuthService {
   constructor(private readonly d: AuthDeps) {
     this.now = d.now ?? (() => new Date());
     this.byEmail = d.byEmail ?? new MemoryThrottle(5);
+    this.byEmailAnywhere = d.byEmailAnywhere ?? new MemoryThrottle(50);
     this.byIp = d.byIp ?? new MemoryThrottle(30);
     this.byUntrusted = new MemoryThrottle(600);
   }
@@ -107,13 +110,27 @@ export class AuthService {
     const email = parsed.success ? parsed.data : '';
     // With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit.
     const ipKey = input.ip ?? '*untrusted*';
-    if (this.byEmail.blocked(email) || this.ipT(ipKey).blocked(ipKey))
+    // Failures count per email and client. With no trustworthy address every client shares one count per email, so the
+    // limit stays at five there.
+    const emailKey = `${email}|${ipKey}`;
+    if (
+      this.byEmail.blocked(emailKey) ||
+      this.byEmailAnywhere.blocked(email) ||
+      this.ipT(ipKey).blocked(ipKey)
+    )
       throw new AppError('too_many_attempts', 429);
 
     // The attempt is counted now, before the slow password check, so parallel guesses cannot all slip under the limit.
-    // A success gives the address count back to zero and refunds the address one.
-    this.byEmail.fail(email);
+    // A success clears the count for this email and client, and gives back one attempt on the two wider counts.
+    // The cap per email is not cleared: the owner signing in must not hand an attacker a fresh allowance.
+    this.byEmail.fail(emailKey);
+    this.byEmailAnywhere.fail(email);
     this.ipT(ipKey).fail(ipKey);
+    const succeeded = (): void => {
+      this.byEmail.clear(emailKey);
+      this.byEmailAnywhere.refund(email);
+      this.ipT(ipKey).refund(ipKey);
+    };
     const bad = async (): Promise<never> => {
       throw new AppError('invalid_credentials', 401);
     };
@@ -181,12 +198,10 @@ export class AuthService {
         subject: 'Your GateBay sign-in code',
         text: `Your sign-in code is ${code}. It works once and expires in ${OTP_MINUTES} minutes.`,
       });
-      this.byEmail.clear(email);
-      this.ipT(ipKey).refund(ipKey);
+      succeeded();
       return { step: 'code', challengeId };
     }
-    this.byEmail.clear(email);
-    this.ipT(ipKey).refund(ipKey);
+    succeeded();
     return this.startSession(user, deviceId, deviceBuilding, false);
   }
 
