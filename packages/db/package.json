@@ -11,11 +11,11 @@
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "pg": "^8.23.1",
+    "prisma": "7.10.1",
     "@gatebay/seed": "*",
     "@gatebay/shared": "*"
   },
   "devDependencies": {
-    "@types/pg": "^8.15.0",
-    "prisma": "7.10.1"
+    "@types/pg": "^8.15.0"
   }
 }

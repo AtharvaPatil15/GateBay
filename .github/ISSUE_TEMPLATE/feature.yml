@@ -1,0 +1,14 @@
+name: Idea
+description: A change or a new feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: Who has it and when. A guard at the gate, a company admin, a building manager?
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you suggest, and what else you considered

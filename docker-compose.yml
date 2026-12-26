@@ -1,3 +1,5 @@
+# The project name is this folder's name unless COMPOSE_PROJECT_NAME is set in .env. Two clones in folders with the same
+# name would share one database: set COMPOSE_PROJECT_NAME and DB_PORT in one of them.
 services:
   db:
     image: postgres:17-alpine
@@ -6,7 +8,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (copy .env.example)}
     ports:
-      - '127.0.0.1:5433:5432'
+      - '127.0.0.1:${DB_PORT:-5433}:5432'
     volumes:
       - gatebay-db:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro

@@ -69,6 +69,7 @@ services:
       DEMO_PER_BUCKET: ${DEMO_PER_BUCKET:-3}
       DEMO_PER_BUCKET_HOUR: ${DEMO_PER_BUCKET_HOUR:-3}
       DEMO_CONTACT: ${DEMO_CONTACT:-}
+      DEMO_REPO_URL: ${DEMO_REPO_URL:-}
     volumes:
       - images:/data/images
     networks: [edge, data, reader]

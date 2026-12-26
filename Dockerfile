@@ -19,6 +19,12 @@ COPY tsconfig.base.json ./
 RUN APP_SECRET=build-time-placeholder-not-used-at-runtime-0123456789 \
     DATABASE_URL_APP=postgresql://build:build@localhost:5432/build \
     npm run build --workspace apps/web
+# Only what runs goes into the final image. tsx (worker, tools) and prisma (migrations) are runtime dependencies.
+# npm keeps two things nothing uses at run time: Playwright (an optional peer of Next.js) and the musl builds of native
+# packages, which are for Alpine. This image is Debian.
+RUN npm prune --omit=dev --no-audit --no-fund \
+    && rm -rf apps/web/.next/cache node_modules/@playwright node_modules/playwright node_modules/playwright-core \
+       node_modules/@next/swc-*-musl node_modules/@img/*musl* node_modules/@node-rs/*-musl
 
 FROM node:22-bookworm-slim
 WORKDIR /app

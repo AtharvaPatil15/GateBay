@@ -1,0 +1,33 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    groups:
+      development:
+        dependency-type: development
+        update-types: [minor, patch]
+      production:
+        dependency-type: production
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directories: [/, /.github/actions/setup]
+    schedule: { interval: weekly }
+    groups:
+      actions: { patterns: ['*'] }
+  - package-ecosystem: docker
+    directories: [/, /services/reader]
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directories: [/, /deploy]
+    schedule: { interval: weekly }
+    ignore:
+      # A new major version of Postgres cannot read the old data folder: that needs a planned dump and restore.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+  - package-ecosystem: pip
+    directory: /services/reader
+    schedule: { interval: weekly }
+    groups:
+      reader: { patterns: ['*'] }
