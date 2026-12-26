@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { isIPv6 } from 'node:net';
 import { join } from 'node:path';
-import type { Db, DemoCaps, OutboxRow } from '@gatebay/db';
+import type { Db, DemoCaps, Limit, OutboxRow } from '@gatebay/db';
 import { AppError, forbidden, hashToken, hmac, safeEqual } from '@gatebay/shared';
 import { addDemoStory, generateTestWorld, type DemoStory, type TestWorld } from '@gatebay/seed';
 import type { AuthService } from './auth/service';
@@ -21,6 +21,8 @@ export const DEMO_PURPOSES = [
 
 export const POW_BITS = 16;
 const POW_TTL_MS = 10 * 60_000;
+/** One use per challenge, remembered for twice as long as a challenge lasts, so a clock that is off changes nothing. */
+const POW_USE: Limit = { name: 'demo-pow', max: 1, seconds: (2 * POW_TTL_MS) / 1000 };
 const SAMPLE_PLATES = 4; // the first four sample photos belong to registered cars; the rest are unknown cars
 
 /** The part of an address that stands for one client: the IPv4 address, or the first 64 bits of an IPv6 one. */
@@ -60,7 +62,6 @@ function bitsOk(hash: Buffer, bits: number): boolean {
 
 /** The part of a sandbox's life the visitor sees: a private building seeded with invented data. */
 export class DemoService {
-  private readonly used = new Map<string, number>();
   constructor(
     private readonly db: Db,
     private readonly auth: AuthService,
@@ -90,7 +91,7 @@ export class DemoService {
     const sig = hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`);
     return { challenge: `${exp}.${rand}.${sig}`, bits: POW_BITS };
   }
-  private verifyWork(challenge: string, nonce: string): void {
+  private async verifyWork(challenge: string, nonce: string): Promise<void> {
     const parts = challenge.split('.');
     const [exp, rand, sig] = parts;
     const now = Date.now();
@@ -98,11 +99,11 @@ export class DemoService {
       throw new AppError('demo_check_failed', 400);
     if (!safeEqual(sig, hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`)) || Number(exp) < now)
       throw new AppError('demo_check_failed', 400);
-    if (this.used.has(challenge)) throw new AppError('demo_check_failed', 400);
     const h = createHash('sha256').update(`${challenge}:${nonce}`).digest();
     if (!bitsOk(h, POW_BITS)) throw new AppError('demo_check_failed', 400);
-    for (const [k, v] of this.used) if (v < now) this.used.delete(k);
-    this.used.set(challenge, Number(exp));
+    // Kept in the database, so a solved challenge works once however many web processes there are (known issue 42).
+    if (!(await this.db.limits.take([POW_USE, challenge])))
+      throw new AppError('demo_check_failed', 400);
   }
 
   // ------------------------------------------------------------ owner invitations (the reserved pool)
@@ -160,7 +161,7 @@ export class DemoService {
       );
       if (!ok) throw new AppError('invite_used_up', 403);
     }
-    if (!invited) this.verifyWork(input.challenge ?? '', input.nonce ?? '');
+    if (!invited) await this.verifyWork(input.challenge ?? '', input.nonce ?? '');
     const bucket = this.bucketOf(input.ip);
     const caps = this.caps();
     // Without a trustworthy address no per-client limit is possible; the global cap is then the backstop.

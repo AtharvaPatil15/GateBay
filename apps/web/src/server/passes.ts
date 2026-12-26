@@ -1,5 +1,5 @@
 import { AppError, passMessage } from '@gatebay/shared';
-import type { Db } from '@gatebay/db';
+import type { Db, Limit, LimitUse } from '@gatebay/db';
 import {
   conflict,
   forbidden,
@@ -13,7 +13,6 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
 import { dateTimeText } from '../lib/time';
-import { MemoryThrottle } from './throttle';
 
 const uuid = z.string().uuid();
 
@@ -58,10 +57,11 @@ export const codeFor = (secret: string, token: string): string => {
 const codeKey = (secret: string, buildingId: string, code: string) =>
   hmac(secret, `pass:${buildingId}:${code}`);
 
+/** Wrong codes and tokens per person: six digits are guessable, so ten misses in five minutes stop the guessing. */
+const MISSES: Limit = { name: 'pass-miss', max: 10, seconds: 5 * 60 };
+
 /** Visitor passes (FR-19 to FR-22). Created by a company admin or the manager; shown to the visitor by a link. */
 export class PassService {
-  /** Wrong codes and tokens per person: six digits are guessable, so ten misses in five minutes stop the guessing. */
-  private readonly misses = new MemoryThrottle(10, 5 * 60_000);
   constructor(
     private readonly db: Db,
     private readonly secret: string,
@@ -273,13 +273,12 @@ export class PassService {
   ): Promise<string | null> {
     if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
       throw forbidden();
-    const mk = `pass-miss:${auth.deviceId ?? auth.userId}`;
-    if (this.misses.blocked(mk)) throw new AppError('too_many_checks', 429);
-    // Count the attempt before any await, so a burst of parallel guesses cannot all pass the check above;
-    // a pass that is found gives the attempt back.
-    this.misses.fail(mk);
-    const hit = (id: string | null): string | null => {
-      if (id) this.misses.refund(mk);
+    // Counted before the lookup, so a burst of parallel guesses cannot all pass; a pass that is found gives the attempt
+    // back.
+    const miss: LimitUse = [MISSES, auth.deviceId ?? auth.userId];
+    if (!(await this.db.limits.take(miss))) throw new AppError('too_many_checks', 429);
+    const hit = async (id: string | null): Promise<string | null> => {
+      if (id) await this.db.limits.refund(miss);
       return id;
     };
     if (entry.token) {
@@ -290,9 +289,10 @@ export class PassService {
     const code = (entry.code ?? '').replace(/\s/g, '');
     if (!/^\d{6}$/.test(code)) return hit(null);
     const key = codeKey(this.secret, auth.buildingId, code);
-    return this.db.withContext(toTenant(auth), async (tx) => {
-      const r = await tx.$queryRaw<{ id: string | null }[]>`SELECT pass_resolve_code(${key}) AS id`;
-      return hit(r[0]?.id ?? null);
-    });
+    const r = await this.db.withContext(
+      toTenant(auth),
+      (tx) => tx.$queryRaw<{ id: string | null }[]>`SELECT pass_resolve_code(${key}) AS id`,
+    );
+    return hit(r[0]?.id ?? null);
   }
 }

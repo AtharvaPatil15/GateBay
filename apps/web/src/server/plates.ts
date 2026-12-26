@@ -1,9 +1,8 @@
-import { imageKey, type Db, type ImageStore } from '@gatebay/db';
+import { imageKey, type Db, type ImageStore, type Limit } from '@gatebay/db';
 import { AppError, forbidden, invalid, normalisePlate } from '@gatebay/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
-import { MemoryThrottle } from './throttle';
 import { prepareImage } from './reader/image';
 import { ReaderUnavailable, type PlateCandidate, type PlateReader } from './reader';
 
@@ -16,15 +15,16 @@ export type ReadResult =
   /** The reader is not running, too slow, or failed: the guard types the plate. Never an error. */
   | { status: 'unavailable'; plateReadId: string; candidates: [] };
 
+// Each photo costs a decode, a file write and a reader run: 20 a minute per user, 120 a minute per building.
+const PER_USER: Limit = { name: 'photo-user', max: 20, seconds: 60 };
+const PER_BUILDING: Limit = { name: 'photo-building', max: 120, seconds: 60 };
+
 /**
  * Plate from a photo (PRD FR-26 to FR-28). The photo is validated and re-encoded, stored encrypted with a delete
  * date, and shown to the reader; the reader's text is only a suggestion. What the guard confirms is recorded
  * separately, and only the confirmed text is ever sent to the gate lookup.
  */
 export class PlateService {
-  // Each photo costs a decode, a file write and a reader run: 20 a minute per user, 120 a minute per building.
-  private readonly perUser = new MemoryThrottle(20, 60_000);
-  private readonly perBuilding = new MemoryThrottle(120, 60_000);
   /** Reader calls in flight at once: the reader has no queue of its own, so extra photos wait for the guard to type. */
   private static readonly MAX_IN_FLIGHT = 2;
   private inFlight = 0;
@@ -40,12 +40,8 @@ export class PlateService {
   async read(auth: AuthContext, upload: Buffer): Promise<ReadResult> {
     if (!auth.buildingId || (auth.role !== 'guard' && auth.role !== 'building_manager'))
       throw forbidden();
-    const uk = `u:${auth.userId}`;
-    const bk = `b:${auth.buildingId}`;
-    if (this.perUser.blocked(uk) || this.perBuilding.blocked(bk))
+    if (!(await this.db.limits.take([PER_USER, auth.userId], [PER_BUILDING, auth.buildingId])))
       throw new AppError('rate_limited', 429);
-    this.perUser.fail(uk);
-    this.perBuilding.fail(bk);
     const image = await prepareImage(upload);
     const id = randomUUID();
     // In a demo sandbox only the twelve sample photos are accepted, so the stored file is named after the photo's own

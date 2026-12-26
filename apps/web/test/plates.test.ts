@@ -121,7 +121,11 @@ describe('reading a photo', () => {
 describe('limits and isolation', () => {
   it('too many photos in a minute from one guard are refused', async () => {
     answer = async () => [];
-    const own = new PlateService(f.db, new EncryptedFileStore(dir, f.config.APP_SECRET), reader);
+    const own = new PlateService(
+      f.freshDb(),
+      new EncryptedFileStore(dir, f.config.APP_SECRET),
+      reader,
+    );
     const img = await photo(64, 64);
     for (let i = 0; i < 20; i++) await own.read(guard, img);
     await rejects(own.read(guard, img), 'rate_limited');

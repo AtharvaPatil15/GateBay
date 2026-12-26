@@ -12,7 +12,9 @@ import {
   SESSION_COOKIE,
   clientIp,
   requireAuth,
+  setKnownDeviceCookie,
   setSessionCookie,
+  signInClient,
 } from '../server/session';
 import { flash, redirectWith } from '../server/flash';
 
@@ -58,14 +60,13 @@ async function signedIn(f: FormData, roles?: Parameters<typeof requireAuth>[0]) 
 
 export async function loginAction(f: FormData): Promise<void> {
   const { auth } = services();
-  const ip = await clientIp();
   let next = '/';
   try {
     const r = await auth.login({
       email: str(f, 'email'),
       password: str(f, 'password'),
       ...(str(f, 'deviceKey') ? { deviceKey: str(f, 'deviceKey').trim() } : {}),
-      ...(ip ? { ip } : {}),
+      ...(await signInClient()),
     });
     const c = await cookies();
     if (r.step === 'code') {
@@ -79,6 +80,7 @@ export async function loginAction(f: FormData): Promise<void> {
       next = '/login/code';
     } else {
       await setSessionCookie(r.token, r.expiresAt);
+      await setKnownDeviceCookie(r.knownDevice);
     }
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
@@ -90,16 +92,16 @@ export async function loginAction(f: FormData): Promise<void> {
 export async function codeAction(f: FormData): Promise<void> {
   const c = await cookies();
   const challenge = c.get(CHALLENGE_COOKIE)?.value ?? '';
-  const ip = await clientIp();
   try {
     const r = await services().auth.verifyCode({
       challengeId: challenge,
       code: str(f, 'code').replace(/\s/g, ''),
-      ...(ip ? { ip } : {}),
+      ...(await signInClient()),
     });
     if (r.step !== 'done') throw invalid('invalid_code');
     c.delete(CHALLENGE_COOKIE);
     await setSessionCookie(r.token, r.expiresAt);
+    await setKnownDeviceCookie(r.knownDevice);
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
     await redirectWith('/login/code', { e: e.code });
@@ -117,7 +119,9 @@ export async function resetAction(f: FormData): Promise<void> {
   const back = `/reset?token=${encodeURIComponent(token)}`;
   if (str(f, 'password') !== str(f, 'again')) await redirectWith(back, { e: 'password_mismatch' });
   await flash(back, async () => {
-    await services().auth.resetPassword(token, str(f, 'password'));
+    await setKnownDeviceCookie(
+      await services().auth.resetPassword(token, str(f, 'password'), await signInClient()),
+    );
     await redirectWith('/login', { ok: 'password_set' });
   });
 }
