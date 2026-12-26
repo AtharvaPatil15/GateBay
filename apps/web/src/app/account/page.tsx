@@ -7,6 +7,7 @@ import { Shell } from '../_ui/Shell';
 import { dateTimeText, q1 } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Account' };
 
 const ROLE: Record<string, string> = {
   building_manager: 'Building manager',

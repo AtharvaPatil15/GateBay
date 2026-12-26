@@ -2,6 +2,7 @@ import { notFound } from 'next/navigation';
 import { services } from '../../../server/container';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Messages sent' };
 
 /** Development only: shows the messages the fake mailer holds, since nothing is ever sent. */
 export default function Outbox() {

@@ -3,6 +3,8 @@ import { readNotice } from '../../server/flash';
 import { Flash } from '../_ui/Flash';
 import { Gate } from '../_ui/Gate';
 
+export const metadata = { title: 'Choose a new password' };
+
 export default async function Page({
   searchParams,
 }: {

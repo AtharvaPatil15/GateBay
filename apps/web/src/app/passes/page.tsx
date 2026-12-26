@@ -7,6 +7,7 @@ import { Shell } from '../_ui/Shell';
 import { dateTimeText, q1, showPlate } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Visitor passes' };
 
 const TEXT: Record<string, string> = {
   ACTIVE: 'Active',

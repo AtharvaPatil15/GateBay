@@ -8,6 +8,7 @@ import { Shell } from '../_ui/Shell';
 import { TYPE_LABEL, q1, showPlate } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Vehicles' };
 
 export default async function Vehicles({
   searchParams,

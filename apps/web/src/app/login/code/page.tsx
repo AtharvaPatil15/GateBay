@@ -8,6 +8,7 @@ import { Flash } from '../../_ui/Flash';
 import { Gate } from '../../_ui/Gate';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Enter your code' };
 
 export default async function CodePage({
   searchParams,
