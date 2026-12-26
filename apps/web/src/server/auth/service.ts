@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   appendAudit,
+  changeMembership,
   dbErrorCode,
   inviteUser,
   revokeDevice,
@@ -138,6 +139,7 @@ export class AuthService {
     const user = parsed.success ? await this.d.db.anonymous.authLookupUser(email) : null;
     if (!user || !user.passwordHash || user.status !== 'ACTIVE') {
       await burnPasswordCheck(input.password); // same cost whether or not the address exists
+      if (user) await this.auditAuth(user, 'auth.login_failed', { reason: 'not_active' });
       return bad();
     }
     if (!(await verifyPassword(user.passwordHash, input.password))) {
@@ -354,12 +356,19 @@ export class AuthService {
     const t = await this.d.db.demo.target(auth.sessionId, role);
     if (!t) throw notFound();
     const next = await this.startDemoSession(t.email, t.deviceId, t.buildingId);
-    await this.d.db.withContext(toTenant(auth), (tx) =>
-      tx.session.updateMany({
+    await this.d.db.withContext(toTenant(auth), async (tx) => {
+      await tx.session.updateMany({
         where: { id: auth.sessionId, revoked_at: null },
         data: { revoked_at: this.now() },
-      }),
-    );
+      });
+      await appendAudit(tx, {
+        actorKind: 'USER',
+        actorId: auth.userId,
+        buildingId: auth.buildingId,
+        action: 'auth.logout',
+        detail: { reason: 'role_switch' },
+      });
+    });
     this.sandboxSeen.delete(auth.sessionId);
     return next;
   }
@@ -568,6 +577,39 @@ export class AuthService {
     });
     // Enable changes nothing for someone who never set a password: they need a new invitation, not a missing-item message.
     if (!ok) throw status === 'ACTIVE' ? conflict('never_accepted') : notFound();
+  }
+
+  /**
+   * Gives a person another role or company in this building, without a new invitation. `from` is what the manager saw,
+   * so two managers changing the same person cannot undo each other unnoticed. Their sessions end; the next sign-in
+   * follows the new role, including the second step for a company admin.
+   */
+  async changeMember(
+    auth: AuthContext,
+    userId: string,
+    from: { role: string; companyId: string | null },
+    to: { role: string; companyId: string | null },
+  ): Promise<void> {
+    if (auth.role !== 'building_manager' || !auth.buildingId) throw forbidden();
+    const member = z
+      .object({ role: z.enum(['company_admin', 'guard']), companyId: z.string().uuid().nullable() })
+      .transform((m) => (m.role === 'guard' ? { ...m, companyId: null } : m));
+    const [f, t] = [member.safeParse(from), member.safeParse(to)];
+    if (!f.success || !t.success) throw invalid('invalid_member');
+    if (t.data.role === 'company_admin' && !t.data.companyId) throw invalid('company_required');
+    let result;
+    try {
+      result = await this.d.db.withContext(toTenant(auth), (tx) =>
+        changeMembership(tx, { userId, from: f.data, to: t.data }),
+      );
+    } catch (e) {
+      const code = dbErrorCode(e);
+      if (code === '42501') throw forbidden();
+      if (code === '23503' || code === '23514') throw invalid('invalid_member');
+      if (code === '23505') throw conflict('member_changed');
+      throw e;
+    }
+    if (result === 'stale') throw conflict('member_changed');
   }
 
   /** Returns the device key. It is shown once and cannot be read again; only its keyed hash is stored. */

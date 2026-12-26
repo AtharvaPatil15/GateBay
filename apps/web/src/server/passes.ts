@@ -1,5 +1,5 @@
 import { AppError, passMessage } from '@gatebay/shared';
-import type { Db } from '@gatebay/db';
+import { queuePassMessage, type Db } from '@gatebay/db';
 import {
   conflict,
   forbidden,
@@ -12,10 +12,19 @@ import {
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
-import { dateTimeText } from '../lib/time';
+import { dateTimeText, rangeText, zonedInstant } from '../lib/time';
 import { MemoryThrottle } from './throttle';
 
 const uuid = z.string().uuid();
+
+/** How far ahead a pass may start and how long it may last. `pass_create` enforces the same limits. */
+export const PASS_AHEAD_DAYS = 90;
+export const PASS_MAX_DAYS = 31;
+const DAY = 24 * 3600_000;
+/** A form that was open for a few minutes still says the minute it was opened. */
+const START_GRACE_MS = 5 * 60_000;
+/** A window of 31 days by the calendar has an hour more in it when the clocks go back. */
+const CLOCK_CHANGE_MS = 3600_000;
 
 const input = z.object({
   companyId: z.string().uuid().optional(),
@@ -40,10 +49,34 @@ export interface PassView {
   maxEntries: number;
   entriesUsed: number;
   status: 'ACTIVE' | 'USED' | 'EXPIRED' | 'REVOKED';
+  /** Active, but its time has not come yet. */
+  upcoming: boolean;
   company: string;
   /** The visitor's link and six-digit code, worked out again from the id. For the creator to share. */
   link: string;
   code: string;
+}
+
+/**
+ * The window the pass form asks for, in the building's time zone. No start means now. An end, when given, replaces the
+ * number of hours. In the hour that happens twice a pass starts at the first and ends at the second, so it is never
+ * shorter than what was typed.
+ */
+export function passWindow(
+  a: { starts: string; hours: string; ends: string },
+  timeZone: string,
+  now: Date,
+): { validFrom: Date; validTo: Date } {
+  const from = a.starts ? zonedInstant(a.starts, timeZone, 'first') : now;
+  if (!from) throw invalid('invalid_pass', ['starts']);
+  if (a.ends) {
+    const to = zonedInstant(a.ends, timeZone, 'last');
+    if (!to) throw invalid('invalid_pass', ['ends']);
+    return { validFrom: from, validTo: to };
+  }
+  const hours = /^\d{1,3}$/.test(a.hours.trim()) ? Number(a.hours) : 0;
+  if (hours < 1 || hours > PASS_MAX_DAYS * 24) throw invalid('invalid_pass', ['hours']);
+  return { validFrom: from, validTo: new Date(from.getTime() + hours * 3600_000) };
 }
 
 /** The token is worked out from the pass id and the app secret, so a link can be shown again without being stored. */
@@ -96,7 +129,13 @@ export class PassService {
       if (!n.ok) throw invalid(`plate_${n.reason}`);
       plate = n.plate;
     }
+    const now = this.now().getTime();
     const from = p.validFrom ?? this.now();
+    const length = p.validTo.getTime() - from.getTime();
+    if (from.getTime() < now - START_GRACE_MS) throw invalid('invalid_pass', ['past']);
+    if (from.getTime() > now + PASS_AHEAD_DAYS * DAY) throw invalid('invalid_pass', ['ahead']);
+    if (length <= 0 || p.validTo.getTime() <= now) throw invalid('invalid_pass', ['validTo']);
+    if (length > PASS_MAX_DAYS * DAY + CLOCK_CHANGE_MS) throw invalid('invalid_pass', ['length']);
     const buildingId = auth.buildingId;
 
     if (!p.forceNew) {
@@ -183,15 +222,12 @@ export class PassService {
         validFrom: `${dateTimeText(from, zone)} (${zone})`,
         validTo: `${dateTimeText(p.validTo, zone)} (${zone})`,
       });
-      const text = `${msg.subject}\n\n${msg.text}`;
-      if (p.email)
-        await tx.$executeRaw`
-          INSERT INTO notification (building_id, visitor_pass_id, channel, recipient_address, template, body_rendered)
-          VALUES (${auth.buildingId}::uuid, ${passId}::uuid, 'EMAIL', ${p.email}, 'pass.created', ${text})`;
-      if (p.phone)
-        await tx.$executeRaw`
-          INSERT INTO notification (building_id, visitor_pass_id, channel, recipient_address, template, body_rendered)
-          VALUES (${auth.buildingId}::uuid, ${passId}::uuid, 'SMS', ${p.phone}, 'pass.created', ${`${msg.subject}. ${link}`})`;
+      await queuePassMessage(
+        tx,
+        passId,
+        msg,
+        `${msg.subject}, ${rangeText(from, p.validTo, zone)}. ${link}`,
+      );
     });
   }
 
@@ -231,7 +267,25 @@ export class PassService {
       maxEntries: r.max_entries,
       entriesUsed: r.entries_used,
       status: expired ? 'EXPIRED' : r.status,
+      upcoming: r.status === 'ACTIVE' && r.valid_from > this.now(),
       company: r.company.name,
+    };
+  }
+
+  /** What the pass form starts with, and the clock it uses. Every building sets its own (AC-SET-4). */
+  async formDefaults(
+    auth: AuthContext,
+  ): Promise<{ hours: number; entries: number; timeZone: string }> {
+    const b = await this.db.withContext(toTenant(auth), (tx) =>
+      tx.building.findFirst({
+        select: { pass_default_hours: true, pass_default_entries: true, timezone: true },
+      }),
+    );
+    if (!b) throw forbidden();
+    return {
+      hours: b.pass_default_hours,
+      entries: b.pass_default_entries,
+      timeZone: b.timezone,
     };
   }
 

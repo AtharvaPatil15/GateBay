@@ -118,11 +118,10 @@ export class RequestService {
     hardDeadlineAt: Date;
   }> {
     if (!auth.buildingId) throw forbidden();
-    const buildingId = auth.buildingId;
     return this.db.withContext(toTenant(auth), async (tx) => {
       const people = await tx.$queryRaw<
-        { user_id: string; email: string; phone_e164: string | null }[]
-      >`SELECT * FROM request_recipients(${input.companyId}::uuid)`;
+        { user_id: string }[]
+      >`SELECT user_id FROM request_recipients(${input.companyId}::uuid)`;
       const tokens = people.map((u) => ({ u, token: newToken() }));
       const rows = await tx.$queryRaw<Row[]>`
         SELECT * FROM request_create(${plate}, ${input.companyId}::uuid, ${purpose},
@@ -141,16 +140,13 @@ export class RequestService {
 
       const [company, building] = await Promise.all([
         tx.company.findFirst({ where: { id: input.companyId }, select: { name: true } }),
-        tx.building.findFirst({ select: { name: true, sms_after_minutes: true } }),
+        tx.building.findFirst({ select: { name: true } }),
       ]);
       const recipients: Recipient[] = tokens.map(({ u, token }) => ({
         userId: u.user_id,
-        email: u.email,
-        phone: u.phone_e164,
         token,
       }));
       await queueRequestMessages(tx, {
-        buildingId,
         requestId: base.id,
         plate: plate,
         company: company?.name ?? '',
@@ -158,7 +154,6 @@ export class RequestService {
         purpose: purpose || null,
         appUrl: this.appUrl,
         kind: 'new',
-        smsDelayMinutes: building?.sms_after_minutes ?? 2,
         recipients,
       });
       return { ...base, status: 'created' as const };
@@ -290,6 +285,58 @@ export class RequestService {
     return this.db.withContext(toTenant(auth), async (tx) => {
       const r = await tx.$queryRaw<{ ok: boolean }[]>`SELECT request_revoke(${id}::uuid) AS ok`;
       return r[0]!.ok;
+    });
+  }
+
+  // ------------------------------------------------------------ messages about a request (FR-30)
+
+  /** How many messages failed, for each request that has any. */
+  async failedMessages(auth: AuthContext): Promise<Map<string, number>> {
+    if (auth.role !== 'building_manager' || !auth.buildingId) throw forbidden();
+    const rows = await this.db.withContext(toTenant(auth), (tx) =>
+      tx.notification.groupBy({
+        by: ['access_request_id'],
+        where: { status: 'FAILED', access_request_id: { not: null } },
+        _count: { _all: true },
+      }),
+    );
+    return new Map(rows.map((r) => [r.access_request_id!, r._count._all]));
+  }
+
+  /** Every message about one request: who, how, and what became of it. Never the text: it holds a working link. */
+  async messages(auth: AuthContext, requestId: string) {
+    if (auth.role !== 'building_manager' || !auth.buildingId) throw forbidden();
+    if (!uuid.safeParse(requestId).success) throw notFound();
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const request = await tx.access_request.findFirst({
+        where: { id: requestId },
+        select: { plate_norm: true },
+      });
+      if (!request) throw notFound();
+      const rows = await tx.notification.findMany({
+        where: { access_request_id: requestId },
+        select: {
+          id: true,
+          channel: true,
+          status: true,
+          created_at: true,
+          sent_at: true,
+          closed_at: true,
+          user: { select: { display_name: true } },
+        },
+        orderBy: [{ created_at: 'asc' }, { channel: 'asc' }],
+        take: 100,
+      });
+      return {
+        plate: request.plate_norm,
+        rows: rows.map((n) => ({
+          id: n.id,
+          channel: n.channel,
+          status: n.status,
+          to: n.user?.display_name ?? null,
+          at: n.closed_at ?? n.sent_at ?? n.created_at,
+        })),
+      };
     });
   }
 
