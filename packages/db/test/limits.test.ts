@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createDb, sweepLimits, type Limit } from '../src/index';
+import { clearLocalLimits } from '../src/dev-admin';
 import { env } from './helpers';
 
 /** The counters behind every limit (known issues 12, 42, 47), against the real functions. */
@@ -125,6 +126,22 @@ describe('trouble', () => {
     await expect(down.limits.refund([five, 'a'])).resolves.toBeUndefined();
     await down.disconnect();
     await expect(workerDb.limits.take([five, 'a'])).rejects.toThrow(/limitSecret/);
+  });
+});
+
+describe('starting a browser test run with empty counters', () => {
+  it('clears them on this machine and refuses any other host, however it is written', async () => {
+    await web.limits.take([two, 'a']);
+    for (const url of [
+      undefined,
+      'postgresql://postgres:x@db.example.com:5432/gatebay',
+      'postgresql://postgres:x@localhost.example.com:5432/gatebay',
+      'postgresql://postgres:x@localhost:5432/gatebay?host=db.example.com',
+    ])
+      await expect(clearLocalLimits(url)).rejects.toThrow(/must be set|refusing/);
+    expect(await count()).toBe(1);
+    await clearLocalLimits(env('DATABASE_URL_ADMIN'));
+    expect(await count()).toBe(0);
   });
 });
 

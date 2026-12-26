@@ -32,3 +32,21 @@ export async function ensureTestDatabase(adminUrl: string, name: string): Promis
     await db.end();
   }
 }
+
+/**
+ * Empties the limit counters, so a browser test run does not start with what the last one used up: they outlive a
+ * restart of the web app. Only on this machine: the host is read from the client itself, because a connection string
+ * can name one host and go to another (`?host=`).
+ */
+export async function clearLocalLimits(adminUrl: string | undefined): Promise<void> {
+  if (!adminUrl) throw new Error('DATABASE_URL_ADMIN must be set (copy .env.example to .env)');
+  const db = new pg.Client({ connectionString: adminUrl });
+  if (!['localhost', '127.0.0.1', '::1'].includes(db.host))
+    throw new Error('refusing to clear the limits of a database that is not on this machine');
+  await db.connect();
+  try {
+    await db.query('DELETE FROM rate_limit');
+  } finally {
+    await db.end();
+  }
+}
