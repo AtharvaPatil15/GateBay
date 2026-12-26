@@ -107,6 +107,15 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
 }
 
 export { autoCloseStale, recomputeOccupancy, retentionImages } from './worker-jobs';
+export {
+  RETENTION,
+  retentionAudit,
+  retentionEvents,
+  retentionImports,
+  retentionNotifications,
+  retentionVehicles,
+  retentionVisitors,
+} from './retention';
 export { EncryptedFileStore, imageKey, type ImageStore } from './storage';
 export {
   dispatchDue,

@@ -6,12 +6,19 @@ import {
   expireSandboxes,
   EncryptedFileStore,
   recomputeOccupancy,
+  retentionAudit,
+  retentionEvents,
   retentionImages,
+  retentionImports,
+  retentionNotifications,
+  retentionVehicles,
+  retentionVisitors,
 } from '@gatebay/db';
 
 /**
- * The background worker (ADR-003: one process, a simple loop). Stage 2 jobs: close entries that never got an exit,
- * and recompute the occupancy counters each night. It connects as the worker role and nothing else.
+ * The background worker (ADR-003: one process, a simple loop): timeouts, messages, auto-close, occupancy recompute,
+ * sandbox expiry and the retention jobs of doc 03 section 7. It connects as the worker role, except that audit rows
+ * are deleted over the audit_retention connection.
  */
 const url = process.env.DATABASE_URL_WORKER;
 if (!url) {
@@ -34,6 +41,8 @@ const AUTO_CLOSE_EVERY_MS = 10 * 60_000;
 const IMAGES_EVERY_MS = 3600_000;
 const SANDBOX_EVERY_MS = 10 * 60_000;
 const RECOMPUTE_EVERY_MS = 24 * 3600_000;
+const IMPORTS_EVERY_MS = 10 * 60_000;
+const RETENTION_EVERY_MS = 24 * 3600_000;
 
 async function guarded(name: string, fn: () => Promise<unknown>): Promise<void> {
   try {
@@ -56,6 +65,21 @@ const sandboxes = () =>
     ? expireSandboxes(db, images, auditUrl, new Date(), expiryBackoff)
     : Promise.resolve('skipped: DATABASE_URL_AUDIT_RETENTION is not set');
 await guarded('sandboxes', sandboxes);
+const imports = () => guarded('retention-imports', () => retentionImports(db));
+// Each one on its own, so a rule that fails does not stop the others.
+const nightly = async () => {
+  await guarded('retention-events', () => retentionEvents(db));
+  await guarded('retention-visitors', () => retentionVisitors(db));
+  await guarded('retention-notifications', () => retentionNotifications(db));
+  await guarded('retention-vehicles', () => retentionVehicles(db));
+  await guarded('retention-audit', () =>
+    auditUrl
+      ? retentionAudit(db, auditUrl)
+      : Promise.resolve('skipped: DATABASE_URL_AUDIT_RETENTION is not set'),
+  );
+};
+await imports();
+await nightly();
 const timers = [
   setInterval(() => void db.worker.beat().catch(() => undefined), 30_000),
   setInterval(
@@ -67,6 +91,8 @@ const timers = [
   setInterval(() => void guarded('photos', () => retentionImages(db, images)), IMAGES_EVERY_MS),
   setInterval(() => void guarded('sandboxes', sandboxes), SANDBOX_EVERY_MS),
   setInterval(() => void guarded('recompute', () => recomputeOccupancy(db)), RECOMPUTE_EVERY_MS),
+  setInterval(() => void imports(), IMPORTS_EVERY_MS),
+  setInterval(() => void nightly(), RETENTION_EVERY_MS),
 ];
 
 const stop = async () => {
