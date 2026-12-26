@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 const DEV_SECRET = 'dev-only-secret-change-me-0123456789abcdef';
 
+// A compose file passes an unset variable as an empty string.
+const blankIsUnset = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+
 const schema = z.object({
   DATABASE_URL_APP: z.string().min(1),
   APP_SECRET: z.string().min(32, 'APP_SECRET must be at least 32 characters'),
@@ -11,10 +14,15 @@ const schema = z.object({
   TRUSTED_PROXY: z.enum(['true', 'false']).default('false'),
   // Optional: the header the proxy or CDN sets to the real client address (for example cf-connecting-ip or
   // fly-client-ip). Used instead of the last X-Forwarded-For entry, which behind a CDN is the CDN's own address.
-  CLIENT_IP_HEADER: z
-    .string()
-    .regex(/^[a-z0-9-]{1,40}$/i, 'must be a header name')
-    .optional(),
+  CLIENT_IP_HEADER: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .regex(/^[a-z0-9-]{1,40}$/i, 'must be a header name')
+      .optional(),
+  ),
+  // Optional contact or takedown line shown on the /demo page. There is deliberately no default.
+  DEMO_CONTACT: z.preprocess(blankIsUnset, z.string().trim().max(200).optional()),
   // Plate photos: encrypted files in this folder, and the optional reader service (ADR-007, FR-26 to FR-28).
   IMAGE_DIR: z.string().default('.local/images'),
   READER_URL: z.string().url().default('http://127.0.0.1:8090'),

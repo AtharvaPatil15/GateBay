@@ -1,6 +1,7 @@
 """
 The reader service: a tiny HTTP server around the engine. The web app sends it one re-encoded image and gets
-candidates back. It listens on 127.0.0.1 only, keeps nothing, and logs no plate text.
+candidates back. It listens on 127.0.0.1 unless READER_HOST says otherwise (only for a private container network: there is
+no authentication, so it must never be published). It keeps nothing, and logs no plate text.
 
   POST /read   body: image bytes (JPEG)   ->  {"candidates": [{"text", "confidence"}], "engine": "..."}
   GET  /health ->  {"ok": true}
@@ -58,5 +59,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(os.environ.get("READER_PORT", "8090"))
-    print(f"reader: {NAME} on 127.0.0.1:{port}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    host = os.environ.get("READER_HOST", "127.0.0.1")
+    print(f"reader: {NAME} on {host}:{port}", flush=True)
+    ThreadingHTTPServer((host, port), Handler).serve_forever()

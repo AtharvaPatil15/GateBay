@@ -42,3 +42,17 @@ describe('production demo needs a proxy address (known issue 15)', () => {
     expect(() => loadConfig({ ...base, CLIENT_IP_HEADER: 'x y;z' })).toThrow(/header name/);
   });
 });
+
+describe('optional values passed as empty strings', () => {
+  it('treats them as unset, so a compose file may always pass them', () => {
+    const c = loadConfig({ ...base, CLIENT_IP_HEADER: '', DEMO_CONTACT: '  ' });
+    expect(c.CLIENT_IP_HEADER).toBeUndefined();
+    expect(c.DEMO_CONTACT).toBeUndefined();
+  });
+  it('keeps a contact line, and refuses a very long one', () => {
+    expect(loadConfig({ ...base, DEMO_CONTACT: 'Write to the owner' }).DEMO_CONTACT).toBe(
+      'Write to the owner',
+    );
+    expect(() => loadConfig({ ...base, DEMO_CONTACT: 'x'.repeat(201) })).toThrow(/DEMO_CONTACT/);
+  });
+});

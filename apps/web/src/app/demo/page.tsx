@@ -17,6 +17,7 @@ export default async function Demo({
   if (auth?.sandbox) redirect('/');
   const q = await searchParams;
   const paused = await services().demo.isPaused();
+  const contact = services().config.DEMO_CONTACT;
   return (
     <Gate
       title="Try GateBay"
@@ -40,6 +41,7 @@ export default async function Demo({
         <Link href="/demo/docs">Architecture and docs</Link>
         <Link href="/login">Sign in</Link>
       </div>
+      {contact ? <p className="lead">Contact and takedown: {contact}</p> : null}
     </Gate>
   );
 }

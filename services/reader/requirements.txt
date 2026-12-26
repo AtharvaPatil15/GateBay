@@ -1,0 +1,19 @@
+# Versions the accuracy report was measured with. The Dockerfile installs the same list.
+fast-alpr[onnx]==0.4.0
+fast-plate-ocr==1.1.0
+open-image-models==0.6.0
+onnxruntime==1.32.0
+numpy==2.5.5
+pillow==13.0.0
+opencv-python-headless==5.1.0.95
+
+# Indian-plate model (Awiros). Leave these out to run the global model only.
+paddlepaddle==3.3.1
+safetensors==0.8.0
+huggingface_hub==2.8.0
+scikit-image==0.26.0
+shapely==2.2.0
+pyclipper==1.4.0
+pyyaml
+tqdm
+requests

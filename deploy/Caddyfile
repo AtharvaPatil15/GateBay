@@ -1,0 +1,17 @@
+# Automatic HTTPS in front of the web app. SITE_ADDRESS is your domain. A name ending in .localhost gets a
+# certificate from Caddy's own local authority (for a rehearsal on your computer).
+# No access log on purpose: approval and pass links carry a secret in the address.
+{
+	admin off
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+	request_body {
+		max_size 5MB
+	}
+	reverse_proxy web:3000 {
+		# Overwrite, never append: the app trusts this header for its per-address limits (TRUSTED_PROXY=true).
+		header_up X-Forwarded-For {remote_host}
+	}
+}
