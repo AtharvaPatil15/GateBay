@@ -99,10 +99,10 @@ Nothing creates accounts on the server. There are no default logins: visitors on
 | Task | Command |
 | --- | --- |
 | See logs | `gb logs -f web worker` |
-| Stop new demos at once | `gb run --rm tools npm run demo:pause -- on` |
-| Allow demos again | `gb run --rm tools npm run demo:pause -- off` |
-| Is it paused | `gb run --rm tools npm run demo:pause -- status` |
-| Invitation link for someone | `gb run --rm tools npm run demo:invite -- 7` |
+| Stop new demos at once | `gb run --rm tools node --run demo:pause -- on` |
+| Allow demos again | `gb run --rm tools node --run demo:pause -- off` |
+| Is it paused | `gb run --rm tools node --run demo:pause -- status` |
+| Invitation link for someone | `gb run --rm tools node --run demo:invite -- 7` |
 | Stop everything, keep data | `gb down` |
 
 **Never** run `gb down -v` on the server: `-v` deletes the database, the photos and the certificates.
@@ -119,18 +119,54 @@ gb ps
 
 Migrations run by themselves before the new web app starts.
 
-## 9. Rolling back
+## 9. Automatic deploys
+
+`.github/workflows/deploy.yml` can do section 8 for you: after CI passes on `main`, or when you press "Run workflow". It connects over SSH and runs `sh deploy/scripts/deploy.sh COMMIT`, which
+
+1. refuses anything that is not a commit on `main`, a commit older than the running one, or a server with local changes,
+2. takes a backup and moves to that exact commit,
+3. starts it and waits up to about three minutes for web and worker to be healthy,
+4. goes back to the previous commit if they are not, and marks the run as failed.
+
+Only the newest commit on `main` is deployed; running an old CI run again deploys nothing. Build and container output stays on the server, in `deploy-logs/`, because the log on GitHub is public when the repository is.
+
+It does not undo database changes: it prints the restore command instead, because restoring loses whatever was written since the backup.
+
+It is off until you set it up. On GitHub, under Settings:
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Environment | `production` | Add yourself as a required reviewer, and allow only the `main` branch |
+| Secret in that environment | `DEPLOY_HOST`, `DEPLOY_USER` | The server's name or address, and the account to sign in as |
+| Secret in that environment | `DEPLOY_SSH_KEY` | The private half of a key made only for this: `ssh-keygen -t ed25519 -f gatebay-deploy` |
+| Secret in that environment | `DEPLOY_KNOWN_HOSTS` | The output of `ssh-keyscan YOUR_SERVER`, compared with the server's own key first |
+| Variable in that environment | `DEPLOY_PATH` | The project folder on the server, for example `/root/gatebay` |
+| Repository variable | `DEPLOY_ENABLED` | `true`. Anything else turns deploys off |
+
+Do sections 4 to 6 by hand once first: the workflow updates a running server, it does not create one. If the repository is private, the server also needs a read-only deploy key to fetch it. Required reviewers on a private repository need a paid GitHub plan; without them every green commit on `main` is deployed.
+
+## 10. Rolling back
 
 If the update changed no files in `db/migrations`:
 
 ```sh
-git checkout THE_COMMIT_YOU_WROTE_DOWN
-gb up -d --build
+sh deploy/scripts/deploy.sh THE_COMMIT_YOU_WROTE_DOWN --rollback
 ```
 
 If it did change the database, the old code may not work with the new tables. Go back to the old code and restore the backup you took before updating (next section). Anything created since then is lost.
 
-## 10. Backups
+### A migration failed
+
+If a migration stops with an error, the database remembers it and refuses to start any version, old or new (`P3009` in `gb logs setup`). The web app that was running normally keeps running. The log names the migration. Check that none of its changes are in the database, then mark it as undone and start the old version:
+
+```sh
+gb run --rm setup node node_modules/prisma/build/index.js migrate resolve --rolled-back NAME_OF_THE_MIGRATION --config db/prisma.config.ts
+gb up -d --build
+```
+
+If some of its changes are there, restore the backup instead.
+
+## 11. Backups
 
 ```sh
 sh deploy/scripts/backup.sh                                   # writes backups/gatebay-DATE.dump, keeps 14
@@ -146,7 +182,7 @@ For a daily backup, run `crontab -e` and add (change the path):
 
 Backups on the same server are lost with the server. Copy them somewhere else, for example `scp root@YOUR_SERVER_IP:gatebay/backups/*.dump .` from your computer. A backup holds everything in the database, so keep it private. Stored photos are not backed up; in the demo they are samples that are deleted after a short time anyway.
 
-## 11. Rehearsal on your own computer
+## 12. Rehearsal on your own computer
 
 With Docker running, make a separate settings file and change these lines:
 
@@ -167,18 +203,17 @@ docker compose -p gatebay-rehearsal --env-file .env.production.local -f deploy/d
 
 Open `https://gatebay.localhost:8443/demo`. The browser warns about the certificate because it was made by your own Caddy. Use `gatebay.localhost`, not `localhost`: the app tells browsers to insist on HTTPS for its name, which would get in the way of other things you develop on `localhost`. The offline mode of the guard screen does not start with this certificate; it needs a real one. Remove the rehearsal with the same command ending in `down -v`.
 
-## 12. If you put a CDN in front
+## 13. If you put a CDN in front
 
 The app would then see the CDN's address for everyone. Set `CLIENT_IP_HEADER` to the header your CDN documents (for example `cf-connecting-ip`), and allow ports 80 and 443 only from the CDN's address ranges. Without that second step anyone can send the header themselves and dodge the limits. This setup has not been tested.
 
-## 13. What is not covered
+## 14. What is not covered
 
-- **Keep the database time zone at UTC** (the included database already is). With another zone, sign-in codes expire at once and message timers go wrong. If you use a managed database, run `ALTER DATABASE gatebay SET timezone = 'UTC';` on it.
 - No real email, SMS or WhatsApp: messages only appear in the demo outbox.
 - No alerts. Point an uptime monitor at `/api/health` and alert on the words `"database":"down"` or `"worker":"stale"`, not only the status code.
 - No automatic off-server backups, no point-in-time recovery, no encryption of the server's disk (ask your host).
 - One server, one web process. A restart or update means a short outage and resets the in-memory limits.
 - Container health checks report a problem but do not restart a container that is still running.
-- No container vulnerability scan has been run.
+- The container scan in CI looks at the app image only, and only at problems that have a fix. The reader image, Postgres and Caddy are not scanned.
 - The reader has no password; it is protected only by being on a private network with the web app. Never publish its port.
 - This is a portfolio demo. Do not put real people's or vehicles' data in it.

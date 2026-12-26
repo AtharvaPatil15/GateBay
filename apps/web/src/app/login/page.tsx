@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { services } from '../../server/container';
 import { currentAuth } from '../../server/session';
 import { loginAction } from '../actions';
 import { readNotice } from '../../server/flash';
@@ -7,6 +8,7 @@ import { Flash } from '../_ui/Flash';
 import { Gate } from '../_ui/Gate';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Sign in' };
 
 export default async function Login({ searchParams }: { searchParams: Promise<{ m?: string }> }) {
   if (await currentAuth()) redirect('/');
@@ -59,6 +61,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
       </form>
       <div className="links">
         <Link href="/forgot">Forgot password</Link>
+        {services().demo.enabled ? <Link href="/demo">Try the demo</Link> : null}
       </div>
     </Gate>
   );

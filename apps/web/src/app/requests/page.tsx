@@ -7,6 +7,7 @@ import { Shell } from '../_ui/Shell';
 import { dateTimeText, q1, showPlate, sinceText } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Requests' };
 
 const STATUS: Record<string, { cls: string; text: string }> = {
   PENDING: { cls: 'ask', text: 'Waiting' },
@@ -28,7 +29,11 @@ export default async function Requests({
   const q = await searchParams;
   const notice = await readNotice(q1(q.m));
   const all = await services().requests.list(auth);
-  const open = all.filter((r) => r.status === 'PENDING' || r.status === 'ESCALATED');
+  // Longest wait first. A new request then joins at the end, so the page updating by itself never puts another
+  // vehicle under a button someone is about to press.
+  const open = all
+    .filter((r) => r.status === 'PENDING' || r.status === 'ESCALATED')
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   const recent = all.filter((r) => r.status !== 'PENDING' && r.status !== 'ESCALATED');
   const manager = auth.role === 'building_manager';
 
@@ -38,6 +43,7 @@ export default async function Requests({
       current="requests"
       title="Requests"
       sub="Vehicles at the gate that are not registered"
+      live
     >
       <Flash notice={notice} />
       <div className="page">
@@ -58,7 +64,7 @@ export default async function Requests({
                     <th>Purpose</th>
                     <th>Asked</th>
                     <th>Status</th>
-                    <th className="c">Answer</th>
+                    <th className="answers">Answer</th>
                   </tr>
                 </thead>
                 <tbody>

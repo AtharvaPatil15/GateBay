@@ -24,15 +24,15 @@ A web app, a worker and a small plate-reader service on one PostgreSQL database.
 
 - The first plate-reading numbers were wrong. A bug in my synthetic image generator made the test images easier than they should have been. I withdrew those numbers, fixed the generator, and published the honest ones: easy and medium images 94.5 percent (bar met), hard images 40 percent (bar of 75 not met). The guard screen therefore always lets a person correct the plate.
 - A review of the demo mode found that an expired sandbox session could be mistaken for a normal one in the minutes before cleanup, which would have dropped the sandbox restrictions. An automated review of my own fix caught it. The attack probes in Stage 6 also found that expected "forbidden" answers were coming back as server errors because a bundler loaded one error class twice.
-- Hindi and Marathi text exists but no speaker has reviewed it, and the browser tests are not in continuous integration yet. Both are listed in the README.
+- Hindi and Marathi text exists but no speaker has reviewed it. This is listed in the README.
 
 ## Numbers
 
-631 database and unit tests, 21 browser tests including six attack probes and an accessibility scan (serious and critical violations fail it) of the guard, company and manager screens and the sign-in and demo pages, 409 requests per second with a 55 ms 95th percentile on one machine, a restore that reproduces every row count and every security policy. Plate reading: 94.5 percent on easy and medium synthetic images, 40 percent on hard ones.
+744 database and unit tests, 28 browser tests including six attack probes and an accessibility scan (serious and critical violations fail it) of the guard, company and manager screens and the sign-in and demo pages, 409 requests per second with a 55 ms 95th percentile on one machine, a restore that reproduces every row count and every security policy. Plate reading: 94.5 percent on easy and medium synthetic images, 40 percent on hard ones.
 
 ## What I would do next
 
-Host it (TLS, backups, alerts, an outside scan), put the browser tests in CI, move rate limits to the database so two instances can run, add a real email and text provider behind the existing adapters, get the Hindi and Marathi text reviewed, and try the guard screen with three real guards.
+Host it (the HTTPS, backup and deploy scripts exist; a server, alerts and an outside scan do not), move rate limits to the database so two instances can run, add a real email and text provider behind the existing adapters, get the Hindi and Marathi text reviewed, and try the guard screen with three real guards.
 
 ## Links
 

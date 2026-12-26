@@ -4,6 +4,7 @@ import { requireAuth } from '../../../server/session';
 import { DemoPage } from '../DemoPage';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Messages sent' };
 
 const when = (d: Date) =>
   new Intl.DateTimeFormat('en-IN', {

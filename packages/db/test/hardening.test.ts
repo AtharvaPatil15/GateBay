@@ -180,6 +180,103 @@ describe('editing people', () => {
   });
 });
 
+describe('inviting somebody again', () => {
+  const invite = (
+    email: string,
+    role: string,
+    company: string | null,
+    token: string,
+  ): [string, unknown[]] => [
+    `SELECT invite_user($1,'Second Name',$2::membership_role,$3,$4,$5,${inFuture}) AS id`,
+    [email, role, ID.buildingA, company, sha(token)],
+  ];
+
+  it('works after a cancelled or expired invitation and after disabling, with the same account and a new role', async () => {
+    for (const before of ['INVITED', 'DISABLED'])
+      await inContext(app, mgrA, async (c) => {
+        const first = await c.query(...invite('again@example.com', 'guard', null, 'again-1'));
+        const id = first.rows[0].id as string;
+        if (before === 'DISABLED') {
+          // they were a working account with a password and an open session
+          await c.query(`SELECT accept_invitation($1,'old-hash')`, [sha('again-1')]);
+          await c.query(`SELECT set_user_status($1,'DISABLED')`, [id]);
+        }
+        const second = await c.query(
+          ...invite('Again@Example.com', 'company_admin', ID.companyA1, 'again-2'),
+        );
+        expect(second.rows[0].id).toBe(id);
+        const rows = await c.query(
+          `SELECT u.status, u.display_name, m.role, m.company_id FROM "user" u JOIN membership m ON m.user_id = u.id
+            WHERE u.id = $1`,
+          [id],
+        );
+        expect(rows.rows).toEqual([
+          {
+            status: 'INVITED',
+            display_name: 'Second Name',
+            role: 'company_admin',
+            company_id: ID.companyA1,
+          },
+        ]);
+        // the old password is gone, the old link is dead and the new one works
+        const login = await c.query(`SELECT password_hash FROM auth_lookup_user($1)`, [
+          'again@example.com',
+        ]);
+        expect(login.rows[0].password_hash).toBeNull();
+        const accept = async (t: string) =>
+          (await c.query(`SELECT accept_invitation($1,'new-hash') AS id`, [sha(t)])).rows[0].id;
+        expect(await accept('again-1')).toBeNull();
+        expect(await accept('again-2')).toBe(id);
+        const after = await c.query(`SELECT status, mfa_enabled FROM "user" WHERE id = $1`, [id]);
+        expect(after.rows).toEqual([{ status: 'ACTIVE', mfa_enabled: true }]);
+      });
+  });
+
+  it('still refuses an account in use, one of another building, a manager and a sandbox account', async () => {
+    const taken = async (email: string) =>
+      inContext(app, mgrA, async (c) => {
+        const code = await c.query(...invite(email, 'guard', null, 'taken')).then(
+          () => 'accepted',
+          (e: { code?: string }) => e.code,
+        );
+        return code;
+      });
+    const add = async (
+      email: string,
+      status: string,
+      members: [string, string, string | null][],
+      sandbox: string | null = null,
+    ) => {
+      const { rows } = await admin.query(
+        `INSERT INTO "user" (email, display_name, status, sandbox_id) VALUES ($1,'X',$2,$3) RETURNING id`,
+        [email, status, sandbox],
+      );
+      for (const [building, role, company] of members)
+        await admin.query(
+          `INSERT INTO membership (user_id, building_id, role, company_id) VALUES ($1,$2,$3,$4)`,
+          [rows[0].id, building, role, company],
+        );
+    };
+    try {
+      await add('re.active@example.com', 'ACTIVE', [[ID.buildingA, 'guard', null]]);
+      await add('re.other@example.com', 'DISABLED', [[ID.buildingB, 'guard', null]]);
+      await add('re.both@example.com', 'DISABLED', [
+        [ID.buildingA, 'guard', null],
+        [ID.buildingB, 'guard', null],
+      ]);
+      await add('re.mgr@example.com', 'INVITED', [[ID.buildingA, 'building_manager', null]]);
+      await add('re.demo@example.com', 'DISABLED', [[ID.buildingA, 'guard', null]], ID.sandboxA);
+      await add('re.none@example.com', 'DISABLED', []);
+      await add('re.ok@example.com', 'DISABLED', [[ID.buildingA, 'guard', null]]);
+      for (const who of ['active', 'other', 'both', 'mgr', 'demo', 'none'])
+        expect(await taken(`re.${who}@example.com`), who).toBe('23505');
+      expect(await taken('re.ok@example.com')).toBe('accepted');
+    } finally {
+      await admin.query(`DELETE FROM "user" WHERE email LIKE 're.%@example.com'`);
+    }
+  });
+});
+
 describe('invite_user and accept_invitation', () => {
   it('a manager invites a guard or company admin into their own building only', async () => {
     await inContext(app, mgrA, async (c) => {

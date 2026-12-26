@@ -3,10 +3,14 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createDb,
+  retentionApprovalTokens,
   retentionAudit,
   retentionEvents,
   retentionImports,
   retentionNotifications,
+  retentionRequests,
+  retentionSignIn,
+  retentionSyncIssues,
   retentionVehicles,
   retentionVisitors,
 } from '../src/index';
@@ -293,5 +297,133 @@ describe('audit rows: 24 months, through the audit_retention role', () => {
     expect(labels).toEqual(
       expect.arrayContaining(['ret_inside', 'ret_none', 'ret_ghost_new', 'A', 'B', 'none']),
     );
+  });
+});
+
+describe('sign-in data, approval links, requests and sync issues', () => {
+  const add = async (sql: string, params: unknown[]) =>
+    (await one<{ id: string }>(`${sql} RETURNING id`, params))!.id;
+  const lastAudit = (action: string, building: string | null) =>
+    one<{ detail: Record<string, number> }>(
+      `SELECT detail FROM audit_log WHERE action = $1 AND building_id IS NOT DISTINCT FROM $2::uuid
+        ORDER BY id DESC LIMIT 1`,
+      [action, building],
+    );
+
+  it('deletes sessions and links 30 days after they end, codes after a day, and records counts only', async () => {
+    const session = (ends: string, revoked: string | null) =>
+      add(
+        `INSERT INTO session (user_id, token_hash, expires_at, revoked_at)
+         VALUES ($1,$2, now() + $3::interval, now() + $4::interval)`,
+        [ID.guardA, randomUUID(), ends, revoked],
+      );
+    const code = (ends: string) =>
+      add(
+        `INSERT INTO otp_challenge (user_id, code_hash, expires_at) VALUES ($1,'x', now() + $2::interval)`,
+        [ID.guardA, ends],
+      );
+    const link = (ends: string, used: string | null) =>
+      add(
+        `INSERT INTO auth_token (kind, token_hash, user_id, building_id, expires_at, used_at)
+         VALUES ('PASSWORD_RESET',$1,$2,$3, now() + $4::interval, now() + $5::interval)`,
+        [randomUUID(), ID.guardA, ID.buildingA, ends, used],
+      );
+    const gone = {
+      session: [await session('-31 days', null), await session('5 days', '-31 days')],
+      otp_challenge: [await code('-25 hours')],
+      auth_token: [await link('-31 days', null), await link('5 days', '-31 days')],
+    };
+    const kept = {
+      session: [await session('-29 days', null), await session('5 days', null)],
+      otp_challenge: [await code('-23 hours'), await code('5 minutes')],
+      auth_token: [await link('-29 days', null), await link('5 days', null)],
+    };
+    expect(await retentionSignIn(db)).toEqual({ sessions: 2, codes: 1, links: 2 });
+    for (const [table, ids] of Object.entries(gone))
+      for (const id of ids) expect(await exists(table, id), table).toBe(false);
+    for (const [table, ids] of Object.entries(kept))
+      for (const id of ids) expect(await exists(table, id), table).toBe(true);
+    expect((await lastAudit('retention.sign_in', null))!.detail).toEqual({
+      sessions: 2,
+      codes: 1,
+      links: 2,
+    });
+    expect(await retentionSignIn(db)).toEqual({ sessions: 0, codes: 0, links: 0 });
+  });
+
+  const request = (status: string, age: string, building: string = ID.buildingA) =>
+    add(
+      `INSERT INTO access_request (building_id, company_id, plate_norm, status, created_at, deadline_at, hard_deadline_at)
+       VALUES ($1,$2,$3,$4, now() - $5::interval, now() - $5::interval + interval '5 minutes',
+               now() - $5::interval + interval '30 minutes')`,
+      [
+        building,
+        building === ID.buildingA ? ID.companyA1 : ID.companyB1,
+        `MH12RQ${Math.floor(1000 + Math.random() * 9000)}`,
+        status,
+        age,
+      ],
+    );
+
+  it('deletes approval links 30 days after they end or were used; the request stays', async () => {
+    const parent = await request('APPROVED', '40 days');
+    const link = (ends: string, used: string | null) =>
+      add(
+        `INSERT INTO approval_token (building_id, access_request_id, token_hash, channel, expires_at, used_at)
+         VALUES ($1,$2,$3,'EMAIL', now() + $4::interval, now() + $5::interval)`,
+        [ID.buildingA, parent, randomUUID(), ends, used],
+      );
+    const old = await link('-31 days', null);
+    const used = await link('1 day', '-31 days');
+    const recent = await link('-29 days', null);
+    expect(await retentionApprovalTokens(db)).toEqual({ approvalLinks: 2 });
+    expect(await exists('approval_token', old)).toBe(false);
+    expect(await exists('approval_token', used)).toBe(false);
+    expect(await exists('approval_token', recent)).toBe(true);
+    expect(await exists('access_request', parent)).toBe(true);
+    expect((await lastAudit('retention.approval_links', ID.buildingA))!.detail).toEqual({
+      count: 2,
+    });
+  });
+
+  it('deletes closed requests and resolved sync issues past the building period, never open ones', async () => {
+    await admin.query('UPDATE building SET event_retention_months = 12 WHERE id = $1', [
+      ID.buildingA,
+    ]);
+    await admin.query('UPDATE building SET event_retention_months = 24 WHERE id = $1', [
+      ID.buildingB,
+    ]);
+    const PAST = '12 months 2 days';
+    const INSIDE = '11 months 27 days';
+    const old = await request('EXPIRED', PAST);
+    const inside = await request('EXPIRED', INSIDE);
+    const open = await request('PENDING', PAST);
+    const longer = await request('EXPIRED', PAST, ID.buildingB);
+    const pointedAt = await request('APPROVED', PAST);
+    const event = await addEvent(INSIDE);
+    await admin.query('UPDATE gate_event SET access_request_id = $1 WHERE id = $2', [
+      pointedAt,
+      event,
+    ]);
+    expect(await retentionRequests(db)).toEqual({ requests: 1 });
+    expect(await exists('access_request', old)).toBe(false);
+    for (const id of [inside, open, longer, pointedAt])
+      expect(await exists('access_request', id)).toBe(true);
+    expect((await lastAudit('retention.requests', ID.buildingA))!.detail).toEqual({ count: 1 });
+
+    const issue = (resolved: string | null) =>
+      add(
+        `INSERT INTO gate_sync_issue (building_id, kind, created_at, resolved_at)
+         VALUES ($1,'TOO_OLD', now() - interval '20 months', now() - $2::interval)`,
+        [ID.buildingA, resolved],
+      );
+    const done = await issue(PAST);
+    const recent = await issue(INSIDE);
+    const unresolved = await issue(null);
+    expect(await retentionSyncIssues(db)).toEqual({ syncIssues: 1 });
+    expect(await exists('gate_sync_issue', done)).toBe(false);
+    expect(await exists('gate_sync_issue', recent)).toBe(true);
+    expect(await exists('gate_sync_issue', unresolved)).toBe(true);
+    expect((await lastAudit('retention.sync_issues', ID.buildingA))!.detail).toEqual({ count: 1 });
   });
 });

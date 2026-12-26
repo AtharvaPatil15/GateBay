@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { enqueue, flush, pending, type QueuedEvent } from '../src/app/gate/offline';
+
+/** Just enough of IndexedDB for the queue: numbered rows in memory, answers on the next turn of the loop. */
+function memoryDb() {
+  const rows = new Map<number, QueuedEvent>();
+  let next = 1;
+  const store = {
+    add: (e: QueuedEvent) => {
+      rows.set(next, { ...e, seq: next });
+      return { result: next++ };
+    },
+    getAll: () => ({ result: [...rows.values()] }),
+    delete: (seq: number) => ({ result: void rows.delete(seq) }),
+  };
+  const later = (o: object, name: string) =>
+    setTimeout(() => (o as Record<string, () => void>)[name]!());
+  const transaction = () => {
+    const tx = { objectStore: () => store };
+    later(tx, 'oncomplete');
+    return tx;
+  };
+  return {
+    open: () => {
+      const r = { result: { transaction, close: () => undefined } };
+      later(r, 'onsuccess');
+      return r;
+    },
+  };
+}
+
+const entry = (n: number, kind: QueuedEvent['kind'] = 'event'): QueuedEvent => ({
+  clientEventId: `id-${n}`,
+  gateId: 'g',
+  direction: 'IN',
+  plate: `MH12AB${1000 + n}`,
+  occurredAt: new Date(1_790_000_000_000 + n * 1000).toISOString(),
+  kind,
+});
+const json = (status: number, body: unknown) => Response.json(body, { status });
+const sentIds = (init: RequestInit): string[] =>
+  (JSON.parse(init.body as string) as { events: { clientEventId: string }[] }).events.map(
+    (e) => e.clientEventId,
+  );
+/** The server when all is well: every event in the batch is accepted. */
+const accept = (_url: string, init: RequestInit) =>
+  json(200, {
+    results: init.body?.toString().includes('"events"')
+      ? sentIds(init).map(() => ({ status: 'accepted' }))
+      : undefined,
+  });
+
+const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response> | Response>();
+beforeEach(() => {
+  vi.stubGlobal('indexedDB', memoryDb());
+  vi.stubGlobal('fetch', fetchMock);
+  fetchMock.mockReset();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('entries saved on the phone while offline', () => {
+  const temporary: [string, () => Response][] = [
+    ['408 request timeout', () => json(408, { error: { code: 'timeout' } })],
+    ['425 too early', () => json(425, {})],
+    ['429 from our own limiter', () => json(429, { error: { code: 'rate_limited' } })],
+    ['429 from a proxy', () => new Response('Too many requests', { status: 429 })],
+    ['a 404 page from a proxy', () => new Response('<html>', { status: 404 })],
+    ['a 400 that is not our JSON', () => json(400, { message: 'Bad request' })],
+    ['a 403 from a firewall', () => new Response('<html>', { status: 403 })],
+    ['a Wi-Fi sign-in page', () => new Response('<html>', { status: 200 })],
+    ['a 502', () => new Response('', { status: 502 })],
+  ];
+  it.each(temporary)('are kept on %s, and sent on the next try', async (_name, answer) => {
+    for (let n = 0; n < 3; n++) await enqueue(entry(n));
+    await enqueue(entry(3, 'refusal'));
+
+    fetchMock.mockImplementation(answer);
+    const first = await flush('csrf');
+    expect(first).toEqual({ sent: 0, failed: true, signedOut: false, rejected: [] });
+    expect(await pending()).toHaveLength(4);
+
+    fetchMock.mockImplementation(accept);
+    const second = await flush('csrf');
+    expect(second).toEqual({ sent: 4, failed: false, signedOut: false, rejected: [] });
+    expect(await pending()).toHaveLength(0);
+  });
+
+  it('keep a turn-away on a temporary refusal too', async () => {
+    await enqueue(entry(0, 'refusal'));
+    fetchMock.mockImplementation(() => new Response('', { status: 429 }));
+    expect(await flush('csrf')).toMatchObject({ sent: 0, failed: true, rejected: [] });
+    expect(await pending()).toHaveLength(1);
+  });
+
+  it('are kept when the answer has no result for them', async () => {
+    for (let n = 0; n < 3; n++) await enqueue(entry(n));
+    fetchMock.mockImplementation(() => json(200, { results: [{ status: 'accepted' }] }));
+    expect(await flush('csrf')).toMatchObject({ sent: 1, failed: true, rejected: [] });
+    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-1', 'id-2']);
+  });
+
+  it('are kept when the session has ended', async () => {
+    await enqueue(entry(0));
+    fetchMock.mockImplementation(() => json(401, { error: { code: 'unauthenticated' } }));
+    expect(await flush('csrf')).toMatchObject({ signedOut: true, failed: false });
+    expect(await pending()).toHaveLength(1);
+  });
+
+  it('are removed and reported when our server refuses them', async () => {
+    await enqueue(entry(0));
+    await enqueue(entry(1, 'refusal'));
+    fetchMock.mockImplementation(() => json(400, { error: { code: 'plate_too_short' } }));
+    expect(await flush('csrf')).toMatchObject({
+      sent: 0,
+      failed: false,
+      rejected: [
+        { plate: 'MH12AB1000', status: 'invalid' },
+        { plate: 'MH12AB1001', status: 'invalid' },
+      ],
+    });
+    expect(await pending()).toHaveLength(0);
+  });
+
+  it('are not lost because one of them makes the server refuse the whole batch', async () => {
+    for (let n = 0; n < 5; n++) await enqueue(entry(n));
+    fetchMock.mockImplementation((url, init) =>
+      sentIds(init).includes('id-2')
+        ? json(400, { error: { code: 'invalid' } })
+        : accept(url, init),
+    );
+    expect(await flush('csrf')).toEqual({
+      sent: 4,
+      failed: false,
+      signedOut: false,
+      rejected: [{ plate: 'MH12AB1002', status: 'invalid' }],
+    });
+    expect(await pending()).toHaveLength(0);
+  });
+});

@@ -22,6 +22,7 @@ const config: NextConfig = {
       { source: '/p/:path*', headers: linkHeaders },
     ];
   },
+  poweredByHeader: false,
   reactStrictMode: true,
   // Native or driver packages stay outside the bundle.
   serverExternalPackages: ['@node-rs/argon2', 'pg', '@prisma/adapter-pg', '@prisma/client'],

@@ -4,6 +4,7 @@ import type { AuthContext } from '../../server/auth/types';
 import { services } from '../../server/container';
 import { logoutAction } from '../actions';
 import { DemoBar } from '../demo/DemoBar';
+import { LiveRefresh } from './LiveRefresh';
 import { MenuButton, RailToggle, TableLabels } from './RailToggle';
 
 const ICONS = {
@@ -147,6 +148,8 @@ export async function Shell(props: {
   current: Key;
   title: string;
   sub?: string;
+  /** The page updates by itself while it is being used. */
+  live?: boolean;
   children: ReactNode;
 }) {
   const { auth, current } = props;
@@ -199,6 +202,7 @@ export async function Shell(props: {
               <h1>{props.title}</h1>
               {props.sub ? <p className="sub">{props.sub}</p> : null}
             </div>
+            {props.live ? <LiveRefresh asOf={Date.now()} /> : null}
           </header>
           {props.children}
           <TableLabels key={current} />

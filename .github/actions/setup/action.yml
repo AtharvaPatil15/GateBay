@@ -1,0 +1,28 @@
+name: Set up GateBay
+description: Installs Node and the packages, generates the Prisma client and, when asked, prepares the database.
+inputs:
+  database:
+    description: "'true' creates the roles and applies the migrations on the Postgres service at localhost:5433."
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+        cache: npm
+    - run: npm ci
+      shell: bash
+    # The generator reads the address but never connects to it.
+    - run: npm run db:generate
+      shell: bash
+      env:
+        DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
+    - name: Create the database roles and apply the migrations
+      if: inputs.database == 'true'
+      shell: bash
+      env:
+        DATABASE_URL_MIGRATE: postgresql://app_migrate:gatebay_dev_only@localhost:5433/gatebay
+      run: |
+        psql "postgresql://postgres:gatebay_dev_only@localhost:5433/gatebay" -v ON_ERROR_STOP=1 -f db/init/01-roles.sql
+        npm run db:migrate

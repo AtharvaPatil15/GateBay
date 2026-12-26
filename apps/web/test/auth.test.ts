@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@gatebay/shared';
+import { errorText } from '../src/server/messages';
 import { ID, PASSWORD, setup, signIn, type Fixture } from './helpers';
 
 let f: Fixture;
@@ -232,6 +233,78 @@ describe('invitations and password reset', () => {
     await f.auth.acceptInvitation(token, PASSWORD);
     const r = await f.fresh().login({ email: 'new.admin@example.com', password: PASSWORD });
     expect(r.step).toBe('code');
+  });
+
+  it('invites a person again after a cancelled or expired invitation, and the old link stops working', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const email = 'again.guard@example.com';
+    const link = () => /token=([\w-]+)/.exec(f.mailer.last(email)!.text)![1]!;
+    const invite = () => f.auth.invite(mgr.ctx, { email, displayName: 'Again', role: 'guard' });
+    const person = async () =>
+      (await f.admin.query(`SELECT id, status FROM "user" WHERE email = $1`, [email])).rows[0] as {
+        id: string;
+        status: string;
+      };
+
+    await invite();
+    const first = link();
+    const { id } = await person();
+    await f.auth.setStatus(mgr.ctx, id, 'DISABLED'); // "Cancel invite"
+    await rejects(f.auth.setStatus(mgr.ctx, id, 'ACTIVE'), 'never_accepted');
+    await invite();
+    const second = link();
+    expect(await person()).toEqual({ id, status: 'INVITED' });
+    await rejects(f.auth.acceptInvitation(first, PASSWORD), 'link_invalid');
+
+    await f.admin.query(
+      `UPDATE auth_token SET expires_at = now() - interval '1 minute' WHERE user_id = $1`,
+      [id],
+    );
+    await rejects(f.auth.acceptInvitation(second, PASSWORD), 'link_invalid');
+    await invite(); // "Send again"
+    await f.auth.acceptInvitation(link(), PASSWORD);
+    expect((await person()).status).toBe('ACTIVE');
+    await rejects(invite(), 'email_unavailable'); // a working account is never taken over
+  });
+
+  it('a disabled person can be invited again with another role, and must set a new password', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const email = 'moved.person@example.com';
+    const link = () => /token=([\w-]+)/.exec(f.mailer.last(email)!.text)![1]!;
+    await f.auth.invite(mgr.ctx, { email, displayName: 'Moved', role: 'guard' });
+    await f.auth.acceptInvitation(link(), PASSWORD);
+    const u = await f.admin.query(`SELECT id FROM "user" WHERE email = $1`, [email]);
+    await f.auth.setStatus(mgr.ctx, (u.rows[0] as { id: string }).id, 'DISABLED');
+    await f.auth.invite(mgr.ctx, {
+      email,
+      displayName: 'Moved',
+      role: 'company_admin',
+      companyId: ID.companyA1,
+    });
+    await rejects(f.fresh().login({ email, password: PASSWORD }), 'invalid_credentials');
+    await f.auth.acceptInvitation(link(), 'a different long phrase 77');
+    expect((await f.fresh().login({ email, password: 'a different long phrase 77' })).step).toBe(
+      'code',
+    );
+  });
+
+  it('refuses the account’s own email as the password, and says nothing about a link that is not valid', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const email = 'same.password@example.com';
+    const link = () => /token=([\w-]+)/.exec(f.mailer.last(email)!.text)![1]!;
+    await f.auth.invite(mgr.ctx, { email, displayName: 'Same', role: 'guard' });
+    const invited = link();
+    await rejects(f.auth.acceptInvitation(invited, email.toUpperCase()), 'password_same_as_email');
+    await rejects(f.auth.acceptInvitation('x'.repeat(43), email), 'link_invalid');
+    await f.auth.acceptInvitation(invited, PASSWORD); // the refusal did not use up the link
+
+    await f.fresh().requestPasswordReset(email);
+    const reset = link();
+    await rejects(f.auth.resetPassword(reset, email), 'password_same_as_email');
+    await rejects(f.auth.resetPassword('x'.repeat(43), email), 'link_invalid');
+    await f.auth.resetPassword(reset, 'a different long phrase 77');
+    await rejects(f.auth.resetPassword(reset, email), 'link_invalid');
+    expect(errorText('password_same_as_email')).toMatch(/not your email/);
   });
 
   it('refuses a duplicate address, a wrong building, and an invite from a guard or company admin', async () => {

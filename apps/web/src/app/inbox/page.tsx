@@ -6,6 +6,7 @@ import { Shell } from '../_ui/Shell';
 import { dateTimeText } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Inbox' };
 
 export default async function Inbox() {
   const auth = await requireAuth(['building_manager', 'company_admin']);

@@ -82,3 +82,29 @@ describe('tenant-scoped client', () => {
     expect(user).not.toHaveProperty('password_hash');
   });
 });
+
+describe('the session time zone', () => {
+  it('is UTC on every connection, whatever the role or the server would choose', async () => {
+    const su = new pg.Pool({ connectionString: env('DATABASE_URL_ADMIN'), max: 1 });
+    const { rows } = await su.query<{ d: string }>('SELECT current_database() AS d');
+    const where = `ROLE app_worker IN DATABASE "${rows[0]!.d}"`;
+    await su.query(`ALTER ${where} SET timezone = 'Asia/Kolkata'`);
+    // Connected after the change, so without the setting it would run in Indian time.
+    const other = createDb(env('DATABASE_URL_WORKER'), { poolMax: 1 });
+    try {
+      const at = new Date('2026-12-26T10:00:00.000Z');
+      const r = await other.withContext(
+        { role: 'worker' },
+        (tx) => tx.$queryRaw<{ zone: string; at: Date; n: Date }[]>`
+          SELECT current_setting('timezone') AS zone, ${at}::timestamptz AS at, now() AS n`,
+      );
+      expect(r[0]!.zone).toBe('UTC');
+      expect(r[0]!.at.toISOString()).toBe(at.toISOString());
+      expect(Math.abs(r[0]!.n.getTime() - Date.now())).toBeLessThan(60_000);
+    } finally {
+      await other.disconnect();
+      await su.query(`ALTER ${where} RESET timezone`);
+      await su.end();
+    }
+  });
+});

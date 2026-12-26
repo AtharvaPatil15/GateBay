@@ -1,5 +1,7 @@
 # GateBay
 
+[![CI](https://github.com/AtharvaPatil15/GateBay/actions/workflows/ci.yml/badge.svg)](https://github.com/AtharvaPatil15/GateBay/actions/workflows/ci.yml)
+
 Gate and parking access for office buildings that house several companies. A guard checks a vehicle and the server answers **allow**, **ask** or **deny**. When the car is unknown, the company it is visiting approves it from a single-use link on their phone, and the building manager is the fallback.
 
 This is a portfolio project. **All data is synthetic**: invented companies and people, `example.com` addresses, deliberately invalid phone numbers and generated plates. It never sends a real email or text message.
@@ -8,7 +10,7 @@ This is a portfolio project. **All data is synthetic**: invented companies and p
 
 ## Try it
 
-Run it locally (below) and open http://localhost:3000/demo. You get a private building with invented data, start as the guard, and switch between the guard, a company admin and the building manager. The "Messages sent" page shows every email and text the building would have sent, with its link. There is no hosted demo yet (see [Known limits](#known-limits)).
+Run it locally (below) and open http://localhost:3000: in demo mode it goes straight to the demo page. You get a private building with invented data, start as the guard, and switch between the guard, a company admin and the building manager. The "Messages sent" page shows every email and text the building would have sent, with its link. There is no hosted demo yet (see [Known limits](#known-limits)).
 
 | Guard checks a known car | Guard checks an unknown car |
 | --- | --- |
@@ -45,8 +47,9 @@ npm run dev
 Two more programs are optional and run in their own terminals: `npm run worker` (request timeouts, escalation to the manager, retention and sandbox expiry; without it requests never time out) and, for photo reading, `npm run reader:models` once and then `npm run reader`. Without the reader the guard types the plate by hand.
 
 - Test accounts are written to `.local/credentials.txt` (git-ignored). Managers and company admins also get a one-time code; in development it is printed in the terminal and shown at http://localhost:3000/dev/outbox. Nothing is ever sent.
-- `npm test` runs the suite against a separate database (`gatebay_test`). `npx playwright test` runs the browser suite against the running dev server.
+- `npm test` runs the suite against a separate database (`gatebay_test`). `npm run e2e` runs the browser suite against the running dev server. `npm run check` runs lint, format, types, tests with coverage, the secret scan and the dependency audit in one go.
 - `npm run db:reset` wipes and reseeds the development database. `node tools/capture-media.mjs` regenerates the pictures above.
+- Two clones on one computer: set `COMPOSE_PROJECT_NAME` and `DB_PORT` in the second one's `.env`, or both use the same database.
 
 ## Architecture
 
@@ -101,8 +104,8 @@ erDiagram
 
 | What | Count or result |
 | --- | --- |
-| Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 631 in 20 files |
-| Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 21 tests |
+| Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 744 in 29 files |
+| Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 28 tests |
 | Load test, one machine | 409 requests per second, p95 55 ms at 20 concurrent (target: under 300 ms) |
 | Restore drill | counts, 110 policies and 37 definer functions identical after restore |
 | Plate reading, held-out synthetic images | easy and medium 94.5 percent (bar 90); **hard 40 percent (bar 75, not met)** |
@@ -111,9 +114,30 @@ See the [case study](docs/case-study.md) for the decisions behind it.
 
 Plate accuracy is measured on generated images only, never on real vehicles. See [docs/reader-accuracy.md](docs/reader-accuracy.md).
 
+## Pipeline
+
+Every change goes branch, pull request, checks, squash merge ([CONTRIBUTING.md](CONTRIBUTING.md)).
+
+```mermaid
+flowchart LR
+  PR[Pull request<br/>or push to main] --> S[Lint, format, types]
+  PR --> T["Unit and database tests<br/>coverage floor, 100% on the decision engine"]
+  PR --> E[Browser tests<br/>2 shards, production build]
+  PR --> P[Plate reader tests]
+  PR --> I["Container: build, start on an empty database,<br/>health check, vulnerability scan"]
+  PR --> A[Dependency audit<br/>and secret scan]
+  S & T & E & P & I & A --> OK{ci-passed}
+  OK -->|main only, switched off<br/>until a server exists| D["Deploy: backup, exact commit,<br/>health check, or roll back"]
+```
+
+- `ci-passed` is the only check a protected branch needs to require.
+- The container is started the way production starts it: roles, migrations, web, worker, then the same health checks ([smoke-test.sh](deploy/scripts/smoke-test.sh)). The image holds no test tools and no npm.
+- Actions are pinned to a commit, and Dependabot proposes updates every week. CodeQL runs once the repository is public.
+- The deploy uses a `production` environment that can ask for approval. How to switch it on: [deployment guide](docs/deployment.md#9-automatic-deploys).
+
 ## Known limits
 
-- **Not hosted.** The public demo waits on a hosting budget. TLS, encryption at rest, scheduled backups, an outside vulnerability scan and alerts are not set up. The list is in [docs/security-review.md](docs/security-review.md).
+- **Not hosted.** The public demo waits on a hosting budget. The setup for one server is written: HTTPS, backup, restore and restore drill ([deployment guide](docs/deployment.md)). Still missing: a real server, disk encryption, off-server backups, alerts and an outside security scan. The list is in [docs/security-review.md](docs/security-review.md).
 - **Hard photos are read poorly** (40 percent), so the guard screen always lets a person type or correct the plate.
 - **Limits live in memory** of one process, which is fine for one container and not for several.
 - **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft, including the plate-format hint on the guard screen.

@@ -3,9 +3,9 @@ import type { AuthContext } from '../../server/auth/types';
 import { switchRoleAction } from '../actions';
 
 const ROLES = [
-  { role: 'guard', label: 'Guard' },
-  { role: 'company_admin', label: 'Company admin' },
-  { role: 'building_manager', label: 'Building manager' },
+  { role: 'guard', label: 'Guard', short: 'Guard' },
+  { role: 'company_admin', label: 'Company admin', short: 'Admin' },
+  { role: 'building_manager', label: 'Building manager', short: 'Manager' },
 ] as const;
 
 /** Shown in a demo sandbox only: switch who you are, and find the tour, the outbox and the docs. */
@@ -22,10 +22,12 @@ export function DemoBar({ auth, flat }: { auth: AuthContext; flat?: boolean }) {
             name="role"
             value={r.role}
             type="submit"
+            aria-label={r.label}
             aria-pressed={auth.role === r.role}
             disabled={auth.role === r.role}
           >
-            {r.label}
+            <span className="long">{r.label}</span>
+            <span className="short">{r.short}</span>
           </button>
         ))}
       </form>

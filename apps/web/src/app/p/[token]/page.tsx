@@ -6,6 +6,7 @@ import { PUB_LANGS, PUB_LANG_NAME, pickLang, pt, type PubKey } from '../../_ui/p
 import { q1, showPlate } from '../../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Visitor pass' };
 
 const fmt = (d: Date, lang: string) =>
   d.toLocaleString(lang === 'en' ? 'en-IN' : `${lang}-IN`, {

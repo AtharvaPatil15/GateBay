@@ -68,7 +68,7 @@ Boundaries: browser ↔ app; app ↔ database; app ↔ reader service; app ↔ o
 ### Application
 - [ ] Input validation on every route using shared schemas; reject unknown fields.
 - [ ] CSP with nonces (note: nonces force dynamic rendering in Next.js, accepted cost, ADR-010), `X-Content-Type-Options`, `Referrer-Policy`, `frame-ancestors 'none'`, HSTS.
-- [ ] Rate limits (starting values): login 5 per 15 minutes per account and 20 per IP; token endpoints 30 per hour per IP; lookup 120 per minute per device; plate-read 20 per minute per device; sandbox creation per DEMO-5.
+- [ ] Rate limits (starting values): login 5 per 15 minutes per account and client address, 30 per client address, and 50 per account from anywhere (one address alone cannot lock someone out); token endpoints 30 per hour per IP; lookup 120 per minute per device; plate-read 20 per minute per device; sandbox creation per DEMO-5.
 - [ ] Uniform error responses; no stack traces.
 - [ ] Dependency audit and container scan in CI; build fails on high severity.
 

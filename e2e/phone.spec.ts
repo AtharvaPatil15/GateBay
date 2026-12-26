@@ -14,6 +14,12 @@ for (const width of [390, 320]) {
     await page.goto('/demo');
     await page.getByRole('button', { name: 'Start the demo' }).click();
     await page.waitForURL(/\/gate/, { timeout: 30_000 });
+    await page.waitForLoadState('networkidle');
+    await fits(page, '/gate');
+    // The demo bar leaves the screen to the app, and its buttons and links stay easy to hit.
+    expect((await page.locator('.demobar').boundingBox())!.height).toBeLessThanOrEqual(100);
+    for (const item of await page.locator('.demobar button, .demobar a').all())
+      expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await page.getByRole('button', { name: 'Building manager' }).click();
     await page.waitForURL(/\/overview/);
 

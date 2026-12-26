@@ -64,6 +64,58 @@ test('a new visitor gets a sandbox and completes the unknown-car scenario', asyn
   expect(Date.now() - t0).toBeLessThan(120_000);
 });
 
+/** The three steps the start page promises, word for word, for a company that is not the first in the list. */
+test('the start page steps work: ask a company, become its admin, approve, let the car in', async ({
+  page,
+}) => {
+  await page.goto('/demo');
+  await page.getByRole('button', { name: 'Start the demo' }).click();
+  await page.waitForURL(/\/gate/, { timeout: 30_000 });
+
+  // The building is in use before the visitor does anything.
+  await page.getByRole('button', { name: 'Building manager' }).click();
+  await page.waitForURL(/\/overview/);
+  await expect(page.getByText(/Overstay/).first()).toBeVisible();
+  await expect(page.getByText(/Waiting for an answer/).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Guard', exact: true }).click();
+  await page.waitForURL(/\/gate/);
+
+  const plate = 'MH01ZZ' + String(Math.floor(1000 + Math.random() * 9000));
+  await page.fill('#gate-plate', plate);
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.locator('.gresult .gh')).toHaveText('Not allowed in yet');
+  const company = page.locator('#ask-company');
+  const names = (await company.locator('option:not([value=""])').allInnerTexts()).map((t) =>
+    t.trim(),
+  );
+  expect(names.length).toBeGreaterThan(2);
+  const asked = names.at(-1)!;
+  await company.selectOption({ label: asked });
+  await page.selectOption('#ask-purpose', 'Meeting');
+  await page.getByRole('button', { name: 'Ask the company' }).click();
+  await expect(page.getByText(/waiting/i).first()).toBeVisible();
+
+  await page.getByRole('button', { name: 'Company admin' }).click();
+  await page.waitForURL(/\/(vehicles|inbox|requests)/);
+  await page.goto('/requests');
+  // The screens show a plate in groups: MH 01 ZZ 1234.
+  const card = page
+    .getByRole('region', { name: 'Waiting for an answer' })
+    .getByRole('row')
+    .filter({ hasText: `MH 01 ZZ ${plate.slice(6)}` });
+  await expect(card).toContainText(asked);
+  await card.getByRole('button', { name: 'Approve' }).click();
+  await expect(card).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Guard', exact: true }).click();
+  await page.waitForURL(/\/gate/);
+  await page.fill('#gate-plate', plate);
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.locator('.gresult .gh')).toHaveText('Allowed');
+  await page.getByRole('button', { name: 'Let in' }).click();
+  await expect(page.getByText('Inside now')).toBeVisible();
+});
+
 test('demo pages are closed to people who are not in a sandbox', async ({ page }) => {
   await page.goto('/demo/outbox');
   await expect(page).toHaveURL(/\/login/);

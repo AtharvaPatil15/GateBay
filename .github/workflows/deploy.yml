@@ -1,0 +1,76 @@
+name: Deploy
+
+# After CI passes on main, or by hand. Does nothing until the repository variable DEPLOY_ENABLED is 'true'.
+# Names of the settings it needs: docs/deployment.md, section 9.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time, and never stopped half way.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read # to look up whether CI passed
+
+jobs:
+  deploy:
+    # A pull request from a fork can also have a branch called main, so the event and the repository are checked too.
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    env:
+      COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      # Running an old CI run again ends here too, and must not put an old commit over a newer one. The newest commit
+      # has its own run. The script on the server refuses older commits as well.
+      - name: Skip unless this is the newest commit on main
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tip="$(gh api "repos/$GH_REPO/commits/main" --jq .sha)"
+          if [ "$tip" = "$COMMIT" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not deploying $COMMIT: main is at $tip now."
+          fi
+      - name: Check that CI passed for this commit
+        if: steps.newest.outputs.yes == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed="$(gh run list --workflow ci.yml --branch main --commit "$COMMIT" --status success --json databaseId --jq length)"
+          test "$passed" -gt 0 || { echo "::error::CI has not passed for $COMMIT"; exit 1; }
+      # Values reach the shell as variables, never as text inside the script.
+      - name: Deploy over SSH
+        if: steps.newest.outputs.yes == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+          FOLDER: ${{ vars.DEPLOY_PATH }}
+        run: |
+          printf '%s' "$FOLDER" | grep -Eq '^/[A-Za-z0-9._/-]+$' || { echo "::error::DEPLOY_PATH must be a plain absolute path"; exit 1; }
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
+            -- "$TARGET" "cd '$FOLDER' && sh deploy/scripts/deploy.sh '$COMMIT'"
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -8,6 +8,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@gatebay/db": "*"
+    "@gatebay/db": "*",
+    "tsx": "^4.23.16"
   }
 }

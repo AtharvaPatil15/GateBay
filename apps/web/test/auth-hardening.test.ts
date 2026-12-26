@@ -121,6 +121,44 @@ describe('the sign-in limit holds under parallel guesses', () => {
   });
 });
 
+describe('a stranger cannot lock a person out', () => {
+  const email = 'admin.a2@example.com';
+  const wrong = (auth: ReturnType<Fixture['fresh']>, ip: string, who = email) =>
+    codeOf(auth.login({ email: who, password: 'wrong wrong wrong', ip }));
+
+  it('five failures from one client block that client only', async () => {
+    const auth = f.fresh();
+    for (let i = 0; i < 5; i++)
+      expect(await wrong(auth, '198.51.100.1')).toBe('invalid_credentials');
+    expect(await codeOf(auth.login({ email, password: PASSWORD, ip: '198.51.100.1' }))).toBe(
+      'too_many_attempts',
+    );
+    expect((await auth.login({ email, password: PASSWORD, ip: '203.0.113.9' })).step).toBe('done');
+    // The owner coming in from elsewhere does not lift the block on the guesser.
+    expect(await wrong(auth, '198.51.100.1')).toBe('too_many_attempts');
+  });
+
+  it('a cap per email holds across many clients, the same for known and unknown emails', async () => {
+    for (const who of [email, 'nobody@example.com']) {
+      const auth = f.fresh();
+      const results = await Promise.all(
+        Array.from({ length: 60 }, (_, i) => wrong(auth, `198.51.100.${i % 20}`, who)),
+      );
+      expect(results.filter((c) => c === 'invalid_credentials')).toHaveLength(50);
+      expect(results.filter((c) => c === 'too_many_attempts')).toHaveLength(10);
+      expect(await wrong(auth, '203.0.113.9', who)).toBe('too_many_attempts');
+    }
+  });
+
+  it('signing in does not give a guesser a fresh allowance', async () => {
+    const auth = f.fresh();
+    for (let i = 0; i < 49; i++) await wrong(auth, `198.51.100.${i % 20}`);
+    expect((await auth.login({ email, password: PASSWORD, ip: '203.0.113.9' })).step).toBe('done');
+    expect(await wrong(auth, '198.51.100.50')).toBe('invalid_credentials');
+    expect(await wrong(auth, '198.51.100.51')).toBe('too_many_attempts');
+  });
+});
+
 describe('one-time codes cannot be ground down with a known password', () => {
   it('allows five challenges per address even when every password is right', async () => {
     const auth = f.fresh();

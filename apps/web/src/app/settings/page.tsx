@@ -7,6 +7,7 @@ import { Shell } from '../_ui/Shell';
 import { q1 } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Settings' };
 
 export default async function Settings({
   searchParams,

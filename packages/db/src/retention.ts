@@ -10,14 +10,18 @@ import type { Db } from './index';
  */
 
 /**
- * The fixed periods, in one place. Gate events are not here: their period is the building's own
- * `event_retention_months` (column default 12).
+ * The fixed periods, in one place. Gate events, requests and sync issues are not here: their period is the building's
+ * own `event_retention_months` (column default 12).
  */
 export const RETENTION = {
   visitorContactDays: 90,
   messageBodyDays: 30,
   inactiveVehicleDays: 90,
   importStagingHours: 1,
+  /** One-time codes, after they end. They live for minutes. */
+  codeDays: 1,
+  /** Sessions, invitation and reset links, and approval links, after they end or were used. */
+  signInDays: 30,
   /** The database policy on audit_log enforces 24 months as well, so a smaller value here deletes nothing early. */
   auditMonths: 24,
 } as const;
@@ -164,6 +168,104 @@ export async function retentionImports(
       RETURNING (detail->>'count')::int AS n`,
   );
   return { imports: total(rows) };
+}
+
+/**
+ * Sessions, one-time codes, and invitation and reset links, once they are over. They belong to a person and not to a
+ * building, so the run is recorded in one row without a building.
+ */
+export async function retentionSignIn(
+  db: Db,
+  now: Date = new Date(),
+): Promise<{ sessions: number; codes: number; links: number }> {
+  const cutoff = new Date(now.getTime() - RETENTION.signInDays * DAY);
+  const codeCutoff = new Date(now.getTime() - RETENTION.codeDays * DAY);
+  return db.withContext(WORKER, async (tx) => {
+    // least() ignores an empty revoked_at or used_at
+    const sessions = await tx.$executeRaw`
+      DELETE FROM session WHERE least(expires_at, revoked_at) < ${cutoff}::timestamptz`;
+    const codes = await tx.$executeRaw`
+      DELETE FROM otp_challenge WHERE least(expires_at, used_at) < ${codeCutoff}::timestamptz`;
+    const links = await tx.$executeRaw`
+      DELETE FROM auth_token WHERE least(expires_at, used_at) < ${cutoff}::timestamptz`;
+    if (sessions + codes + links > 0)
+      await tx.$executeRaw`
+        INSERT INTO audit_log (actor_kind, action, subject_type, detail)
+        VALUES ('SYSTEM', 'retention.sign_in', 'session',
+                jsonb_build_object('sessions', ${sessions}::int, 'codes', ${codes}::int, 'links', ${links}::int))`;
+    return { sessions, codes, links };
+  });
+}
+
+/** Approval links that were used or have ended. The request keeps who answered it, when and how. */
+export async function retentionApprovalTokens(
+  db: Db,
+  now: Date = new Date(),
+): Promise<{ approvalLinks: number }> {
+  const cutoff = new Date(now.getTime() - RETENTION.signInDays * DAY);
+  const rows = await db.withContext(
+    WORKER,
+    (tx) =>
+      tx.$queryRaw<{ n: number }[]>`
+      WITH gone AS (
+        DELETE FROM approval_token WHERE least(expires_at, used_at) < ${cutoff}::timestamptz RETURNING building_id)
+      INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id, detail)
+      SELECT building_id, 'SYSTEM', 'retention.approval_links', 'building', building_id,
+             jsonb_build_object('count', count(*))
+        FROM gone GROUP BY building_id
+      RETURNING (detail->>'count')::int AS n`,
+  );
+  return { approvalLinks: total(rows) };
+}
+
+/**
+ * Requests past the building's retention period, with their messages. An open one stays, and so does one that a kept
+ * gate event points at: the log would lose the reason the car was let in. It goes once the event has gone.
+ */
+export async function retentionRequests(
+  db: Db,
+  now: Date = new Date(),
+): Promise<{ requests: number }> {
+  const rows = await db.withContext(
+    WORKER,
+    (tx) =>
+      tx.$queryRaw<{ n: number }[]>`
+      WITH gone AS (
+        DELETE FROM access_request r USING building b
+         WHERE b.id = r.building_id AND r.status NOT IN ('PENDING', 'ESCALATED')
+           AND r.created_at < ${now}::timestamptz - make_interval(months => b.event_retention_months)
+           AND NOT EXISTS (SELECT 1 FROM gate_event e
+                            WHERE e.access_request_id = r.id AND e.building_id = r.building_id)
+        RETURNING r.building_id)
+      INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id, detail)
+      SELECT building_id, 'SYSTEM', 'retention.requests', 'building', building_id, jsonb_build_object('count', count(*))
+        FROM gone GROUP BY building_id
+      RETURNING (detail->>'count')::int AS n`,
+  );
+  return { requests: total(rows) };
+}
+
+/** Sync issues a manager has resolved, past the same period. An open one stays until somebody has looked at it. */
+export async function retentionSyncIssues(
+  db: Db,
+  now: Date = new Date(),
+): Promise<{ syncIssues: number }> {
+  const rows = await db.withContext(
+    WORKER,
+    (tx) =>
+      tx.$queryRaw<{ n: number }[]>`
+      WITH gone AS (
+        DELETE FROM gate_sync_issue s USING building b
+         WHERE b.id = s.building_id
+           AND s.resolved_at < ${now}::timestamptz - make_interval(months => b.event_retention_months)
+        RETURNING s.building_id)
+      INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id, detail)
+      SELECT building_id, 'SYSTEM', 'retention.sync_issues', 'building', building_id,
+             jsonb_build_object('count', count(*))
+        FROM gone GROUP BY building_id
+      RETURNING (detail->>'count')::int AS n`,
+  );
+  return { syncIssues: total(rows) };
 }
 
 /**

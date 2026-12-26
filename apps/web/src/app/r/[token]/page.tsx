@@ -9,6 +9,7 @@ import { PUB_LANGS, PUB_LANG_NAME, pickLang, pt, type PubKey } from '../../_ui/p
 import { q1, showPlate } from '../../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Approve a visitor' };
 
 const STATUS: Record<string, PubKey> = {
   APPROVED: 'alreadyApproved',

@@ -7,6 +7,7 @@ import { Shell } from '../_ui/Shell';
 import { dateText, q1, showPlate } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Blocklist' };
 
 export default async function Blocklist({
   searchParams,

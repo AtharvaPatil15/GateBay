@@ -8,6 +8,7 @@ import { dateText, q1 } from '../_ui/format';
 import { RegisterDevice } from './RegisterDevice';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Devices' };
 
 export default async function Devices({
   searchParams,

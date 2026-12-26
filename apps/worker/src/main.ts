@@ -6,14 +6,19 @@ import {
   expireSandboxes,
   EncryptedFileStore,
   recomputeOccupancy,
+  retentionApprovalTokens,
   retentionAudit,
   retentionEvents,
   retentionImages,
   retentionImports,
   retentionNotifications,
+  retentionRequests,
+  retentionSignIn,
+  retentionSyncIssues,
   retentionVehicles,
   retentionVisitors,
 } from '@gatebay/db';
+import { createJobs } from './jobs';
 
 /**
  * The background worker (ADR-003: one process, a simple loop): timeouts, messages, auto-close, occupancy recompute,
@@ -44,61 +49,70 @@ const RECOMPUTE_EVERY_MS = 24 * 3600_000;
 const IMPORTS_EVERY_MS = 10 * 60_000;
 const RETENTION_EVERY_MS = 24 * 3600_000;
 
-async function guarded(name: string, fn: () => Promise<unknown>): Promise<void> {
-  try {
-    const out = await fn();
-    console.info(`worker: ${name}`, JSON.stringify(out));
-  } catch (e) {
-    // The message only; a connection string or row value must not reach the log.
-    console.error(`worker: ${name} failed`, e instanceof Error ? e.name : 'error');
-  }
-}
+/** How long a stop waits for running jobs. A container needs a longer grace period than this. */
+const STOP_WAIT_MS = 10_000;
 
-await db.worker.beat();
-await guarded('recompute', () => recomputeOccupancy(db));
-await guarded('auto-close', () => autoCloseStale(db));
-await guarded('photos', () => retentionImages(db, images));
-// One map for the life of the process, so a sandbox that fails to delete is skipped for a while and the rest go on.
-const expiryBackoff = new Map<string, number>();
-const sandboxes = () =>
-  auditUrl
-    ? expireSandboxes(db, images, auditUrl, new Date(), expiryBackoff)
-    : Promise.resolve('skipped: DATABASE_URL_AUDIT_RETENTION is not set');
-await guarded('sandboxes', sandboxes);
-const imports = () => guarded('retention-imports', () => retentionImports(db));
-// Each one on its own, so a rule that fails does not stop the others.
-const nightly = async () => {
-  await guarded('retention-events', () => retentionEvents(db));
-  await guarded('retention-visitors', () => retentionVisitors(db));
-  await guarded('retention-notifications', () => retentionNotifications(db));
-  await guarded('retention-vehicles', () => retentionVehicles(db));
-  await guarded('retention-audit', () =>
-    auditUrl
-      ? retentionAudit(db, auditUrl)
-      : Promise.resolve('skipped: DATABASE_URL_AUDIT_RETENTION is not set'),
-  );
-};
-await imports();
-await nightly();
-const timers = [
-  setInterval(() => void db.worker.beat().catch(() => undefined), 30_000),
-  setInterval(
-    () => void guarded('timeouts', () => escalateAndExpire(db, appUrl)),
-    TIMEOUTS_EVERY_MS,
-  ),
-  setInterval(() => void guarded('messages', () => dispatchDue(db)), DISPATCH_EVERY_MS),
-  setInterval(() => void guarded('auto-close', () => autoCloseStale(db)), AUTO_CLOSE_EVERY_MS),
-  setInterval(() => void guarded('photos', () => retentionImages(db, images)), IMAGES_EVERY_MS),
-  setInterval(() => void guarded('sandboxes', sandboxes), SANDBOX_EVERY_MS),
-  setInterval(() => void guarded('recompute', () => recomputeOccupancy(db)), RECOMPUTE_EVERY_MS),
-  setInterval(() => void imports(), IMPORTS_EVERY_MS),
-  setInterval(() => void nightly(), RETENTION_EVERY_MS),
-];
+const jobs = createJobs(console);
+const timers: NodeJS.Timeout[] = [];
+const every = (ms: number, fn: () => unknown) => timers.push(setInterval(() => void fn(), ms));
 
+// Set before the first job, so a stop during start-up waits for it too.
+let stopping = false;
 const stop = async () => {
+  if (stopping) return;
+  stopping = true;
   for (const t of timers) clearInterval(t);
+  const unfinished = await jobs.stop(STOP_WAIT_MS);
+  if (unfinished.length > 0) console.error(`worker: stopped during ${unfinished.join(', ')}`);
   await db.disconnect();
   process.exit(0);
 };
 process.on('SIGINT', () => void stop());
 process.on('SIGTERM', () => void stop());
+
+await db.worker.beat();
+// The number of buildings looked at is not news; a corrected counter is.
+const recompute = async () => {
+  const { corrected } = await recomputeOccupancy(db);
+  return { corrected };
+};
+await jobs.run('recompute', recompute);
+await jobs.run('auto-close', () => autoCloseStale(db));
+await jobs.run('photos', () => retentionImages(db, images));
+// One map for the life of the process, so a sandbox that fails to delete is skipped for a while and the rest go on.
+const expiryBackoff = new Map<string, number>();
+if (!auditUrl)
+  console.warn(
+    'worker: DATABASE_URL_AUDIT_RETENTION is not set: sandboxes and old audit rows stay',
+  );
+const sandboxes = async () =>
+  auditUrl ? expireSandboxes(db, images, auditUrl, new Date(), expiryBackoff) : null;
+await jobs.run('sandboxes', sandboxes);
+const imports = () => jobs.run('retention-imports', () => retentionImports(db));
+// Each one on its own, so a rule that fails does not stop the others.
+const nightly = async () => {
+  await jobs.run('retention-events', () => retentionEvents(db));
+  await jobs.run('retention-visitors', () => retentionVisitors(db));
+  await jobs.run('retention-notifications', () => retentionNotifications(db));
+  await jobs.run('retention-vehicles', () => retentionVehicles(db));
+  await jobs.run('retention-sign-in', () => retentionSignIn(db));
+  await jobs.run('retention-approval-links', () => retentionApprovalTokens(db));
+  // After the events, which keep the request they point at.
+  await jobs.run('retention-requests', () => retentionRequests(db));
+  await jobs.run('retention-sync-issues', () => retentionSyncIssues(db));
+  await jobs.run('retention-audit', async () => (auditUrl ? retentionAudit(db, auditUrl) : null));
+};
+await imports();
+await nightly();
+if (!stopping) {
+  every(30_000, () => db.worker.beat().catch(() => undefined));
+  every(TIMEOUTS_EVERY_MS, () => jobs.run('timeouts', () => escalateAndExpire(db, appUrl)));
+  every(DISPATCH_EVERY_MS, () => jobs.run('messages', () => dispatchDue(db)));
+  every(AUTO_CLOSE_EVERY_MS, () => jobs.run('auto-close', () => autoCloseStale(db)));
+  every(IMAGES_EVERY_MS, () => jobs.run('photos', () => retentionImages(db, images)));
+  every(SANDBOX_EVERY_MS, () => jobs.run('sandboxes', sandboxes));
+  every(RECOMPUTE_EVERY_MS, () => jobs.run('recompute', recompute));
+  every(IMPORTS_EVERY_MS, imports);
+  every(RETENTION_EVERY_MS, nightly);
+  console.info('worker: ready');
+}

@@ -1,73 +1,18 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { looksLikeIndianPlate, normalisePlate } from '@gatebay/shared/plate';
-import { CATALOGS, LANGS, LANG_NAME, isLang, t, type Key, type Lang } from './i18n';
+import { InsideList } from './InsideList';
+import { PassForm } from './PassForm';
+import { RequestCard } from './RequestCard';
+import { ResultCard } from './ResultCard';
+import { call, sessionLost, shrink, whenSessionLost, type PhotoRead } from './api';
+import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
-import { clock, offlineLook, offlineNotes, resultHeadline, resultTone, type Lookup } from './view';
-
-interface Gate {
-  id: string;
-  name: string;
-}
-interface Inside {
-  plate: string;
-  since: string;
-  company: string | null;
-}
-interface Shown {
-  look: Lookup;
-  offline: boolean;
-  passId?: string;
-}
-interface Req {
-  id: string;
-  plate: string;
-  company: string;
-  status: 'PENDING' | 'ESCALATED' | 'APPROVED' | 'DECLINED' | 'EXPIRED' | 'CANCELLED' | 'REVOKED';
-}
-const OPEN = ['PENDING', 'ESCALATED'];
-const POLL_MS = 2000;
+import { errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
+import { useOpenRequest } from './useOpenRequest';
+import { offlineLook, type Lookup } from './view';
 
 const LAST_SYNC_MS = 60_000;
-
-/** Called when any request is answered 401: the session is gone, so the saved data must go (set by the component). */
-let onSessionLost: (() => void) | null = null;
-
-async function call<T>(csrf: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'content-type': 'application/json', 'x-csrf': csrf },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (res.status === 401) onSessionLost?.();
-  if (!res.ok)
-    throw Object.assign(new Error(json?.error?.code ?? 'generic'), {
-      api: true,
-      status: res.status,
-    });
-  return json as T;
-}
-
-/** Shrinks a phone photo to at most 1280 px on the long side. A convenience only: the server checks and re-encodes. */
-async function shrink(file: File): Promise<Blob> {
-  const bmp = await createImageBitmap(file);
-  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * k);
-  c.height = Math.round(bmp.height * k);
-  c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
-  bmp.close();
-  return new Promise((ok, no) =>
-    c.toBlob((b) => (b ? ok(b) : no(new Error('image_unreadable'))), 'image/jpeg', 0.85),
-  );
-}
-
-interface PhotoRead {
-  status: 'ok' | 'none' | 'unavailable';
-  plateReadId: string;
-  candidates: { text: string; confidence: number }[];
-}
 
 export function GateApp(props: {
   csrf: string;
@@ -78,11 +23,13 @@ export function GateApp(props: {
   name: string;
   gates: Gate[];
   companies: { id: string; name: string }[];
+  /** The counter as the server saw it when it made the page, so the first screen is already right. */
+  start: { inside: number; bays: number };
   logout: (f: FormData) => Promise<void>;
   /** Demo only: the synthetic photos offered in place of a camera. */
   samples?: { file: string; known: boolean }[];
 }) {
-  const { csrf, gates, companies } = props;
+  const { csrf, gates, companies, owner } = props;
   const [lang, setLang] = useState<Lang>('en');
   const [gateId, setGateId] = useState(gates[0]?.id ?? '');
   const [plate, setPlate] = useState('');
@@ -94,21 +41,22 @@ export function GateApp(props: {
     typed.length >= 6 && !looksLikeIndianPlate(typed) && (plateLeft || typed.length >= 11);
   const [shown, setShown] = useState<Shown | null>(null);
   const [inside, setInside] = useState<Inside[]>([]);
-  const [count, setCount] = useState<{ inside: number; bays: number } | null>(null);
+  const [count, setCount] = useState(props.start);
   const [online, setOnline] = useState(true);
   const [queued, setQueued] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
+  const [msg, setMsg] = useState<Msg | null>(null);
   const acting = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [photoId, setPhotoId] = useState<string | null>(null);
   const [samplesOpen, setSamplesOpen] = useState(false);
-  const [req, setReq] = useState<Req | null>(null);
+  const [req, setReq] = useOpenRequest(csrf);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
   const [passCode, setPassCode] = useState('');
   const cache = useRef<Map<string, string> | null>(null);
-  const L = (k: Key, v?: Record<string, string | number>) => t(lang, k, v);
+  const L = say(lang);
+  const demo = (props.samples?.length ?? 0) > 0;
 
   const refreshQueue = useCallback(async () => setQueued((await store.pending()).length), []);
 
@@ -128,14 +76,12 @@ export function GateApp(props: {
     cache.current = null;
     localStorage.removeItem('gb-req');
     setInside([]);
-    setMsg({ text: t(lang, 'err_unauthenticated'), kind: 'err' });
-  }, [lang]);
+    setMsg({ key: 'err_unauthenticated', kind: 'err' });
+  }, []);
 
   useEffect(() => {
-    onSessionLost = () => void dropSavedData();
-    return () => {
-      onSessionLost = null;
-    };
+    whenSessionLost(() => void dropSavedData());
+    return () => whenSessionLost(null);
   }, [dropSavedData]);
 
   const refreshInside = useCallback(async () => {
@@ -165,21 +111,25 @@ export function GateApp(props: {
     const lost = dropped + r.rejected.length;
     if (lost > 0) {
       const plates = r.rejected.map((x) => x.plate).join(', ');
-      setMsg({ text: t(lang, 'lostEvents', { n: lost, plates }), kind: 'err' });
-    } else if (!r.failed && r.sent > 0) setMsg({ text: t(lang, 'synced'), kind: 'ok' });
+      setMsg({ key: 'lostEvents', vars: { n: lost, plates }, kind: 'err' });
+    } else if (!r.failed && r.sent > 0) setMsg({ key: 'synced', kind: 'ok' });
     if (r.sent > 0) void refreshInside();
     setOnline(!r.failed);
-  }, [csrf, lang, refreshInside, refreshQueue, dropSavedData]);
+  }, [csrf, refreshInside, refreshQueue, dropSavedData]);
 
-  // Startup: remembered language and gate, the service worker, the saved plate list, then the first sync.
+  // The language and gate remembered on this phone.
   useEffect(() => {
     const l = localStorage.getItem('gb-lang');
     if (isLang(l)) setLang(l);
     const g = localStorage.getItem('gb-gate');
     if (g && gates.some((x) => x.id === g)) setGateId(g);
+  }, [gates]);
+
+  // Startup: the service worker, the saved plate list, then the first sync, repeated every minute and on reconnecting.
+  useEffect(() => {
     if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');
     void (async () => {
-      await store.claim(props.owner);
+      await store.claim(owner);
       cache.current = await store.loadCache();
       await refreshQueue();
       await refreshInside();
@@ -205,69 +155,19 @@ export function GateApp(props: {
       window.removeEventListener('online', up);
       window.removeEventListener('offline', down);
     };
-  }, []);
-
-  // An open request survives a reload of the page (known issue 31): it is kept on this phone until it is answered
-  // or the guard signs out, and the poll below then fetches its real state. A saved one the server no longer knows
-  // is dropped.
-  const [reqLoaded, setReqLoaded] = useState(false);
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem('gb-req') ?? 'null') as Req | null;
-      if (saved && typeof saved.id === 'string' && OPEN.includes(saved.status))
-        void call<{ status: Req['status'] }>(csrf, `/api/requests/${saved.id}`)
-          .then((r) => {
-            // Answered while the page was away: the next check of that plate finds the answer by itself, so the
-            // card is not brought back next to a fresh result.
-            if (OPEN.includes(r.status)) setReq({ ...saved, status: r.status });
-            else localStorage.removeItem('gb-req');
-          })
-          .catch((err) => {
-            // The server says it does not know the request: forget it. No network: keep it on screen as saved.
-            if ((err as { api?: boolean }).api) localStorage.removeItem('gb-req');
-            else setReq(saved);
-          });
-    } catch {
-      localStorage.removeItem('gb-req');
-    }
-    setReqLoaded(true);
-  }, [csrf]);
-  useEffect(() => {
-    if (!reqLoaded) return;
-    if (req && OPEN.includes(req.status)) localStorage.setItem('gb-req', JSON.stringify(req));
-    else localStorage.removeItem('gb-req');
-  }, [req, reqLoaded]);
-
-  // While a request is open, ask the server for its state every two seconds (FR-17).
-  const reqId = req && OPEN.includes(req.status) ? req.id : null;
-  useEffect(() => {
-    if (!reqId) return;
-    const iv = setInterval(() => {
-      call<{ status: Req['status'] }>(csrf, `/api/requests/${reqId}`)
-        .then((r) =>
-          setReq((cur) => (cur && cur.id === reqId ? { ...cur, status: r.status } : cur)),
-        )
-        .catch(() => undefined);
-    }, POLL_MS);
-    return () => clearInterval(iv);
-  }, [reqId, csrf]);
+  }, [csrf, owner, refreshInside, refreshQueue, sync]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
     localStorage.setItem('gb-lang', lang);
   }, [lang]);
 
-  const errText = (code: string): string => {
-    const k = `err_${code}` as Key;
-    return k in CATALOGS.en ? L(k) : L('err_generic');
-  };
-
   async function check(e: React.FormEvent) {
     e.preventDefault();
     setMsg(null);
     setShown(null);
     const p = plate.trim();
-    if (!p) return setMsg({ text: L('err_plate_empty'), kind: 'err' });
+    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
     setBusy(true);
     try {
       const look = await call<Lookup>(csrf, '/api/gate/lookup', {
@@ -279,13 +179,13 @@ export function GateApp(props: {
       setOnline(true);
     } catch (err) {
       if ((err as { api?: boolean }).api)
-        setMsg({ text: errText((err as Error).message), kind: 'err' });
+        setMsg({ key: errKey((err as Error).message), kind: 'err' });
       else {
         // No network: the saved list is a hint, and the guard decides. The plate is checked by the same rules as on
         // the server, so a letter the server would refuse is never silently dropped here.
         setOnline(false);
         const n = normalisePlate(p);
-        if (!n.ok) setMsg({ text: errText(`plate_${n.reason}`), kind: 'err' });
+        if (!n.ok) setMsg({ key: errKey(`plate_${n.reason}`), kind: 'err' });
         else
           setShown({
             offline: true,
@@ -293,7 +193,7 @@ export function GateApp(props: {
               n.plate,
               cache.current?.get(n.plate) ?? null,
               await insideWithQueue(n.plate),
-              { buildingInside: count?.inside ?? 0, totalBays: count?.bays ?? 0 },
+              { buildingInside: count.inside, totalBays: count.bays },
             ),
           });
       }
@@ -324,7 +224,7 @@ export function GateApp(props: {
         throw Object.assign(new Error('network'), { api: true });
       });
       const json = await res.json().catch(() => ({}));
-      if (res.status === 401) onSessionLost?.();
+      if (res.status === 401) sessionLost();
       if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
       const r = json as PhotoRead;
       const top = r.candidates[0];
@@ -332,13 +232,14 @@ export function GateApp(props: {
       if (r.status === 'ok' && top) {
         setPlate(top.text);
         setMsg({
-          text: L('photoRead', { pct: String(Math.round(top.confidence * 100)) }),
+          key: 'photoRead',
+          vars: { pct: String(Math.round(top.confidence * 100)) },
           kind: 'ok',
         });
-      } else setMsg({ text: L(r.status === 'none' ? 'photoNone' : 'photoDown'), kind: 'ok' });
+      } else setMsg({ key: r.status === 'none' ? 'photoNone' : 'photoDown', kind: 'ok' });
     } catch (err) {
       const code = (err as Error).message;
-      setMsg({ text: errText(code), kind: 'err' });
+      setMsg({ key: errKey(code), kind: 'err' });
     } finally {
       if (fileInput.current) fileInput.current.value = '';
       setBusy(false);
@@ -372,21 +273,21 @@ export function GateApp(props: {
           r.status !== 'accepted_flagged' &&
           r.status !== 'duplicate'
         ) {
-          setMsg({ text: errText(r.status), kind: 'err' });
+          setMsg({ key: errKey(r.status), kind: 'err' });
           acting.current = false;
           setBusy(false);
           return;
         }
       }
       setMsg({
-        text: L(kind === 'IN' ? 'recordedIn' : kind === 'OUT' ? 'recordedOut' : 'recordedAway'),
+        key: kind === 'IN' ? 'recordedIn' : kind === 'OUT' ? 'recordedOut' : 'recordedAway',
         kind: 'ok',
       });
       setOnline(true);
       void refreshInside();
     } catch (err) {
       if ((err as { api?: boolean }).api) {
-        setMsg({ text: errText((err as Error).message), kind: 'err' });
+        setMsg({ key: errKey((err as Error).message), kind: 'err' });
         acting.current = false;
         setBusy(false);
         return;
@@ -410,7 +311,7 @@ export function GateApp(props: {
         });
       await refreshQueue();
       setOnline(false);
-      setMsg({ text: L('offlineSaved'), kind: 'ok' });
+      setMsg({ key: 'offlineSaved', kind: 'ok' });
     }
     setShown(null);
     // Only the request this action belongs to is finished; another plate's open request stays on screen.
@@ -440,7 +341,7 @@ export function GateApp(props: {
       setShown(null);
       setPurpose('');
     } catch (err) {
-      setMsg({ text: errText((err as Error).message), kind: 'err' });
+      setMsg({ key: errKey((err as Error).message), kind: 'err' });
     }
     setBusy(false);
   }
@@ -457,7 +358,7 @@ export function GateApp(props: {
         setReq({ ...req, status: cur.status });
       }
     } catch (err) {
-      setMsg({ text: errText((err as Error).message), kind: 'err' });
+      setMsg({ key: errKey((err as Error).message), kind: 'err' });
     }
     setBusy(false);
   }
@@ -467,7 +368,7 @@ export function GateApp(props: {
     setMsg(null);
     setShown(null);
     const p = plate.trim();
-    if (!p) return setMsg({ text: L('err_plate_empty'), kind: 'err' });
+    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
     setBusy(true);
     try {
       const r = await call<{ passId: string; look: Lookup }>(csrf, '/api/gate/pass-check', {
@@ -481,8 +382,8 @@ export function GateApp(props: {
       const c = (err as Error).message;
       if (!(err as { api?: boolean }).api) {
         setOnline(false);
-        setMsg({ text: L('offlinePass'), kind: 'err' });
-      } else setMsg({ text: c === 'pass_not_found' ? L('passNotFound') : errText(c), kind: 'err' });
+        setMsg({ key: 'offlinePass', kind: 'err' });
+      } else setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
     }
     setBusy(false);
   }
@@ -496,11 +397,6 @@ export function GateApp(props: {
     localStorage.removeItem('gb-req');
     if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
   }
-
-  const v = shown?.look;
-  const offline = shown?.offline === true;
-  const tone = v ? resultTone(v, offline) : '';
-  const headline = v ? L(resultHeadline(v, offline)) : '';
 
   return (
     <div className="gapp">
@@ -554,10 +450,10 @@ export function GateApp(props: {
       ) : null}
 
       <section className="gcount" aria-live="polite">
-        <span className="gv">{count?.inside ?? inside.length}</span>
+        <span className="gv">{count.inside}</span>
         <span className="gc">
           {L('inside')}
-          {count && count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
+          {count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
         </span>
       </section>
 
@@ -681,236 +577,57 @@ export function GateApp(props: {
 
       {msg ? (
         <p className={`gmsg ${msg.kind}`} role={msg.kind === 'err' ? 'alert' : 'status'}>
-          {msg.text}
+          {L(msg.key, msg.vars)}
         </p>
       ) : null}
 
-      {v ? (
-        <section className={`gresult ${tone}`} aria-live="assertive">
-          <div className="gh">{headline}</div>
-          <div className="gp mono">{v.plate}</div>
-          {offline ? (
-            <>
-              {v.company ? <p className="gwhy">{v.company.name}</p> : null}
-              {offlineNotes(v).map((k) => (
-                <p key={k} className="gwhy">
-                  {L(k)}
-                </p>
-              ))}
-            </>
-          ) : (
-            <>
-              <p className="gwhy">
-                {t(lang, `reason_${v.reason}` as Key)}
-                {v.company ? ` · ${v.company.name}` : ''}
-              </p>
-              {v.outcome === 'ASK' ? <p className="gwhy">{L('askNote')}</p> : null}
-            </>
-          )}
-          <div className="grow">
-            {v.alreadyInside ? (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('OUT', v.plate)}
-              >
-                {L('checkOut')}
-              </button>
-            ) : offline || v.outcome === 'ALLOW' ? (
-              <>
-                <button
-                  className="btn primary big"
-                  disabled={busy}
-                  onClick={() =>
-                    void act('IN', v.plate, shown?.passId ? { passId: shown.passId } : {})
-                  }
-                >
-                  {L('letIn')}
-                </button>
-                <button
-                  className="btn big"
-                  disabled={busy}
-                  onClick={() => void act('AWAY', v.plate)}
-                >
-                  {L('turnAway')}
-                </button>
-              </>
-            ) : v.outcome === 'ASK' && companies.length > 0 ? (
-              <div className="gask">
-                <label className="glabel" htmlFor="ask-company">
-                  {L('company')}
-                </label>
-                <select
-                  id="ask-company"
-                  value={askCompany}
-                  onChange={(e) => setAskCompany(e.target.value)}
-                >
-                  {companies.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <label className="glabel" htmlFor="ask-purpose">
-                  {L('purpose')}
-                </label>
-                {props.samples && props.samples.length > 0 ? (
-                  <select
-                    id="ask-purpose"
-                    value={purpose}
-                    onChange={(e) => setPurpose(e.target.value)}
-                  >
-                    <option value="">-</option>
-                    {['Meeting', 'Delivery', 'Interview', 'Maintenance visit', 'Client visit'].map(
-                      (x) => (
-                        <option key={x} value={x}>
-                          {x}
-                        </option>
-                      ),
-                    )}
-                  </select>
-                ) : (
-                  <input
-                    id="ask-purpose"
-                    maxLength={80}
-                    value={purpose}
-                    onChange={(e) => setPurpose(e.target.value)}
-                  />
-                )}
-                <div className="grow">
-                  <button
-                    className="btn primary big"
-                    disabled={busy || !askCompany}
-                    onClick={() => void askCompanyNow(v)}
-                  >
-                    {L('askCompany')}
-                  </button>
-                  <button
-                    className="btn big"
-                    disabled={busy}
-                    onClick={() => void act('AWAY', v.plate)}
-                  >
-                    {L('turnAway')}
-                  </button>
-                </div>
-              </div>
-            ) : v.outcome === 'ASK' ? (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('AWAY', v.plate)}
-              >
-                {L('turnAway')}
-              </button>
-            ) : (
-              <button
-                className="btn primary big"
-                onClick={() => {
-                  setShown(null);
-                  setPlate('');
-                }}
-              >
-                {L('done')}
-              </button>
-            )}
-          </div>
-        </section>
+      {shown ? (
+        <ResultCard
+          shown={shown}
+          lang={lang}
+          busy={busy}
+          companies={companies}
+          demo={demo}
+          askCompany={askCompany}
+          setAskCompany={setAskCompany}
+          purpose={purpose}
+          setPurpose={setPurpose}
+          act={act}
+          ask={(look) => void askCompanyNow(look)}
+          done={() => {
+            setShown(null);
+            setPlate('');
+          }}
+        />
       ) : null}
 
       {req ? (
-        <section
-          className={`gresult ${req.status === 'APPROVED' ? 'ok' : OPEN.includes(req.status) ? 'ask' : 'deny'}`}
-          aria-live="assertive"
-        >
-          <div className="gh">
-            {OPEN.includes(req.status)
-              ? L(req.status === 'PENDING' ? 'reqWaiting' : 'reqEscalated', {
-                  company: req.company,
-                })
-              : L(`req_${req.status}` as Key)}
-          </div>
-          <div className="gp mono">{req.plate}</div>
-          <div className="grow">
-            {req.status === 'APPROVED' ? (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('IN', req.plate, { requestId: req.id })}
-              >
-                {L('letIn')}
-              </button>
-            ) : OPEN.includes(req.status) ? (
-              <button className="btn big" disabled={busy} onClick={() => void cancelRequest()}>
-                {L('cancelRequest')}
-              </button>
-            ) : (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('AWAY', req.plate)}
-              >
-                {L('turnAway')}
-              </button>
-            )}
-          </div>
-        </section>
+        <RequestCard
+          req={req}
+          lang={lang}
+          busy={busy}
+          act={act}
+          cancel={() => void cancelRequest()}
+        />
       ) : null}
 
-      <section className="gpass">
-        <h2>{L('passSection')}</h2>
-        <label className="glabel" htmlFor="pass-code">
-          {L('passCode')}
-        </label>
-        <div className="grow">
-          <input
-            id="pass-code"
-            className="mono"
-            inputMode="numeric"
-            autoComplete="off"
-            maxLength={7}
-            placeholder="000000"
-            value={passCode}
-            onChange={(e) => setPassCode(e.target.value.replace(/[^0-9 ]/g, ''))}
-          />
-          <button
-            className="btn big"
-            disabled={busy || passCode.replace(/\s/g, '').length !== 6}
-            onClick={() => void checkPass()}
-          >
-            {L('passCheck')}
-          </button>
-        </div>
-      </section>
+      <PassForm
+        lang={lang}
+        busy={busy}
+        code={passCode}
+        setCode={setPassCode}
+        check={() => void checkPass()}
+      />
 
-      <section className="glist">
-        <div className="gl-h">
-          <h2>{L('insideList')}</h2>
-          <button className="btn quiet" onClick={() => void refreshInside()}>
-            {L('refresh')}
-          </button>
-        </div>
-        {inside.length === 0 ? (
-          <p className="mut">{L('insideEmpty')}</p>
-        ) : (
-          <ul>
-            {inside.map((i) => (
-              <li key={i.plate}>
-                <div>
-                  <span className="mono">{i.plate}</span>
-                  <span className="mut">
-                    {' '}
-                    {i.company ?? L('visitor')} ·{' '}
-                    {L('since', { t: clock(i.since, lang, props.timeZone) })}
-                  </span>
-                </div>
-                <button className="btn" disabled={busy} onClick={() => void act('OUT', i.plate)}>
-                  {L('checkOut')}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <InsideList
+        lang={lang}
+        timeZone={props.timeZone}
+        busy={busy}
+        inside={inside}
+        count={count.inside}
+        refresh={() => void refreshInside()}
+        act={act}
+      />
     </div>
   );
 }
