@@ -36,5 +36,6 @@ export function dateTimeText(d: Date | string, timeZone: string): string {
 }
 export function sinceText(d: Date | string, now = new Date()): string {
   const mins = Math.max(Math.floor((now.getTime() - new Date(d).getTime()) / 60_000), 0);
+  if (mins < 1) return 'just now';
   return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
 }

@@ -44,7 +44,7 @@ export default async function ApprovalLink({
   const keep = answered ? `&done=${answered}` : refused ? `&m=${encodeURIComponent(m!)}` : '';
 
   const langs = (
-    <p className="links" aria-label={pt(lang, 'language')}>
+    <p className="links" role="group" aria-label={pt(lang, 'language')}>
       {PUB_LANGS.map((l) => (
         <Link key={l} href={`/r/${encodeURIComponent(token)}?lang=${l}${keep}`} lang={l}>
           {PUB_LANG_NAME[l]}
@@ -53,9 +53,10 @@ export default async function ApprovalLink({
     </p>
   );
 
-  if (answered || refused)
+  if (page && (answered || refused))
     return (
-      <Gate title={pt(lang, 'approveTitle')}>
+      <Gate title={pt(lang, 'linkTitle')} lang={lang}>
+        <p className="mono big plate">{showPlate(page.plate)}</p>
         <p className={`msg ${answered ? 'ok' : 'err'}`} role="status">
           {pt(lang, answered ? `${answered}Done` : 'forbidden')}
         </p>
@@ -64,18 +65,23 @@ export default async function ApprovalLink({
     );
   if (!page)
     return (
-      <Gate title={pt(lang, 'approveTitle')}>
+      <Gate title={pt(lang, 'linkTitle')} lang={lang}>
         <p className="msg err">{pt(lang, 'notFound')}</p>
         {langs}
       </Gate>
     );
 
   const closed = STATUS[page.status];
-  const note = page.tokenUsed ? 'linkUsed' : page.tokenExpired ? 'linkExpired' : closed;
+  // What happened to the request says more than what happened to the link.
+  const note = closed ?? (page.tokenUsed ? 'linkUsed' : page.tokenExpired ? 'linkExpired' : null);
   return (
     <Gate
-      title={pt(lang, 'approveTitle')}
-      lead={pt(lang, 'approveLead', { company: page.companyName, building: page.buildingName })}
+      lang={lang}
+      title={pt(lang, note ? 'linkTitle' : 'approveTitle')}
+      lead={pt(lang, note ? 'passAt' : 'approveLead', {
+        company: page.companyName,
+        building: page.buildingName,
+      })}
     >
       <dl className="facts">
         <dt>{pt(lang, 'plate')}</dt>
@@ -83,9 +89,9 @@ export default async function ApprovalLink({
         <dt>{pt(lang, 'purpose')}</dt>
         <dd>{page.purpose ?? pt(lang, 'noPurpose')}</dd>
       </dl>
-      {note || page.status === 'APPROVED' || page.status === 'DECLINED' ? (
-        <p className="msg err" role="status">
-          {pt(lang, (note ?? closed ?? 'linkUsed') as PubKey)}
+      {note ? (
+        <p className="msg" role="status">
+          {pt(lang, note)}
         </p>
       ) : (
         <form action={answerLinkAction}>

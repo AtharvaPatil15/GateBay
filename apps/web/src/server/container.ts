@@ -9,6 +9,7 @@ import { BuildingService } from './building';
 import { RequestService } from './requests';
 import { PassService } from './passes';
 import { PlateService } from './plates';
+import { PlatformService } from './platform';
 import { HttpPlateReader } from './reader';
 import { DemoService } from './demo';
 import { createMailer, type FakeMailer } from './mail';
@@ -26,6 +27,7 @@ export interface Services {
   plates: PlateService;
   directory: DirectoryService;
   demo: DemoService;
+  platform: PlatformService;
 }
 
 // One set of services per server process. The global survives hot reloads in development.
@@ -59,6 +61,7 @@ export function services(): Services {
         ),
       ),
       directory: new DirectoryService(db),
+      platform: new PlatformService(db, config.APP_URL),
     };
   }
   return g.__gatebay;

@@ -60,6 +60,12 @@ const ICONS = {
       <path d="M6 5h1M9 5h1M6 8h1M9 8h1M7 14v-3h2v3" />
     </>
   ),
+  platform: (
+    <>
+      <path d="M2.5 14V4.5L8 2v12M8 6.5h5.5V14M1.5 14h13" />
+      <path d="M5 7h.5M5 10h.5M10.5 9.5h.5" />
+    </>
+  ),
   people: (
     <>
       <circle cx="6" cy="5.5" r="2.5" />
@@ -139,7 +145,8 @@ function groups(auth: AuthContext): NavItem[][] {
       ],
       [...onBehalf, account],
     ];
-  return [[account]];
+  // A platform admin has no building of their own: nothing inside one is listed, because nothing there would open.
+  return [[{ key: 'platform', href: '/platform', label: 'Buildings' }, account]];
 }
 
 /** The signed-in frame from the approved overview design: dark rail, one scrolling main. Only pages that exist are listed. */
@@ -162,7 +169,9 @@ export async function Shell(props: {
           <div className="brand">
             <div className="bt">
               <b>GateBay</b>
-              <span>{me.building || 'No building'}</span>
+              <span>
+                {me.building || (auth.role === 'platform_admin' ? 'Platform' : 'No building')}
+              </span>
             </div>
             <RailToggle />
             <MenuButton key={current} />

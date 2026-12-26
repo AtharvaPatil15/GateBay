@@ -111,6 +111,13 @@ export function createDb(connectionString: string, opts: { poolMax?: number } = 
   };
 }
 
+export {
+  platformBuildings,
+  platformCreateBuilding,
+  platformInviteManager,
+  type ManagerInvite,
+  type PlatformBuilding,
+} from './platform';
 export { autoCloseStale, recomputeOccupancy, retentionImages } from './worker-jobs';
 export {
   RETENTION,
