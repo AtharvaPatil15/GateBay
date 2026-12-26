@@ -64,7 +64,7 @@ export default async function Requests({
                     <th>Purpose</th>
                     <th>Asked</th>
                     <th>Status</th>
-                    <th className="c">Answer</th>
+                    <th className="answers">Answer</th>
                   </tr>
                 </thead>
                 <tbody>

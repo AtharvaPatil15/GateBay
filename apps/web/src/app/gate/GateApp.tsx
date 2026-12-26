@@ -1,85 +1,18 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { looksLikeIndianPlate, normalisePlate } from '@gatebay/shared/plate';
-import { CATALOGS, LANGS, LANG_NAME, isLang, t, type Key, type Lang } from './i18n';
+import { InsideList } from './InsideList';
+import { PassForm } from './PassForm';
+import { RequestCard } from './RequestCard';
+import { ResultCard } from './ResultCard';
+import { call, sessionLost, shrink, whenSessionLost, type PhotoRead } from './api';
+import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
-import { clock, offlineLook, offlineNotes, resultHeadline, resultTone, type Lookup } from './view';
-
-interface Gate {
-  id: string;
-  name: string;
-}
-interface Inside {
-  plate: string;
-  since: string;
-  company: string | null;
-}
-interface Shown {
-  look: Lookup;
-  offline: boolean;
-  passId?: string;
-}
-interface Req {
-  id: string;
-  plate: string;
-  company: string;
-  status: 'PENDING' | 'ESCALATED' | 'APPROVED' | 'DECLINED' | 'EXPIRED' | 'CANCELLED' | 'REVOKED';
-}
-const OPEN = ['PENDING', 'ESCALATED'];
-const POLL_MS = 2000;
+import { OPEN, errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
+import { useOpenRequest } from './useOpenRequest';
+import { offlineLook, type Lookup } from './view';
 
 const LAST_SYNC_MS = 60_000;
-
-/** Kept as a key and its values, and put into words when shown, so it always reads in the language chosen now. */
-interface Msg {
-  key: Key;
-  vars?: Record<string, string | number>;
-  kind: 'ok' | 'err';
-}
-
-const errKey = (code: string): Key => {
-  const k = `err_${code}`;
-  return k in CATALOGS.en ? (k as Key) : 'err_generic';
-};
-
-/** Called when any request is answered 401: the session is gone, so the saved data must go (set by the component). */
-let onSessionLost: (() => void) | null = null;
-
-async function call<T>(csrf: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { 'content-type': 'application/json', 'x-csrf': csrf },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (res.status === 401) onSessionLost?.();
-  if (!res.ok)
-    throw Object.assign(new Error(json?.error?.code ?? 'generic'), {
-      api: true,
-      status: res.status,
-    });
-  return json as T;
-}
-
-/** Shrinks a phone photo to at most 1280 px on the long side. A convenience only: the server checks and re-encodes. */
-async function shrink(file: File): Promise<Blob> {
-  const bmp = await createImageBitmap(file);
-  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * k);
-  c.height = Math.round(bmp.height * k);
-  c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
-  bmp.close();
-  return new Promise((ok, no) =>
-    c.toBlob((b) => (b ? ok(b) : no(new Error('image_unreadable'))), 'image/jpeg', 0.85),
-  );
-}
-
-interface PhotoRead {
-  status: 'ok' | 'none' | 'unavailable';
-  plateReadId: string;
-  candidates: { text: string; confidence: number }[];
-}
 
 export function GateApp(props: {
   csrf: string;
@@ -90,6 +23,8 @@ export function GateApp(props: {
   name: string;
   gates: Gate[];
   companies: { id: string; name: string }[];
+  /** The counter as the server saw it when it made the page, so the first screen is already right. */
+  start: { inside: number; bays: number };
   logout: (f: FormData) => Promise<void>;
   /** Demo only: the synthetic photos offered in place of a camera. */
   samples?: { file: string; known: boolean }[];
@@ -106,7 +41,7 @@ export function GateApp(props: {
     typed.length >= 6 && !looksLikeIndianPlate(typed) && (plateLeft || typed.length >= 11);
   const [shown, setShown] = useState<Shown | null>(null);
   const [inside, setInside] = useState<Inside[]>([]);
-  const [count, setCount] = useState<{ inside: number; bays: number } | null>(null);
+  const [count, setCount] = useState(props.start);
   const [online, setOnline] = useState(true);
   const [queued, setQueued] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -115,12 +50,13 @@ export function GateApp(props: {
   const fileInput = useRef<HTMLInputElement>(null);
   const [photoId, setPhotoId] = useState<string | null>(null);
   const [samplesOpen, setSamplesOpen] = useState(false);
-  const [req, setReq] = useState<Req | null>(null);
+  const [req, setReq] = useOpenRequest(csrf);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
   const [passCode, setPassCode] = useState('');
   const cache = useRef<Map<string, string> | null>(null);
-  const L = (k: Key, v?: Record<string, string | number>) => t(lang, k, v);
+  const L = say(lang);
+  const demo = (props.samples?.length ?? 0) > 0;
 
   const refreshQueue = useCallback(async () => setQueued((await store.pending()).length), []);
 
@@ -144,10 +80,8 @@ export function GateApp(props: {
   }, []);
 
   useEffect(() => {
-    onSessionLost = () => void dropSavedData();
-    return () => {
-      onSessionLost = null;
-    };
+    whenSessionLost(() => void dropSavedData());
+    return () => whenSessionLost(null);
   }, [dropSavedData]);
 
   const refreshInside = useCallback(async () => {
@@ -223,51 +157,6 @@ export function GateApp(props: {
     };
   }, [csrf, owner, refreshInside, refreshQueue, sync]);
 
-  // An open request survives a reload of the page (known issue 31): it is kept on this phone until it is answered
-  // or the guard signs out, and the poll below then fetches its real state. A saved one the server no longer knows
-  // is dropped.
-  const [reqLoaded, setReqLoaded] = useState(false);
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem('gb-req') ?? 'null') as Req | null;
-      if (saved && typeof saved.id === 'string' && OPEN.includes(saved.status))
-        void call<{ status: Req['status'] }>(csrf, `/api/requests/${saved.id}`)
-          .then((r) => {
-            // Answered while the page was away: the next check of that plate finds the answer by itself, so the
-            // card is not brought back next to a fresh result.
-            if (OPEN.includes(r.status)) setReq({ ...saved, status: r.status });
-            else localStorage.removeItem('gb-req');
-          })
-          .catch((err) => {
-            // The server says it does not know the request: forget it. No network: keep it on screen as saved.
-            if ((err as { api?: boolean }).api) localStorage.removeItem('gb-req');
-            else setReq(saved);
-          });
-    } catch {
-      localStorage.removeItem('gb-req');
-    }
-    setReqLoaded(true);
-  }, [csrf]);
-  useEffect(() => {
-    if (!reqLoaded) return;
-    if (req && OPEN.includes(req.status)) localStorage.setItem('gb-req', JSON.stringify(req));
-    else localStorage.removeItem('gb-req');
-  }, [req, reqLoaded]);
-
-  // While a request is open, ask the server for its state every two seconds (FR-17).
-  const reqId = req && OPEN.includes(req.status) ? req.id : null;
-  useEffect(() => {
-    if (!reqId) return;
-    const iv = setInterval(() => {
-      call<{ status: Req['status'] }>(csrf, `/api/requests/${reqId}`)
-        .then((r) =>
-          setReq((cur) => (cur && cur.id === reqId ? { ...cur, status: r.status } : cur)),
-        )
-        .catch(() => undefined);
-    }, POLL_MS);
-    return () => clearInterval(iv);
-  }, [reqId, csrf]);
-
   useEffect(() => {
     document.documentElement.lang = lang;
     localStorage.setItem('gb-lang', lang);
@@ -304,7 +193,7 @@ export function GateApp(props: {
               n.plate,
               cache.current?.get(n.plate) ?? null,
               await insideWithQueue(n.plate),
-              { buildingInside: count?.inside ?? 0, totalBays: count?.bays ?? 0 },
+              { buildingInside: count.inside, totalBays: count.bays },
             ),
           });
       }
@@ -335,7 +224,7 @@ export function GateApp(props: {
         throw Object.assign(new Error('network'), { api: true });
       });
       const json = await res.json().catch(() => ({}));
-      if (res.status === 401) onSessionLost?.();
+      if (res.status === 401) sessionLost();
       if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
       const r = json as PhotoRead;
       const top = r.candidates[0];
@@ -509,11 +398,6 @@ export function GateApp(props: {
     if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
   }
 
-  const v = shown?.look;
-  const offline = shown?.offline === true;
-  const tone = v ? resultTone(v, offline) : '';
-  const headline = v ? L(resultHeadline(v, offline)) : '';
-
   return (
     <div className="gapp">
       <header className="ghead">
@@ -566,10 +450,10 @@ export function GateApp(props: {
       ) : null}
 
       <section className="gcount" aria-live="polite">
-        <span className="gv">{count?.inside ?? inside.length}</span>
+        <span className="gv">{count.inside}</span>
         <span className="gc">
           {L('inside')}
-          {count && count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
+          {count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
         </span>
       </section>
 
@@ -697,232 +581,53 @@ export function GateApp(props: {
         </p>
       ) : null}
 
-      {v ? (
-        <section className={`gresult ${tone}`} aria-live="assertive">
-          <div className="gh">{headline}</div>
-          <div className="gp mono">{v.plate}</div>
-          {offline ? (
-            <>
-              {v.company ? <p className="gwhy">{v.company.name}</p> : null}
-              {offlineNotes(v).map((k) => (
-                <p key={k} className="gwhy">
-                  {L(k)}
-                </p>
-              ))}
-            </>
-          ) : (
-            <>
-              <p className="gwhy">
-                {t(lang, `reason_${v.reason}` as Key)}
-                {v.company ? ` · ${v.company.name}` : ''}
-              </p>
-              {v.outcome === 'ASK' ? <p className="gwhy">{L('askNote')}</p> : null}
-            </>
-          )}
-          <div className="grow">
-            {v.alreadyInside ? (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('OUT', v.plate)}
-              >
-                {L('checkOut')}
-              </button>
-            ) : offline || v.outcome === 'ALLOW' ? (
-              <>
-                <button
-                  className="btn primary big"
-                  disabled={busy}
-                  onClick={() =>
-                    void act('IN', v.plate, shown?.passId ? { passId: shown.passId } : {})
-                  }
-                >
-                  {L('letIn')}
-                </button>
-                <button
-                  className="btn big"
-                  disabled={busy}
-                  onClick={() => void act('AWAY', v.plate)}
-                >
-                  {L('turnAway')}
-                </button>
-              </>
-            ) : v.outcome === 'ASK' && companies.length > 0 ? (
-              <div className="gask">
-                <label className="glabel" htmlFor="ask-company">
-                  {L('company')}
-                </label>
-                <select
-                  id="ask-company"
-                  value={askCompany}
-                  onChange={(e) => setAskCompany(e.target.value)}
-                >
-                  {companies.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <label className="glabel" htmlFor="ask-purpose">
-                  {L('purpose')}
-                </label>
-                {props.samples && props.samples.length > 0 ? (
-                  <select
-                    id="ask-purpose"
-                    value={purpose}
-                    onChange={(e) => setPurpose(e.target.value)}
-                  >
-                    <option value="">-</option>
-                    {['Meeting', 'Delivery', 'Interview', 'Maintenance visit', 'Client visit'].map(
-                      (x) => (
-                        <option key={x} value={x}>
-                          {x}
-                        </option>
-                      ),
-                    )}
-                  </select>
-                ) : (
-                  <input
-                    id="ask-purpose"
-                    maxLength={80}
-                    value={purpose}
-                    onChange={(e) => setPurpose(e.target.value)}
-                  />
-                )}
-                <div className="grow">
-                  <button
-                    className="btn primary big"
-                    disabled={busy || !askCompany}
-                    onClick={() => void askCompanyNow(v)}
-                  >
-                    {L('askCompany')}
-                  </button>
-                  <button
-                    className="btn big"
-                    disabled={busy}
-                    onClick={() => void act('AWAY', v.plate)}
-                  >
-                    {L('turnAway')}
-                  </button>
-                </div>
-              </div>
-            ) : v.outcome === 'ASK' ? (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('AWAY', v.plate)}
-              >
-                {L('turnAway')}
-              </button>
-            ) : (
-              <button
-                className="btn primary big"
-                onClick={() => {
-                  setShown(null);
-                  setPlate('');
-                }}
-              >
-                {L('done')}
-              </button>
-            )}
-          </div>
-        </section>
+      {shown ? (
+        <ResultCard
+          shown={shown}
+          lang={lang}
+          busy={busy}
+          companies={companies}
+          demo={demo}
+          askCompany={askCompany}
+          setAskCompany={setAskCompany}
+          purpose={purpose}
+          setPurpose={setPurpose}
+          act={act}
+          ask={(look) => void askCompanyNow(look)}
+          done={() => {
+            setShown(null);
+            setPlate('');
+          }}
+        />
       ) : null}
 
       {req ? (
-        <section
-          className={`gresult ${req.status === 'APPROVED' ? 'ok' : OPEN.includes(req.status) ? 'ask' : 'deny'}`}
-          aria-live="assertive"
-        >
-          <div className="gh">
-            {OPEN.includes(req.status)
-              ? L(req.status === 'PENDING' ? 'reqWaiting' : 'reqEscalated', {
-                  company: req.company,
-                })
-              : L(`req_${req.status}` as Key)}
-          </div>
-          <div className="gp mono">{req.plate}</div>
-          <div className="grow">
-            {req.status === 'APPROVED' ? (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('IN', req.plate, { requestId: req.id })}
-              >
-                {L('letIn')}
-              </button>
-            ) : OPEN.includes(req.status) ? (
-              <button className="btn big" disabled={busy} onClick={() => void cancelRequest()}>
-                {L('cancelRequest')}
-              </button>
-            ) : (
-              <button
-                className="btn primary big"
-                disabled={busy}
-                onClick={() => void act('AWAY', req.plate)}
-              >
-                {L('turnAway')}
-              </button>
-            )}
-          </div>
-        </section>
+        <RequestCard
+          req={req}
+          lang={lang}
+          busy={busy}
+          act={act}
+          cancel={() => void cancelRequest()}
+        />
       ) : null}
 
-      <section className="gpass">
-        <h2>{L('passSection')}</h2>
-        <label className="glabel" htmlFor="pass-code">
-          {L('passCode')}
-        </label>
-        <div className="grow">
-          <input
-            id="pass-code"
-            className="mono"
-            inputMode="numeric"
-            autoComplete="off"
-            maxLength={7}
-            placeholder="000000"
-            value={passCode}
-            onChange={(e) => setPassCode(e.target.value.replace(/[^0-9 ]/g, ''))}
-          />
-          <button
-            className="btn big"
-            disabled={busy || passCode.replace(/\s/g, '').length !== 6}
-            onClick={() => void checkPass()}
-          >
-            {L('passCheck')}
-          </button>
-        </div>
-      </section>
+      <PassForm
+        lang={lang}
+        busy={busy}
+        code={passCode}
+        setCode={setPassCode}
+        check={() => void checkPass()}
+      />
 
-      <section className="glist">
-        <div className="gl-h">
-          <h2>{L('insideList')}</h2>
-          <button className="btn quiet" onClick={() => void refreshInside()}>
-            {L('refresh')}
-          </button>
-        </div>
-        {inside.length === 0 ? (
-          <p className="mut">{L('insideEmpty')}</p>
-        ) : (
-          <ul>
-            {inside.map((i) => (
-              <li key={i.plate}>
-                <div>
-                  <span className="mono">{i.plate}</span>
-                  <span className="mut">
-                    {' '}
-                    {i.company ?? L('visitor')} ·{' '}
-                    {L('since', { t: clock(i.since, lang, props.timeZone) })}
-                  </span>
-                </div>
-                <button className="btn" disabled={busy} onClick={() => void act('OUT', i.plate)}>
-                  {L('checkOut')}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <InsideList
+        lang={lang}
+        timeZone={props.timeZone}
+        busy={busy}
+        inside={inside}
+        count={count.inside}
+        refresh={() => void refreshInside()}
+        act={act}
+      />
     </div>
   );
 }
