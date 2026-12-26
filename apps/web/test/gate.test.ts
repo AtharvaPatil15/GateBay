@@ -239,6 +239,14 @@ describe('offline batch', () => {
     expect(res.map((r) => r.status)).toEqual(['rejected_old', 'accepted']);
   });
 
+  it('refuses only the event the database cannot store, not the entries behind it', async () => {
+    const p = plate();
+    await register(p);
+    const bad = ev(plate(), 'IN', { occurredAt: new Date('-000500-01-01T00:00:00Z') });
+    const res = await gate.batch(guard, [bad, ev(p)]);
+    expect(res.map((r) => r.status)).toEqual(['invalid', 'accepted']);
+  });
+
   it('refuses a batch that is too large or not a list', async () => {
     await rejects(
       gate.batch(

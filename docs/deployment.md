@@ -155,6 +155,17 @@ sh deploy/scripts/deploy.sh THE_COMMIT_YOU_WROTE_DOWN --rollback
 
 If it did change the database, the old code may not work with the new tables. Go back to the old code and restore the backup you took before updating (next section). Anything created since then is lost.
 
+### A migration failed
+
+If a migration stops with an error, the database remembers it and refuses to start any version, old or new (`P3009` in `gb logs setup`). The web app that was running normally keeps running. The log names the migration. Check that none of its changes are in the database, then mark it as undone and start the old version:
+
+```sh
+gb run --rm setup node node_modules/prisma/build/index.js migrate resolve --rolled-back NAME_OF_THE_MIGRATION --config db/prisma.config.ts
+gb up -d --build
+```
+
+If some of its changes are there, restore the backup instead.
+
 ## 11. Backups
 
 ```sh

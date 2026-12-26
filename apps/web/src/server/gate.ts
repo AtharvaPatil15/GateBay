@@ -317,7 +317,16 @@ export class GateService {
     requireGateUser(auth);
     if (!Array.isArray(events) || events.length > BATCH_MAX) throw invalid('batch_too_large');
     const out: EventResult[] = [];
-    for (const ev of events) out.push(await this.record(auth, ev, true));
+    for (const ev of events) {
+      try {
+        out.push(await this.record(auth, ev, true));
+      } catch (e) {
+        // A value the database cannot hold (SQLSTATE class 22) will never succeed. Failing the whole batch would make
+        // the phone retry it for ever and hold back every entry behind it.
+        if (!dbErrorCode(e)?.startsWith('22')) throw e;
+        out.push({ clientEventId: String(ev.clientEventId), status: 'invalid', flagged: false });
+      }
+    }
     return out;
   }
 

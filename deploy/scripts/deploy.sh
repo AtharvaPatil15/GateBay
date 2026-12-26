@@ -50,6 +50,9 @@ main() {
   git checkout --quiet --detach "$before"
   if start; then
     echo "$commit was not healthy. ROLLED BACK to $before" >&2
+  elif healthy >> "$log" 2>&1; then
+    # A migration that failed half way blocks setup, so the old containers were never replaced and still answer.
+    echo "$commit failed to start. $before is still running, but the next start is blocked: see 'A migration failed' in docs/deployment.md" >&2
   else
     echo "$commit was not healthy, and $before is not healthy either: look at the server now" >&2
   fi

@@ -84,7 +84,8 @@ export default async function People({
                         </span>
                       </td>
                       <td>
-                        {self ? null : (
+                        {/* Another building manager is not theirs to invite, disable or enable: the database refuses it. */}
+                        {self || p.role === 'building_manager' ? null : (
                           <div
                             style={{
                               display: 'flex',
