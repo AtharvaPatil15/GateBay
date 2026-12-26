@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashToken } from '@gatebay/shared';
-import { EncryptedFileStore, createDb, expireSandboxes, imageKey } from '@gatebay/db';
+import {
+  EncryptedFileStore,
+  autoCloseStale,
+  createDb,
+  expireSandboxes,
+  imageKey,
+  recomputeOccupancy,
+} from '@gatebay/db';
 import { DemoService, POW_BITS, networkOf } from '../src/server/demo';
 import { plainInSandbox } from '../src/server/demo-text';
 import { setup, env, ID, type Fixture } from './helpers';
@@ -213,10 +220,112 @@ describe('caps', () => {
   });
 });
 
+describe('the story a new sandbox opens with', () => {
+  it('has cars inside, a full log and a waiting request, all consistent and none in the future', async () => {
+    const { a } = await start('192.0.2.60');
+    const b = a.buildingId!;
+    const one = async (sql: string) => (await fx.admin.query(sql, [b])).rows[0];
+    const inside = await one(
+      `SELECT count(*)::int AS n, min(since) < now() - interval '12 hours' AS overstay,
+              min(since) > now() - interval '15 hours' AS safe, count(*) FILTER (WHERE since < now() - interval '12 hours')::int AS over12
+         FROM vehicle_inside WHERE building_id = $1`,
+    );
+    expect(inside).toEqual({ n: 14, overstay: true, safe: true, over12: 1 }); // auto-close is at 18 hours
+    const ev = await one(
+      `SELECT count(*)::int AS n, bool_or(occurred_at > now()) AS future,
+              count(*) FILTER (WHERE result = 'DENIED')::int AS denied,
+              count(*) FILTER (WHERE result = 'TURNED_AWAY')::int AS away,
+              count(*) FILTER (WHERE result = 'ALLOWED_FLAGGED')::int AS flagged
+         FROM gate_event WHERE building_id = $1`,
+    );
+    expect(ev).toMatchObject({ future: false, denied: 1, away: 1, flagged: 1 });
+    expect(ev.n).toBeGreaterThan(30);
+    // Replaying the log gives exactly the cars inside, and nobody enters twice or leaves before entering.
+    const replay = await fx.admin.query(
+      `SELECT plate_norm, direction FROM gate_event
+        WHERE building_id = $1 AND result IN ('ALLOWED', 'ALLOWED_FLAGGED') ORDER BY occurred_at`,
+      [b],
+    );
+    const now = new Set<string>();
+    for (const r of replay.rows as { plate_norm: string; direction: string }[]) {
+      expect(now.has(r.plate_norm)).toBe(r.direction === 'OUT');
+      if (r.direction === 'IN') now.add(r.plate_norm);
+      else now.delete(r.plate_norm);
+    }
+    const plates = await fx.admin.query(
+      'SELECT plate_norm FROM vehicle_inside WHERE building_id = $1',
+      [b],
+    );
+    expect([...now].sort()).toEqual(plates.rows.map((r) => r.plate_norm as string).sort());
+    for (const p of ['KA47K7489', 'GJ18X4169', 'TS26VD1663', 'WB05LN5588', '25BH1329TC'])
+      expect(now.has(p)).toBe(false); // the plates the tour lets in
+    // One company over its bays, one exactly at them.
+    const bays = await one(
+      `SELECT count(*) FILTER (WHERE o.inside_count > c.bay_limit)::int AS over,
+              count(*) FILTER (WHERE o.inside_count = c.bay_limit)::int AS full
+         FROM company c JOIN company_occupancy o ON o.company_id = c.id WHERE c.building_id = $1`,
+    );
+    expect(bays).toEqual({ over: 1, full: 1 });
+    const req = await fx.admin.query(
+      'SELECT status::text AS status FROM access_request WHERE building_id = $1 ORDER BY 1',
+      [b],
+    );
+    expect(req.rows.map((r) => r.status)).toEqual(['APPROVED', 'DECLINED', 'EXPIRED', 'PENDING']);
+    // The nightly check finds nothing to correct in this building, and the auto-close closes nobody.
+    await recomputeOccupancy(worker);
+    await autoCloseStale(worker);
+    const drift = await one(
+      `SELECT count(*)::int AS n FROM audit_log
+        WHERE building_id = $1 AND action IN ('occupancy.drift_corrected', 'gate.auto_close')`,
+    );
+    expect(drift.n).toBe(0);
+  });
+});
+
 describe('role switching', () => {
+  it('opens the company that was asked last, whichever it is (A1)', async () => {
+    const { a } = await start('192.0.2.61');
+    const b = a.buildingId!;
+    const companies = (
+      await fx.admin.query(
+        `SELECT id, status::text FROM company WHERE building_id = $1 ORDER BY name`,
+        [b],
+      )
+    ).rows as { id: string; status: string }[];
+    const active = companies.filter((c) => c.status === 'ACTIVE');
+    const waiting = await fx.admin.query(
+      `SELECT company_id FROM access_request WHERE building_id = $1 AND status = 'PENDING'`,
+      [b],
+    );
+    const companyOf = async () =>
+      (await fx.db.demo.target(a.sessionId, 'company_admin'))?.companyId;
+    expect(await companyOf()).toBe(waiting.rows[0].company_id);
+    // The visitor asks each company in turn: the newest open request decides, for every one of them.
+    for (const [i, c] of active.entries()) {
+      await fx.admin.query(
+        `INSERT INTO access_request (building_id, company_id, plate_norm, deadline_at, hard_deadline_at, created_at)
+         VALUES ($1, $2, $3, now() + interval '5 minutes', now() + interval '30 minutes', now() + $4 * interval '1 second')`,
+        [b, c.id, `MH01ZZ200${i}`, i],
+      );
+      expect(await companyOf()).toBe(c.id);
+    }
+    // Nothing open: the latest request still decides.
+    await fx.admin.query(
+      `UPDATE access_request SET status = 'DECLINED' WHERE building_id = $1 AND status = 'PENDING'`,
+      [b],
+    );
+    expect(await companyOf()).toBe(active.at(-1)!.id);
+    // No requests at all: the first active company by name, never the suspended one.
+    await fx.admin.query('UPDATE gate_event SET access_request_id = NULL WHERE building_id = $1', [
+      b,
+    ]);
+    await fx.admin.query('DELETE FROM access_request WHERE building_id = $1', [b]);
+    expect(await companyOf()).toBe(active[0]!.id);
+  });
+
   it('moves between the three people of the visitor\u2019s own sandbox and ends the old session', async () => {
     const { a } = await start('192.0.2.50');
-    const admin = await demo.switchRole(a, 'company_admin');
+    const admin = await fx.auth.demoSwitch(a, 'company_admin');
     const aAdmin = (await fx.auth.authenticate(admin.token))!;
     expect(aAdmin.role).toBe('company_admin');
     expect(aAdmin.buildingId).toBe(a.buildingId);
@@ -224,25 +333,25 @@ describe('role switching', () => {
     expect(
       await fx.auth.authenticate((await fx.db.anonymous.resolveSession('x'), 'x'.repeat(30))),
     ).toBeNull();
-    const mgr = await demo.switchRole(aAdmin, 'building_manager');
+    const mgr = await fx.auth.demoSwitch(aAdmin, 'building_manager');
     const aMgr = (await fx.auth.authenticate(mgr.token))!;
     expect(aMgr.role).toBe('building_manager');
     // the first guard session is no longer valid
     const old = await fx.admin.query('SELECT revoked_at FROM session WHERE id = $1', [a.sessionId]);
     expect(old.rows[0].revoked_at).not.toBeNull();
-    const back = await demo.switchRole(aMgr, 'guard');
+    const back = await fx.auth.demoSwitch(aMgr, 'guard');
     expect((await fx.auth.authenticate(back.token))!.deviceId).toBe(a.deviceId);
   });
 
   it('refuses roles that are not on the list, and anyone who is not in a sandbox', async () => {
     const { a } = await start('192.0.2.60');
-    await expect(demo.switchRole(a, 'platform_admin')).rejects.toBeTruthy();
-    await expect(demo.switchRole(a, "guard'; --")).rejects.toBeTruthy();
+    await expect(fx.auth.demoSwitch(a, 'platform_admin')).rejects.toBeTruthy();
+    await expect(fx.auth.demoSwitch(a, "guard'; --")).rejects.toBeTruthy();
     const real = { ...a, sandbox: false };
-    await expect(demo.switchRole(real, 'guard')).rejects.toMatchObject({ status: 403 });
+    await expect(fx.auth.demoSwitch(real, 'guard')).rejects.toMatchObject({ status: 403 });
     // Claiming the flag does not help: the sandbox is read from the session in the database.
     const fake = { ...a, sessionId: randomUUID(), sandbox: true };
-    await expect(demo.switchRole(fake, 'guard')).rejects.toMatchObject({ status: 404 });
+    await expect(fx.auth.demoSwitch(fake, 'guard')).rejects.toMatchObject({ status: 404 });
   });
 
   it('never opens a real account without a password', async () => {
@@ -400,7 +509,7 @@ describe('address buckets', () => {
 describe('sandbox limits on people and public text', () => {
   it('cannot invite anyone from inside a sandbox', async () => {
     const { a } = await start('192.0.2.100');
-    const m = await demo.switchRole(a, 'building_manager');
+    const m = await fx.auth.demoSwitch(a, 'building_manager');
     const mgr = (await fx.auth.authenticate(m.token))!;
     await expect(
       fx.auth.invite(mgr, {
@@ -443,7 +552,7 @@ describe('review fixes', () => {
         WHERE id = (SELECT o.sandbox_id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = $1)`,
       [a.buildingId],
     );
-    await expect(demo.switchRole(a, 'company_admin')).rejects.toMatchObject({ status: 404 });
+    await expect(fx.auth.demoSwitch(a, 'company_admin')).rejects.toMatchObject({ status: 404 });
     expect(await demo.outbox(a.sessionId)).toBeDefined(); // reading is still bounded by the session, not revived
     const row = await fx.admin.query(
       `SELECT expires_at < now() AS past FROM sandbox WHERE id = (SELECT o.sandbox_id FROM building b JOIN organisation o ON o.id = b.organisation_id WHERE b.id = $1)`,

@@ -3,10 +3,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isIPv6 } from 'node:net';
 import { join } from 'node:path';
 import type { Db, DemoCaps, OutboxRow } from '@gatebay/db';
-import { AppError, forbidden, hmac, safeEqual } from '@gatebay/shared';
-import { generateTestWorld, type TestWorld } from '@gatebay/seed';
+import { AppError, forbidden, hashToken, hmac, safeEqual } from '@gatebay/shared';
+import { addDemoStory, generateTestWorld, type DemoStory, type TestWorld } from '@gatebay/seed';
 import type { AuthService } from './auth/service';
 import type { Config } from './config';
+import { codeFor, tokenFor } from './passes';
 import samples from '../../public/demo-plates/labels.json';
 
 /** The wording a sandbox may put on a request, so the demo domain cannot carry text an attacker wrote (DEMO-9). */
@@ -167,8 +168,7 @@ export class DemoService {
       ? caps
       : { ...caps, perBucket: caps.globalCap, perBucketHour: caps.globalCap };
     const deviceKey = randomBytes(18).toString('base64url');
-    const { world, files } = this.buildWorld(randomInt(1, 2 ** 31 - 1));
-    void files;
+    const world = this.buildWorld(randomInt(1, 2 ** 31 - 1));
     const r = await this.db.demo.createSandbox(
       bucket ?? 'untrusted',
       { ...world, deviceKeyHmac: this.auth.deviceKeyHash(deviceKey) },
@@ -188,34 +188,30 @@ export class DemoService {
     // The guard session needs the sandbox's tablet; ask for it the same way a role switch does.
     const dev = await this.db.anonymous.authLookupUser(guard.email);
     if (!dev?.isSandbox) throw forbidden('forbidden');
-    const target = await this.deviceFor(guard.email, world.building.id);
+    const target = await this.deviceFor(world.building.id);
     return this.auth.startDemoSession(guard.email, target, world.building.id);
   }
 
-  private async deviceFor(_email: string, buildingId: string): Promise<string> {
+  private async deviceFor(buildingId: string): Promise<string> {
     const id = await this.db.demo.deviceOf(buildingId);
     if (!id) throw new AppError('demo_failed', 500);
     return id;
   }
 
-  /** The sandbox data: the generated world with fresh ids and addresses, and the sample photo plates registered. */
-  buildWorld(seed: number): { world: TestWorld & Record<string, unknown>; files: string[] } {
-    const base = generateTestWorld(seed, { companies: 5, vehicles: 40 });
-    const tag = randomBytes(4).toString('hex');
-    const ids = new Map<string, string>();
-    let json = JSON.stringify(base).replace(
-      /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
-      (m) => {
-        if (!ids.has(m)) ids.set(m, randomUUID());
-        return ids.get(m)!;
-      },
-    );
-    json = json.replace(/@example\.com/g, `.${tag}@example.com`);
-    const world = JSON.parse(json) as TestWorld;
+  /**
+   * The sandbox data: the generated world with the sample photo plates registered, two days of activity, and fresh
+   * ids and addresses.
+   */
+  buildWorld(seed: number): TestWorld & { story: DemoStory } {
+    const world = generateTestWorld(seed, {
+      companies: 5,
+      vehicles: 40,
+      today: new Date().toISOString().slice(0, 10),
+    });
     const taken = new Set(world.vehicles.map((v) => v.plate));
     const labels = samples as { file: string; text: string }[];
     labels.slice(0, SAMPLE_PLATES).forEach((l, i) => {
-      const v = world.vehicles[i + 2]; // skip the two companies built to be at and over their limit
+      const v = world.vehicles[i + 2]; // cars of the first company, which has room to spare
       if (!v || taken.has(l.text)) return;
       taken.delete(v.plate);
       taken.add(l.text);
@@ -223,9 +219,31 @@ export class DemoService {
       v.active = true;
       v.validUntil = null;
     });
-    // An unknown-car sample must not collide with a registered plate in this world.
-    const files = labels.map((l) => l.file);
-    return { world: world as TestWorld & Record<string, unknown>, files };
+    // The sample plates stay outside: the tour tells the visitor to let them in.
+    const story = addDemoStory(
+      world,
+      seed,
+      labels.map((l) => l.text),
+    );
+    const tag = randomBytes(4).toString('hex');
+    const ids = new Map<string, string>();
+    const json = JSON.stringify({ ...world, story })
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, (m) => {
+        if (!ids.has(m)) ids.set(m, randomUUID());
+        return ids.get(m)!;
+      })
+      .replace(/@example\.com/g, `.${tag}@example.com`);
+    const fresh = JSON.parse(json) as TestWorld & { story: DemoStory };
+    // Working links and codes: worked out from the pass id, the way passes.ts does for a pass made by hand.
+    const secret = this.cfg.APP_SECRET;
+    for (const p of fresh.story.passes) {
+      const token = tokenFor(secret, p.id);
+      Object.assign(p, {
+        tokenHash: hashToken(token),
+        codeHmac: hmac(secret, `pass:${fresh.building.id}:${codeFor(secret, token)}`),
+      });
+    }
+    return fresh;
   }
 
   // ------------------------------------------------------------ in the sandbox
@@ -255,9 +273,6 @@ export class DemoService {
     return this.sampleHashes!.has(createHash('sha256').update(bytes).digest('hex'));
   }
 
-  async switchRole(auth: Parameters<AuthService['demoSwitch']>[0], role: string) {
-    return this.auth.demoSwitch(auth, role);
-  }
   async outbox(sessionId: string): Promise<OutboxRow[]> {
     return this.db.demo.outbox(sessionId, 50);
   }
