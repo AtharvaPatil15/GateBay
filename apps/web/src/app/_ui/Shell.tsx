@@ -4,7 +4,7 @@ import type { AuthContext } from '../../server/auth/types';
 import { services } from '../../server/container';
 import { logoutAction } from '../actions';
 import { DemoBar } from '../demo/DemoBar';
-import { RailToggle } from './RailToggle';
+import { MenuButton, RailToggle, TableLabels } from './RailToggle';
 
 const ICONS = {
   overview: (
@@ -162,6 +162,7 @@ export async function Shell(props: {
               <span>{me.building || 'No building'}</span>
             </div>
             <RailToggle />
+            <MenuButton key={current} />
           </div>
           <nav aria-label="Main" id="rail-nav">
             {groups(auth).map((group, gi) => (
@@ -183,7 +184,7 @@ export async function Shell(props: {
               </div>
             ))}
           </nav>
-          <div className="railfoot">
+          <div className="railfoot" id="rail-foot">
             <div className="who">{me.name}</div>
             <div className="role">{LABEL[auth.role]}</div>
             <form action={logoutAction}>
@@ -200,6 +201,7 @@ export async function Shell(props: {
             </div>
           </header>
           {props.children}
+          <TableLabels key={current} />
         </main>
       </div>
     </>
