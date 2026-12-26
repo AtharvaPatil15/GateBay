@@ -22,6 +22,7 @@ const TEXT: Record<string, string> = {
   csrf: 'The page was out of date. Try again.',
   mfa_required: 'Sign in with an emailed code to use this role.',
   not_found: 'That item was not found.',
+  password_same_as_email: 'Choose a password that is not your email address.',
   password_mismatch: 'The two passwords are different.',
   csv_too_large: 'That file is larger than 1 MB.',
   csv_too_many_rows: 'That file has more than 2000 rows.',

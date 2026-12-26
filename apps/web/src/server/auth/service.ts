@@ -494,13 +494,26 @@ export class AuthService {
   }
 
   async acceptInvitation(token: string, password: string): Promise<void> {
-    const check = checkPassword(password, '');
-    if (!check.ok) throw invalid(`password_${check.reason}`);
+    await this.checkNewPassword(token, 'INVITATION', password);
     const ok = await this.d.db.anonymous.acceptInvitation(
       hashToken(token),
       await hashPassword(password),
     );
     if (!ok) throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+  }
+
+  /**
+   * The password rules, with the email of the account the link belongs to. For a link that is not valid the email rule
+   * is simply not checked: the caller goes on and gets the same "link_invalid" as before, whatever the password is.
+   */
+  private async checkNewPassword(
+    token: string,
+    kind: 'INVITATION' | 'PASSWORD_RESET',
+    password: string,
+  ): Promise<void> {
+    const account = await this.d.db.anonymous.authTokenAccount(hashToken(token), kind);
+    const check = checkPassword(password, account?.email ?? '');
+    if (!check.ok) throw invalid(`password_${check.reason}`);
   }
 
   /** Always resolves the same way, so it cannot be used to find out who has an account. */
@@ -526,8 +539,7 @@ export class AuthService {
   }
 
   async resetPassword(token: string, password: string): Promise<void> {
-    const check = checkPassword(password, '');
-    if (!check.ok) throw invalid(`password_${check.reason}`);
+    await this.checkNewPassword(token, 'PASSWORD_RESET', password);
     const id = await this.d.db.anonymous.resetPassword(
       hashToken(token),
       await hashPassword(password),
