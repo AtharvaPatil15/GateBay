@@ -1,7 +1,7 @@
 # Plate reader. Build from the repository root:  docker build -f services/reader/Dockerfile -t gatebay-reader .
 # WITH_AWIROS=0 leaves out PaddlePaddle and the Indian-plate model (about 150 MB of weights plus the framework).
 # Versions are the ones the accuracy report was measured with (docs/data-sources.md).
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 ARG WITH_AWIROS=1
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update \
