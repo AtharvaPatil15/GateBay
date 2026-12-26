@@ -102,8 +102,9 @@ export default async function Platform() {
               <>
                 <dt>{paused ? 'To open again' : 'To pause'}</dt>
                 <dd>
-                  Run <code className="mono">npm run demo:pause -- {paused ? 'off' : 'on'}</code> on
-                  the server. This page cannot change it.
+                  On the server, run{' '}
+                  <code className="mono">npm run demo:pause -- {paused ? 'off' : 'on'}</code>. This
+                  page cannot change it.
                 </dd>
               </>
             ) : null}

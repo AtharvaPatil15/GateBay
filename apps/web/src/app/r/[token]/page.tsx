@@ -44,7 +44,7 @@ export default async function ApprovalLink({
   const keep = answered ? `&done=${answered}` : refused ? `&m=${encodeURIComponent(m!)}` : '';
 
   const langs = (
-    <p className="links" aria-label={pt(lang, 'language')}>
+    <p className="links" role="group" aria-label={pt(lang, 'language')}>
       {PUB_LANGS.map((l) => (
         <Link key={l} href={`/r/${encodeURIComponent(token)}?lang=${l}${keep}`} lang={l}>
           {PUB_LANG_NAME[l]}
@@ -55,7 +55,7 @@ export default async function ApprovalLink({
 
   if (answered || refused)
     return (
-      <Gate title={pt(lang, 'approveTitle')}>
+      <Gate title={pt(lang, 'approveTitle')} lang={lang}>
         <p className={`msg ${answered ? 'ok' : 'err'}`} role="status">
           {pt(lang, answered ? `${answered}Done` : 'forbidden')}
         </p>
@@ -64,7 +64,7 @@ export default async function ApprovalLink({
     );
   if (!page)
     return (
-      <Gate title={pt(lang, 'approveTitle')}>
+      <Gate title={pt(lang, 'approveTitle')} lang={lang}>
         <p className="msg err">{pt(lang, 'notFound')}</p>
         {langs}
       </Gate>
@@ -74,6 +74,7 @@ export default async function ApprovalLink({
   const note = page.tokenUsed ? 'linkUsed' : page.tokenExpired ? 'linkExpired' : closed;
   return (
     <Gate
+      lang={lang}
       title={pt(lang, 'approveTitle')}
       lead={pt(lang, 'approveLead', { company: page.companyName, building: page.buildingName })}
     >

@@ -81,7 +81,7 @@ export class PlatformService {
   private invitation(m: z.output<typeof managerSchema>): { link: string; invite: ManagerInvite } {
     const token = newToken();
     return {
-      link: `${this.appUrl}/accept?token=${token}`,
+      link: `${this.appUrl.replace(/\/$/, '')}/accept?token=${token}`,
       invite: {
         email: m.email,
         displayName: m.managerName,

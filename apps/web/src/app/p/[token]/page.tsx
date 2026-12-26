@@ -27,7 +27,7 @@ export default async function PassLink({
   const lang = pickLang(q1((await searchParams).lang));
   const pass = await services().passes.page(token);
   const langs = (
-    <p className="links" aria-label={pt(lang, 'language')}>
+    <p className="links" role="group" aria-label={pt(lang, 'language')}>
       {PUB_LANGS.map((l) => (
         <Link key={l} href={`/p/${encodeURIComponent(token)}?lang=${l}`} lang={l}>
           {PUB_LANG_NAME[l]}
@@ -37,7 +37,7 @@ export default async function PassLink({
   );
   if (!pass)
     return (
-      <Gate title={pt(lang, 'passTitle')}>
+      <Gate title={pt(lang, 'passTitle')} lang={lang}>
         <p className="msg err">{pt(lang, 'notFound')}</p>
         {langs}
       </Gate>
@@ -51,6 +51,7 @@ export default async function PassLink({
   const svg = usable ? await QRCode.toString(token, { type: 'svg', margin: 1, width: 220 }) : null;
   return (
     <Gate
+      lang={lang}
       title={pt(lang, 'passTitle')}
       lead={`${pt(lang, 'passFor', { name: pass.visitorName })} · ${pt(lang, 'passAt', { company: pass.companyName, building: pass.buildingName })}`}
     >
@@ -68,7 +69,7 @@ export default async function PassLink({
             style={{ width: 220, margin: '0 auto' }}
             dangerouslySetInnerHTML={{ __html: svg! }}
           />
-          <p className="mono big c" aria-label="code" style={{ letterSpacing: '0.2em' }}>
+          <p className="mono big c" style={{ letterSpacing: '0.2em' }}>
             {pass.code}
           </p>
         </>
