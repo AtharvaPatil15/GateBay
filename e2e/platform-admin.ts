@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { expect, type Page } from '@playwright/test';
-import pg from 'pg';
+import type pg from 'pg';
 
 /**
  * A platform admin for a browser test, made the way an operator makes one. Only the emailed code is not read from a
