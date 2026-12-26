@@ -6,6 +6,7 @@ import { DemoBar } from '../demo/DemoBar';
 import { GateApp } from './GateApp';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Gate' };
 
 export default async function GatePage() {
   const auth = await requireAuth(['guard', 'building_manager']);

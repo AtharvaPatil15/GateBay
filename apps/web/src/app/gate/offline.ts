@@ -87,11 +87,19 @@ export interface SendResult {
 /** Results that mean "try again later" rather than "this event is wrong". */
 const KEEP = new Set(['rejected_conflict']);
 
+/** Refusals that say "not now": they never mean the entry itself is wrong. */
+const LATER = new Set([408, 425, 429]);
+
+const BATCH = 100;
+
 /**
  * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
  * retry after a lost answer is safe. Each event's own result is read: an event the server refuses for good is taken
  * out of the queue and reported, so one bad event never blocks the ones behind it. A 401 or 403 stops the run and
  * keeps everything. Turn-aways go one by one.
+ *
+ * An entry is only ever removed on our own server's word: a JSON answer to it, or a JSON error with a code. Anything
+ * else (a busy proxy, a Wi-Fi sign-in page, an answer that was cut short) keeps the queue for the next try.
  */
 export async function flush(csrf: string): Promise<SendResult> {
   const all = (await pending()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
@@ -102,11 +110,18 @@ export async function flush(csrf: string): Promise<SendResult> {
       headers: { 'content-type': 'application/json', 'x-csrf': csrf },
       body: JSON.stringify(body),
     });
+    if (res.status >= 500 || LATER.has(res.status)) throw new Error('later');
+    const json = (await res.json().catch(() => null)) as {
+      results?: { status: string }[];
+      error?: { code?: unknown };
+    } | null;
+    if (!json || (!res.ok && typeof json.error?.code !== 'string')) throw new Error('later');
     if (res.status === 401 || res.status === 403) throw new Error('auth');
-    if (res.status >= 500) throw new Error('server');
-    return { ok: res.ok, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
+    return { ok: res.ok, json };
   };
   try {
+    // Entries before this position are sent one at a time, to find the one that made the server refuse a whole batch.
+    let singleUntil = 0;
     for (let i = 0; i < all.length;) {
       const e = all[i]!;
       if (e.kind === 'refusal') {
@@ -124,16 +139,21 @@ export async function flush(csrf: string): Promise<SendResult> {
         continue;
       }
       const chunk: QueuedEvent[] = [];
-      while (i < all.length && all[i]!.kind === 'event' && chunk.length < 100)
+      const start = i;
+      const max = i < singleUntil ? 1 : BATCH;
+      while (i < all.length && all[i]!.kind === 'event' && chunk.length < max)
         chunk.push(all[i++]!);
       const r = await post('/api/gate/batch', {
         events: chunk.map(({ seq: _s, kind: _k, ...rest }) => rest),
       });
-      const results =
-        (r.ok ? (r.json.results as { status: string }[] | undefined) : undefined) ?? [];
+      if (!r.ok && chunk.length > 1) {
+        singleUntil = i;
+        i = start;
+        continue;
+      }
       for (const [n, c] of chunk.entries()) {
-        const status = r.ok ? (results[n]?.status ?? 'invalid') : 'invalid';
-        if (KEEP.has(status)) {
+        const status = r.ok ? r.json.results?.[n]?.status : 'invalid';
+        if (!status || KEEP.has(status)) {
           out.failed = true;
           continue;
         }
