@@ -5,6 +5,7 @@ import { Shell } from '../_ui/Shell';
 import { REASON_TEXT, resultView, showPlate, sinceText, timeText } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Overview' };
 
 export default async function Overview() {
   const auth = await requireAuth(['building_manager']);
@@ -22,8 +23,9 @@ export default async function Overview() {
       sub={
         o.building.totalBays > 0
           ? `${o.building.inside} of ${o.building.totalBays} bays`
-          : 'As of when the page was opened'
+          : 'No building total set'
       }
+      live
     >
       <dl className="kpis">
         <div className="kpi">
