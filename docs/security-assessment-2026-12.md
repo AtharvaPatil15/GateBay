@@ -10,11 +10,11 @@ Requested scope: entire repository at baseline commit `431eca207de58fb4c4d6def4e
 
 ### Medium: authentication throttles are process-local and permit distributed lockout
 
-**Affected files:** `docs/known-issues.md` (items 47, 61); implementation locations are not established in this report.
+**Affected files:** `docs/known-issues.md` (items 47, 61); `apps/web/src/server/auth/service.ts` (`login`) and `apps/web/src/server/throttle.ts`.
 
-**Evidence:** The repository's issue ledger states that authentication and other limits are in memory, reset on restart, and do not aggregate across application processes (item 47). Item 61 states an attacker using ten or more client addresses can reach the 50-attempt per-email limit and lock that account until the window expires; with `TRUSTED_PROXY` unset, the effective limit is five per email for everyone. These are documented behavior/risk statements; this assessment did not independently reproduce them.
+**Evidence:** The repository's issue ledger states that authentication and other limits are in memory, reset on restart, and do not aggregate across application processes (item 47). Item 61 states an attacker using ten or more client addresses can reach the 50-attempt per-email limit and lock that account until the window expires; with `TRUSTED_PROXY` unset, the effective limit is five per email for everyone. These are documented behavior/risk statements; this assessment did not independently reproduce them. The follow-up below did.
 
-**Impact:** Distributed password guessing can evade per-process limits, while attempts against an account can deny its legitimate owner access.
+**Impact:** Attempts against an account from ten or more addresses can deny its owner access for up to 15 minutes. A restart, or a second web process, would also give a guesser a fresh allowance; the supported setup runs exactly one web process, so the second case does not apply today. Demo visitors have no passwords and are not affected.
 
 **Remediation:** Use a shared, atomic rate-limit/lockout store with bounded per-account and per-network controls, progressive delay, and safe recovery. Trust forwarded client addresses only from the configured proxy chain. Add multi-instance and proxy-header regression tests.
 
@@ -41,3 +41,20 @@ Requested scope: entire repository at baseline commit `431eca207de58fb4c4d6def4e
 ## Limitations
 
 The assessment did not complete an exhaustive endpoint-by-endpoint or SQL-policy-by-SQL-policy review, and did not independently verify every issue recorded in project documentation. No fixes are claimed in this change. The single confirmed finding above is documentation-supported and requires implementation-level verification before remediation is considered complete.
+
+## Follow-up check (2026-12-27)
+
+A second AI-assisted check ran against the same commit, `431eca2`, on a local PostgreSQL 17 with synthetic data.
+
+| Left open above | Result |
+| --- | --- |
+| Reproduce the sign-in lockout | **Confirmed.** With 60 wrong passwords from 20 addresses, 50 are tried and the rest refused, and an address never seen before is then refused as well. The tests "a cap per email holds across many clients" and "signing in does not give a guesser a fresh allowance" in `apps/web/test/auth-hardening.test.ts` pin this |
+| Lint, format, types, coverage, secret scan, audit | Pass (`npm run check`) |
+| Full unit and database suite | 744 tests pass |
+| Tenant isolation, grants and definer functions | Pass, within the 744 (`isolation-matrix.test.ts`, `roles-and-audit.test.ts`) |
+| Browser security tests | Pass in CI on `431eca2` |
+| Container image build and scan | Pass in CI: built, started like production, and scanned by Trivy for high and critical problems that have a fix |
+| CodeQL | Not run: it is skipped while the repository is private |
+| ZAP, TLS, off-site backups, alerts | Open until there is a server |
+
+**The finding stays open.** The fix is to keep the counts in the database, with a way for the owner to get in while someone else is guessing (known issues 12, 47 and 61).
