@@ -1,11 +1,12 @@
 import { t, type Key, type Lang } from './i18n';
 import { say, type Act, type Shown } from './types';
-import { offlineNotes, resultHeadline, resultTone, type Lookup } from './view';
+import { dayClock, offlineNotes, passNote, resultHeadline, resultTone, type Lookup } from './view';
 
 /** What the check found, and what the guard can do about it. */
 export function ResultCard(props: {
   shown: Shown;
   lang: Lang;
+  timeZone: string;
   busy: boolean;
   companies: { id: string; name: string }[];
   /** In the demo the purpose is picked from a list, so no visitor types personal data. */
@@ -24,6 +25,7 @@ export function ResultCard(props: {
   const v = shown.look;
   const offline = shown.offline;
   const tone = resultTone(v, offline);
+  const note = passNote(v);
   const headline = L(resultHeadline(v, offline));
   return (
     <section className={`gresult ${tone}`} aria-live="assertive">
@@ -44,6 +46,14 @@ export function ResultCard(props: {
             {t(lang, `reason_${v.reason}` as Key)}
             {v.company ? ` · ${v.company.name}` : ''}
           </p>
+          {note && v.pass ? (
+            <p className="gwhy">
+              {L(note, {
+                from: dayClock(v.pass.validFrom, lang, props.timeZone),
+                to: dayClock(v.pass.validTo, lang, props.timeZone),
+              })}
+            </p>
+          ) : null}
           {v.outcome === 'ASK' ? <p className="gwhy">{L('askNote')}</p> : null}
         </>
       )}

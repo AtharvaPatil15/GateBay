@@ -4,7 +4,7 @@ import { requireAuth } from '../../server/session';
 import { createPassAction, revokePassAction } from '../actions';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
-import { dateTimeText, q1, showPlate } from '../_ui/format';
+import { q1, rangeText, showPlate } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Visitor passes' };
@@ -36,7 +36,7 @@ export default async function Passes({
     passes.list(auth),
     auth.role === 'building_manager' ? fleet.listCompanies(auth) : Promise.resolve([]),
   ]);
-  const { timeZone } = await services().directory.me(auth);
+  const { hours, entries, timeZone } = await passes.formDefaults(auth);
   const featured = list.find((p) => p.id === notice?.ref);
   const existing = notice?.ok === 'existing';
 
@@ -56,6 +56,13 @@ export default async function Passes({
                 ? `A pass for ${featured.visitorName} already covers this time. Share it again, or tick “new pass” to make another.`
                 : `Pass for ${featured.visitorName} is ready.`}
             </strong>
+            <div>
+              Valid{' '}
+              <span className="mono">
+                {rangeText(featured.validFrom, featured.validTo, timeZone)}
+              </span>{' '}
+              ({timeZone})
+            </div>
             <div>
               Code <span className="mono">{featured.code}</span>
             </div>
@@ -138,18 +145,6 @@ export default async function Passes({
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="p-hours">Valid for (hours)</label>
-                  <input
-                    id="p-hours"
-                    className="in"
-                    name="hours"
-                    type="number"
-                    min={1}
-                    max={72}
-                    defaultValue={typed?.hours ?? 4}
-                  />
-                </div>
-                <div className="field">
                   <label htmlFor="p-entries">Entries</label>
                   <input
                     id="p-entries"
@@ -158,10 +153,56 @@ export default async function Passes({
                     type="number"
                     min={1}
                     max={50}
-                    defaultValue={typed?.maxEntries ?? 1}
+                    required
+                    defaultValue={typed?.maxEntries ?? entries}
                   />
                 </div>
               </div>
+              <div className="row cols">
+                <div className="field">
+                  <label htmlFor="p-starts">Starts (optional)</label>
+                  <input
+                    id="p-starts"
+                    className="in"
+                    name="starts"
+                    type="datetime-local"
+                    defaultValue={typed?.starts}
+                    aria-describedby="p-starts-hint"
+                  />
+                  <span className="hint" id="p-starts-hint">
+                    Empty means now. At most 90 days ahead
+                  </span>
+                </div>
+                <div className="field">
+                  <label htmlFor="p-hours">Valid for (hours)</label>
+                  <input
+                    id="p-hours"
+                    className="in"
+                    name="hours"
+                    type="number"
+                    min={1}
+                    max={744}
+                    defaultValue={typed?.hours ?? hours}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="p-ends">Or until (optional)</label>
+                  <input
+                    id="p-ends"
+                    className="in"
+                    name="ends"
+                    type="datetime-local"
+                    defaultValue={typed?.ends}
+                    aria-describedby="p-ends-hint"
+                  />
+                  <span className="hint" id="p-ends-hint">
+                    Used instead of the hours. At most 31 days after the start
+                  </span>
+                </div>
+              </div>
+              <p className="mut" style={{ marginTop: 8 }}>
+                Times are in the building’s time zone, {timeZone}.
+              </p>
               <div className="row">
                 <label>
                   <input
@@ -194,7 +235,7 @@ export default async function Passes({
                     <th>Visitor</th>
                     <th>Company</th>
                     <th>Plate</th>
-                    <th>Valid until</th>
+                    <th>Valid</th>
                     <th>Entries</th>
                     <th>Status</th>
                     <th className="c">Action</th>
@@ -213,12 +254,16 @@ export default async function Passes({
                       <td className="mono">
                         {p.plate ? showPlate(p.plate) : <span className="mut">Any</span>}
                       </td>
-                      <td className="mono mut">{dateTimeText(p.validTo, timeZone)}</td>
+                      <td className="mono mut">{rangeText(p.validFrom, p.validTo, timeZone)}</td>
                       <td className="mono">
                         {p.entriesUsed} of {p.maxEntries}
                       </td>
                       <td>
-                        <span className={`st ${CLS[p.status]}`}>{TEXT[p.status]}</span>
+                        {p.upcoming ? (
+                          <span className="st ask">Starts later</span>
+                        ) : (
+                          <span className={`st ${CLS[p.status]}`}>{TEXT[p.status]}</span>
+                        )}
                       </td>
                       <td className="c">
                         {p.status === 'ACTIVE' ? (

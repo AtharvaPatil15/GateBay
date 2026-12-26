@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
@@ -19,6 +20,16 @@ const STATUS: Record<string, { cls: string; text: string }> = {
   REVOKED: { cls: 'flag', text: 'Revoked' },
 };
 
+const CHANNEL: Record<string, string> = { INBOX: 'Inbox', EMAIL: 'Email', SMS: 'SMS' };
+const DELIVERY: Record<string, { cls: string; text: string }> = {
+  QUEUED: { cls: 'ask', text: 'Waiting to be sent' },
+  SENT: { cls: 'ok', text: 'Sent' },
+  DELIVERED: { cls: 'ok', text: 'Delivered' },
+  FAILED: { cls: 'deny', text: 'Failed' },
+  CANCELLED: { cls: 'flag', text: 'Cancelled, no longer needed' },
+  SUPPRESSED_DEMO: { cls: 'flag', text: 'Demo, not really sent' },
+};
+
 export default async function Requests({
   searchParams,
 }: {
@@ -36,6 +47,21 @@ export default async function Requests({
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   const recent = all.filter((r) => r.status !== 'PENDING' && r.status !== 'ESCALATED');
   const manager = auth.role === 'building_manager';
+  const failed = manager ? await services().requests.failedMessages(auth) : new Map();
+  const shown = all.find((r) => r.id === q1(q.messages));
+  const messages = manager && shown ? await services().requests.messages(auth, shown.id) : null;
+  const messagesLink = (r: { id: string; plate: string }) => {
+    const n = failed.get(r.id) ?? 0;
+    return (
+      <Link
+        className={`btn ${n ? 'danger' : 'quiet'}`}
+        href={`/requests?messages=${r.id}`}
+        aria-label={`Messages for ${showPlate(r.plate)}${n ? `, ${n} failed` : ''}`}
+      >
+        {n ? `${n} failed` : 'Show'}
+      </Link>
+    );
+  };
 
   return (
     <Shell
@@ -47,6 +73,46 @@ export default async function Requests({
     >
       <Flash notice={notice} />
       <div className="page">
+        {messages ? (
+          <section aria-label="Messages about a request">
+            <div className="sh">
+              <h2>Messages for {showPlate(messages.plate)}</h2>
+              <Link className="link" href="/requests">
+                Close
+              </Link>
+            </div>
+            {messages.rows.length === 0 ? (
+              <p className="empty">No messages. This company has no active admin to tell.</p>
+            ) : (
+              <div className="tw">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>To</th>
+                      <th>By</th>
+                      <th>What happened</th>
+                      <th>When</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {messages.rows.map((m) => (
+                      <tr key={m.id}>
+                        <td>{m.to}</td>
+                        <td>{CHANNEL[m.channel]}</td>
+                        <td>
+                          <span className={`st ${DELIVERY[m.status]!.cls}`}>
+                            {DELIVERY[m.status]!.text}
+                          </span>
+                        </td>
+                        <td className="mono mut">{dateTimeText(m.at, timeZone)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        ) : null}
         <section aria-label="Waiting for an answer">
           <div className="sh">
             <h2>Waiting for an answer</h2>
@@ -64,6 +130,7 @@ export default async function Requests({
                     <th>Purpose</th>
                     <th>Asked</th>
                     <th>Status</th>
+                    {manager ? <th>Messages</th> : null}
                     <th className="answers">Answer</th>
                   </tr>
                 </thead>
@@ -79,6 +146,7 @@ export default async function Requests({
                           {STATUS[r.status]!.text}
                         </span>
                       </td>
+                      {manager ? <td>{messagesLink(r)}</td> : null}
                       <td className="c">
                         <form action={decideRequestAction} className="inl">
                           <input type="hidden" name="csrf" value={auth.csrf} />
@@ -115,6 +183,7 @@ export default async function Requests({
                     <th>Result</th>
                     <th>Answered</th>
                     <th>Use</th>
+                    {manager ? <th>Messages</th> : null}
                     {manager ? <th className="c">Action</th> : null}
                   </tr>
                 </thead>
@@ -138,6 +207,7 @@ export default async function Requests({
                             : `Valid until ${dateTimeText(r.admitUntil!, timeZone)}`
                           : ''}
                       </td>
+                      {manager ? <td>{messagesLink(r)}</td> : null}
                       {manager ? (
                         <td className="c">
                           {r.status === 'APPROVED' && !r.used ? (

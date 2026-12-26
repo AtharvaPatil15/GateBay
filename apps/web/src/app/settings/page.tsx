@@ -96,6 +96,7 @@ export default async function Settings({
                 s.escalationMinutes,
                 1,
                 30,
+                'If the company has not answered by then, you are asked too',
               )}
               {num(
                 's-sms',
@@ -104,6 +105,7 @@ export default async function Settings({
                 s.smsAfterMinutes,
                 0,
                 30,
+                'After the inbox message and email. 0 means at the same time',
               )}
               {num(
                 's-hard',
@@ -133,6 +135,44 @@ export default async function Settings({
                 15,
                 1440,
                 'How long a visitor can still be let in after a company says yes',
+              )}
+              {num(
+                's-pass-hours',
+                'New passes last (hours)',
+                'passDefaultHours',
+                s.passDefaultHours,
+                1,
+                168,
+                'What a new visitor pass starts with. It can be changed on each pass',
+              )}
+              {num(
+                's-pass-entries',
+                'Entries on a new pass',
+                'passDefaultEntries',
+                s.passDefaultEntries,
+                1,
+                50,
+                'How many times the visitor can come in. It can be changed on each pass',
+              )}
+            </div>
+            <div className="row cols">
+              {num(
+                's-photos',
+                'Keep plate photos for (days)',
+                'photoRetentionDays',
+                s.photoRetentionDays,
+                1,
+                90,
+                'Then the photo is deleted. Counts for photos taken after you save',
+              )}
+              {num(
+                's-events',
+                'Keep the gate log for (months)',
+                'eventRetentionMonths',
+                s.eventRetentionMonths,
+                1,
+                36,
+                'Older entries, requests and resolved sync issues are deleted every day and cannot be brought back',
               )}
             </div>
             <button className="btn primary" type="submit">
