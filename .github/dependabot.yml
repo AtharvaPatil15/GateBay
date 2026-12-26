@@ -4,7 +4,20 @@ updates:
     directory: /
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # typescript-eslint supports TypeScript below 6.1 only, so a newer major cannot be installed (ADR-013).
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+      # Prisma 8 moves its command line and config: a planned migration of all three packages together (ADR-020).
+      - dependency-name: prisma
+        update-types: [version-update:semver-major]
+      - dependency-name: '@prisma/*'
+        update-types: [version-update:semver-major]
     groups:
+      # These three must always have the same version.
+      prisma:
+        patterns: [prisma, '@prisma/*']
+        update-types: [minor, patch]
       development:
         dependency-type: development
         update-types: [minor, patch]
@@ -19,6 +32,13 @@ updates:
   - package-ecosystem: docker
     directories: [/, /services/reader]
     schedule: { interval: weekly }
+    ignore:
+      # Moved by hand together with .nvmrc, to long-term support versions only.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+      # onnxruntime and paddlepaddle publish wheels for a new Python late or never: check them first.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
   - package-ecosystem: docker-compose
     directories: [/, /deploy]
     schedule: { interval: weekly }

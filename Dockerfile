@@ -1,6 +1,6 @@
 # GateBay web app. Build from the repository root:  docker build -t gatebay-web .
 # Configuration comes from environment variables at run time (see .env.example); nothing secret is baked in.
-FROM node:22-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
 # Prisma's migration engine needs openssl to pick the right binary.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -26,7 +26,7 @@ RUN npm prune --omit=dev --no-audit --no-fund \
     && rm -rf apps/web/.next/cache node_modules/@playwright node_modules/playwright node_modules/playwright-core \
        node_modules/@next/swc-*-musl node_modules/@img/*musl* node_modules/@node-rs/*-musl
 
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production CHECKPOINT_DISABLE=1 NEXT_TELEMETRY_DISABLED=1
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
