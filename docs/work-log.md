@@ -103,4 +103,4 @@ If something goes wrong: `npm run demo:pause -- on` (run through the `tools` ser
 - Passes that cover several days.
 - A platform administrator screen.
 - OWASP ZAP scan, native-speaker check of Hindi and Marathi, usability test with real people.
-- Documentation links in the demo will not open for visitors while the repository is private.
+- Documentation links in the demo appear once `DEMO_REPO_URL` is set. The repository has been public since 27 December.
