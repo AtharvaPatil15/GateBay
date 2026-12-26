@@ -1,5 +1,7 @@
 # Application security assessment (2026-12-26)
 
+**Prepared by:** OpenAI Codex, at the repository owner's request. This is an AI-assisted review for human review; findings and evidence should be independently verified before remediation or deployment decisions.
+
 ## Scope and method
 
 Requested scope: entire repository at baseline commit `431eca207de58fb4c4d6def4e02f15bfbb9321e2`. Review used source and repository security documentation; synthetic data only. No production environment, real users, or production data were accessed. This report records only evidence available during this assessment and does not certify the application as secure.
