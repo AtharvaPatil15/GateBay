@@ -36,6 +36,10 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck
+      - name: The image must run the Node version the tests ran on
+        run: |
+          want="$(cat .nvmrc)"
+          ! grep -E '^FROM node:' Dockerfile | grep -v "^FROM node:$want-"
       - name: Check the workflow files
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
 
@@ -112,6 +116,30 @@ jobs:
       # Only the plate rules are tested here: they need no model and no packages.
       - run: python -m unittest discover -s services/reader -p 'test_*.py'
 
+  reader-image:
+    name: Plate reader image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      # The image is 3.4 GB, so it is built only when something it is made of, or tested with, has changed.
+      - name: See whether the reader changed
+        id: reader
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- services/reader deploy/scripts/reader-smoke-test.sh apps/web/public/demo-plates; then
+            echo "::notice::The plate reader did not change: image not built."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.reader.outputs.changed == 'true'
+        run: docker build -f services/reader/Dockerfile -t gatebay-reader:ci .
+      - name: Read the sample photos with it
+        if: steps.reader.outputs.changed == 'true'
+        run: sh deploy/scripts/reader-smoke-test.sh gatebay-reader:ci
+
   image:
     name: Container image
     runs-on: ubuntu-latest
@@ -138,7 +166,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 22 }
+        with: { node-version-file: .nvmrc }
       - run: npm audit --audit-level=high
 
   secrets:
@@ -160,7 +188,7 @@ jobs:
   # The one check that branch protection requires, so adding a job above never means editing repository settings.
   ci-passed:
     if: always()
-    needs: [static, test, e2e, reader, image, audit, secrets]
+    needs: [static, test, e2e, reader, reader-image, image, audit, secrets]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
