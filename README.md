@@ -35,7 +35,7 @@ Run it locally (below) and open http://localhost:3000: in demo mode it goes stra
 
 ## Run it locally
 
-Needs Node 22, npm and Docker. The browser tests and the picture tool also need `npx playwright install chromium`; the GIF needs ffmpeg; plate reading needs Python 3.
+Needs Node 26 (22 also works), npm and Docker. The browser tests and the picture tool also need `npx playwright install chromium`; the GIF needs ffmpeg; plate reading needs Python 3.
 
 ```
 npm install
