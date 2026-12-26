@@ -44,8 +44,6 @@ export default async function People({
       ['guard', 'company_admin'].includes(p.role),
   );
   const changed = notice?.form === 'member' ? notice.values : undefined;
-  // Two buttons side by side need a wider column, only while someone is waiting to accept.
-  const resend = !auth.sandbox && people.some((p) => p.status === 'INVITED');
   return (
     <Shell auth={auth} current="people" title="People" sub={`${people.length} with access`}>
       <Flash notice={notice} />
@@ -67,7 +65,7 @@ export default async function People({
               <input type="hidden" name="userId" value={editing.userId} />
               <input type="hidden" name="wasRole" value={editing.role} />
               <input type="hidden" name="wasCompanyId" value={editing.companyId ?? ''} />
-              <div className="field sm">
+              <div className="field">
                 <label htmlFor="m-role">Role</label>
                 <select
                   className="in"
@@ -107,14 +105,14 @@ export default async function People({
         ) : null}
         <section aria-label="People with access">
           <div className="tw">
-            <table>
+            <table className="roomy">
               <colgroup>
-                <col style={{ width: 200 }} />
+                <col style={{ width: 160 }} />
                 <col />
                 <col style={{ width: 136 }} />
                 <col style={{ width: 160 }} />
                 <col style={{ width: 104 }} />
-                <col style={{ width: resend ? 336 : 216 }} />
+                <col className="acts" />
               </colgroup>
               <thead>
                 <tr>

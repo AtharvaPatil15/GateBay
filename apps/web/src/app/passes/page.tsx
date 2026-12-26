@@ -57,13 +57,6 @@ export default async function Passes({
                 : `Pass for ${featured.visitorName} is ready.`}
             </strong>
             <div>
-              Valid{' '}
-              <span className="mono">
-                {rangeText(featured.validFrom, featured.validTo, timeZone)}
-              </span>{' '}
-              ({timeZone})
-            </div>
-            <div>
               Code <span className="mono">{featured.code}</span>
             </div>
             <div>
@@ -71,6 +64,13 @@ export default async function Passes({
               <a className="mono" href={featured.link}>
                 {featured.link}
               </a>
+            </div>
+            <div>
+              Valid{' '}
+              <span className="mono">
+                {rangeText(featured.validFrom, featured.validTo, timeZone)}
+              </span>{' '}
+              ({timeZone})
             </div>
           </section>
         ) : null}
@@ -170,7 +170,7 @@ export default async function Passes({
                     aria-describedby="p-starts-hint"
                   />
                   <span className="hint" id="p-starts-hint">
-                    Empty means now. At most 90 days ahead
+                    Building time ({timeZone}). Empty means now. At most 90 days ahead
                   </span>
                 </div>
                 <div className="field">
@@ -200,9 +200,6 @@ export default async function Passes({
                   </span>
                 </div>
               </div>
-              <p className="mut" style={{ marginTop: 8 }}>
-                Times are in the building’s time zone, {timeZone}.
-              </p>
               <div className="row">
                 <label>
                   <input
@@ -229,7 +226,16 @@ export default async function Passes({
             <p className="empty">No passes yet.</p>
           ) : (
             <div className="tw">
-              <table>
+              <table className="roomy">
+                <colgroup>
+                  <col />
+                  <col style={{ width: 128 }} />
+                  <col style={{ width: 116 }} />
+                  <col style={{ width: 164 }} />
+                  <col style={{ width: 64 }} />
+                  <col style={{ width: 104 }} />
+                  <col className="acts" />
+                </colgroup>
                 <thead>
                   <tr>
                     <th>Visitor</th>

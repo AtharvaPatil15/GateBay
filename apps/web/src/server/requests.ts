@@ -320,6 +320,7 @@ export class RequestService {
           channel: true,
           status: true,
           created_at: true,
+          send_after: true,
           sent_at: true,
           closed_at: true,
           user: { select: { display_name: true } },
@@ -334,7 +335,8 @@ export class RequestService {
           channel: n.channel,
           status: n.status,
           to: n.user?.display_name ?? null,
-          at: n.closed_at ?? n.sent_at ?? n.created_at,
+          // when it ended or went out; for one that is waiting, when it is due
+          at: n.closed_at ?? n.sent_at ?? n.send_after,
         })),
       };
     });

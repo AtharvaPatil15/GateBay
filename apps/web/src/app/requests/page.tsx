@@ -56,7 +56,7 @@ export default async function Requests({
       <Link
         className={`btn ${n ? 'danger' : 'quiet'}`}
         href={`/requests?messages=${r.id}`}
-        aria-label={`Messages for ${showPlate(r.plate)}${n ? `, ${n} failed` : ''}`}
+        aria-label={`${n ? `${n} failed` : 'Show'}, messages for ${showPlate(r.plate)}`}
       >
         {n ? `${n} failed` : 'Show'}
       </Link>
@@ -82,7 +82,7 @@ export default async function Requests({
               </Link>
             </div>
             {messages.rows.length === 0 ? (
-              <p className="empty">No messages. This company has no active admin to tell.</p>
+              <p className="empty">No messages were made for this request.</p>
             ) : (
               <div className="tw">
                 <table>
