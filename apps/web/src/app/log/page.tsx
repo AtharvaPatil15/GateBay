@@ -6,6 +6,7 @@ import { Shell } from '../_ui/Shell';
 import { REASON_TEXT, dateTimeText, q1, resultView, showPlate } from '../_ui/format';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Gate log' };
 
 const RESULT_LABEL: Record<string, string> = {
   ALLOWED: 'Allowed',

@@ -4,6 +4,8 @@ import { readNotice } from '../../server/flash';
 import { Flash } from '../_ui/Flash';
 import { Gate } from '../_ui/Gate';
 
+export const metadata = { title: 'Reset your password' };
+
 export default async function Forgot({ searchParams }: { searchParams: Promise<{ m?: string }> }) {
   const q = await searchParams;
   const notice = await readNotice(q.m);

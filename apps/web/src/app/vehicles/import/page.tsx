@@ -4,6 +4,7 @@ import { Shell } from '../../_ui/Shell';
 import { ImportForm } from './ImportForm';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Import vehicles' };
 
 export default async function ImportPage() {
   const auth = await requireAuth(['building_manager', 'company_admin']);
