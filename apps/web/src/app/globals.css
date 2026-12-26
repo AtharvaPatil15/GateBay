@@ -1307,7 +1307,7 @@ details.add .body {
   overflow: hidden;
 }
 .ghint {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 13px;
   line-height: 20px;
   color: var(--ask);

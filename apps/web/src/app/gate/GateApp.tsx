@@ -497,9 +497,6 @@ export function GateApp(props: {
           onBlur={() => setPlateLeft(true)}
           aria-describedby="gate-plate-hint"
         />
-        <p id="gate-plate-hint" className={plateOdd ? 'ghint' : 'ghint empty'} role="status">
-          {plateOdd ? L('plateOdd') : ''}
-        </p>
         <div className="grow">
           <button type="submit" className="btn primary big" disabled={busy || !gateId}>
             {busy ? L('loading') : L('check')}
@@ -517,6 +514,10 @@ export function GateApp(props: {
             {L('clear')}
           </button>
         </div>
+        {/* Below the buttons: it appears as the field is left, and must not move Check away from a finger on its way. */}
+        <p id="gate-plate-hint" className={plateOdd ? 'ghint' : 'ghint empty'} role="status">
+          {plateOdd ? L('plateOdd') : ''}
+        </p>
         <input
           ref={fileInput}
           type="file"
