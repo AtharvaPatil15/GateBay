@@ -250,6 +250,7 @@ describe('invitations and password reset', () => {
     const first = link();
     const { id } = await person();
     await f.auth.setStatus(mgr.ctx, id, 'DISABLED'); // "Cancel invite"
+    await rejects(f.auth.setStatus(mgr.ctx, id, 'ACTIVE'), 'never_accepted');
     await invite();
     const second = link();
     expect(await person()).toEqual({ id, status: 'INVITED' });

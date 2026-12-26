@@ -566,7 +566,8 @@ export class AuthService {
         });
       return changed;
     });
-    if (!ok) throw notFound();
+    // Enable changes nothing for someone who never set a password: they need a new invitation, not a missing-item message.
+    if (!ok) throw status === 'ACTIVE' ? conflict('never_accepted') : notFound();
   }
 
   /** Returns the device key. It is shown once and cannot be read again; only its keyed hash is stored. */

@@ -41,6 +41,7 @@ const TEXT: Record<string, string> = {
   already_blocked: 'That plate is already on the blocklist.',
   reason_too_long: 'The reason can be at most 200 characters.',
   email_unavailable: 'That email address cannot be invited. It may already have an account.',
+  never_accepted: 'This person never set a password. Invite them again to give them access.',
   invite_in_demo: 'Invitations are switched off in the demo.',
   invalid_email: 'Enter a valid email address.',
   invalid_name: 'Enter a name of 1 to 100 characters.',
