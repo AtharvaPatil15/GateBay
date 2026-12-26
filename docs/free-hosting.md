@@ -65,6 +65,7 @@ If Render gives the app a different address, change `APP_URL` to it and save. Li
 
 - `/api/health` says `"database":"ok"` and `"worker":"ok"`. `"reader":"down"` is expected.
 - `/demo` starts, and the unknown-car story works to the end.
+- The limits see real visitors. Start three demos from one browser, one after another in private windows, then try a fourth: it must be refused. Then open `/demo` on your phone with Wi-Fi off: it must start. If the phone is refused too, every visitor looks the same to the app. Change `CLIENT_IP_HEADER` in Render to what Render's documentation names for the visitor's address.
 
 ## Later
 
@@ -78,4 +79,4 @@ Oracle's free server (2 Arm processors, 12 GB) runs the full setup from [deploym
 
 ## How this was tested
 
-On a local computer with the free plan's limits (512 MB of memory, a tenth of a processor) and a PostgreSQL 17 whose owner is not a superuser, as on Neon: ready in 6 to 17 seconds, about 280 MB used, and five visitors, three of them at once, completed the story with no step over 4 seconds. It has not been run on Render or Neon themselves.
+On a local computer with the free plan's limits (512 MB of memory, a tenth of a processor) and a PostgreSQL 17 whose owner is not a superuser, as on Neon: ready in 6 to 17 seconds, about 280 MB used, and five visitors, three of them at once, completed the story with no step over 4 seconds. The visitor's address header was checked against Render itself: Cloudflare stands in front, and refuses a request that brings its own `CF-Connecting-IP`. The app has not been run on Render or Neon themselves.
