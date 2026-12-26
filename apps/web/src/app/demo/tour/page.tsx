@@ -4,6 +4,7 @@ import { requireAuth } from '../../../server/session';
 import { DemoPage } from '../DemoPage';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Tour' };
 
 const SCENARIOS = [
   {
@@ -17,18 +18,25 @@ const SCENARIOS = [
   {
     title: 'A car the building does not know',
     steps: [
-      'As Guard, read sample 07 from a photo, press Check. The answer is Not allowed in yet.',
+      'As Guard, read sample 07 from a photo (or type 25BH1329TC), then press Check. The answer is Not allowed in yet.',
       'Choose the company it is visiting and press Ask the company. The request now waits.',
-      'Open Messages sent. The company was sent a link. Open it and press Approve.',
-      'Back at the gate, press Check again. The car is now allowed, once.',
+      'Open Messages sent. The company was sent a link. Open it and press Approve. (Or press Company admin and approve it under Requests.)',
+      'Press Guard, enter the same plate and press Check. The car is now allowed, once.',
     ],
   },
   {
     title: 'A visitor pass',
     steps: [
-      'View as Company admin, open Visitor passes and make a pass for a visitor.',
+      'View as Company admin, open Visitor passes and make a pass with a name, a plate and any made-up email address.',
       'Open Messages sent and follow the pass link: this is the page the visitor would see.',
-      'As Guard, check the visitor\u2019s plate. The pass lets them in the number of times it allows.',
+      'As Guard, enter the plate you put on the pass and press Check. The pass lets them in the number of times it allows.',
+    ],
+  },
+  {
+    title: 'What the building manager sees',
+    steps: [
+      'View as Building manager. Overview shows the cars inside, one that has stayed too long and a company using more bays than it has.',
+      'Open Gate log for two days of entries and exits, with a blocked plate refused and a car turned away.',
     ],
   },
 ];
@@ -40,7 +48,8 @@ export default async function Tour() {
     <DemoPage auth={auth}>
       <h1>Tour</h1>
       <p className="lead">
-        Three things to try, about two minutes each. Everything here is invented.
+        Four things to try, about two minutes each. Everything here is invented, including the cars
+        already inside when you arrive.
       </p>
       {SCENARIOS.map((s, i) => (
         <section key={s.title} style={{ marginTop: 20 }}>

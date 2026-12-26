@@ -6,6 +6,7 @@ import { Gate } from '../_ui/Gate';
 import { StartDemo } from './StartDemo';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Try the demo' };
 
 export default async function Demo({
   searchParams,
@@ -24,11 +25,15 @@ export default async function Demo({
       lead="You get a private building with invented companies, cars and people. Nothing you do reaches anyone else, and it is deleted when you stop using it (after 2 hours if you leave at once, up to 24 hours after use)."
     >
       <ul className="steps">
-        <li>You start as the guard at the gate.</li>
         <li>
-          A car the building does not know arrives. The guard asks the company it is visiting.
+          You start as the guard. Type a number plate the building does not know, such as
+          MH01ZZ4821, and press Check. Choose a company and press Ask the company.
         </li>
-        <li>Switch to that company&apos;s admin, approve it, and switch back to let the car in.</li>
+        <li>
+          Press Company admin at the top. You are now the admin of the company you asked: open
+          Requests and approve the car.
+        </li>
+        <li>Press Guard, check the same plate again and let the car in.</li>
       </ul>
       {paused ? (
         <p className="msg err" role="status">

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { normalisePlate } from '@gatebay/shared';
-import { Rng, generateBhPlate, generatePlate, generateTestWorld, lookAlikeOf } from '../src/index';
+import {
+  Rng,
+  addDemoStory,
+  generateBhPlate,
+  generatePlate,
+  generateTestWorld,
+  lookAlikeOf,
+} from '../src/index';
 
 describe('generateTestWorld', () => {
   const w = generateTestWorld(42);
@@ -75,5 +82,43 @@ describe('generateTestWorld', () => {
         .map((u) => u.companyId)
         .sort(),
     ).toEqual(w.companies.map((c) => c.id).sort());
+  });
+});
+
+describe('addDemoStory', () => {
+  const make = (seed: number) => {
+    const world = generateTestWorld(seed, { companies: 5, vehicles: 40 });
+    const keepOut = world.vehicles.slice(2, 6).map((v) => v.plate);
+    return { world, keepOut, story: addDemoStory(world, seed, keepOut) };
+  };
+
+  it('is the same for the same seed', () => {
+    expect(JSON.stringify(make(7).story)).toBe(JSON.stringify(make(7).story));
+  });
+
+  it('holds together for many seeds: order, bay limits, plates kept out, nothing at a suspended company', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const { world, keepOut, story } = make(seed);
+      const inside = new Set<string>();
+      for (const e of story.events) {
+        expect(e.minutesAgo).toBeGreaterThan(0);
+        expect(e.minutesAgo).toBeLessThan(48 * 60);
+        expect(normalisePlate(e.plate)).toMatchObject({ ok: true, plate: e.plate });
+        expect(keepOut).not.toContain(e.plate);
+        if (e.result === 'DENIED' || e.result === 'TURNED_AWAY') continue;
+        expect(inside.has(e.plate)).toBe(e.direction === 'OUT');
+        if (e.direction === 'IN') inside.add(e.plate);
+        else inside.delete(e.plate);
+      }
+      const still = story.events.filter((e) => e.stillInside);
+      expect(still.map((e) => e.plate).sort()).toEqual([...inside].sort());
+      expect(still.length).toBeGreaterThanOrEqual(12);
+      expect(still.length).toBeLessThanOrEqual(18);
+      const count = (id: string) => still.filter((e) => e.counted && e.companyId === id).length;
+      expect(world.companies.filter((c) => count(c.id) > c.bayLimit)).toHaveLength(1);
+      expect(world.companies.some((c) => count(c.id) === c.bayLimit)).toBe(true);
+      const suspended = world.companies.find((c) => c.status === 'SUSPENDED')!;
+      expect(story.events.some((e) => e.companyId === suspended.id)).toBe(false);
+    }
   });
 });

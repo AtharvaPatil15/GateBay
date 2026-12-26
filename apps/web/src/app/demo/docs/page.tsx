@@ -4,6 +4,7 @@ import { DemoPage } from '../DemoPage';
 import { services } from '../../../server/container';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Architecture and docs' };
 
 const DOCS = [
   ['Product requirements', '01-PRD.md', 'What it does, for whom, and how success is checked'],
@@ -28,9 +29,10 @@ const DOCS = [
   ['Known issues', 'known-issues.md', 'Open problems, written down instead of hidden'],
 ];
 
-/** Read-only: where the documentation is. The files live in the repository, so this page lists them. */
+/** Read-only: where the documentation is. The files live in the repository, so this page lists them, with links when the owner has set the address. */
 export default function DemoDocs() {
   if (!services().demo.enabled) notFound();
+  const repo = services().config.DEMO_REPO_URL?.replace(/\/+$/, '');
   return (
     <DemoPage>
       <div className="brandline">GateBay</div>
@@ -62,7 +64,8 @@ export default function DemoDocs() {
         {DOCS.map(([t, f, d]) => (
           <div key={f}>
             <dt>
-              {t} <span className="mono">docs/{f}</span>
+              {repo ? <a href={`${repo}/blob/main/docs/${f}`}>{t}</a> : t}{' '}
+              <span className="mono">docs/{f}</span>
             </dt>
             <dd>{d}</dd>
           </div>

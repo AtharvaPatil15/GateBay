@@ -56,3 +56,16 @@ describe('optional values passed as empty strings', () => {
     expect(() => loadConfig({ ...base, DEMO_CONTACT: 'x'.repeat(201) })).toThrow(/DEMO_CONTACT/);
   });
 });
+
+describe('the source code link', () => {
+  it('takes an https address, and blank means no link', () => {
+    const url = 'https://github.com/example/gatebay';
+    expect(loadConfig({ ...base, DEMO_REPO_URL: url }).DEMO_REPO_URL).toBe(url);
+    expect(loadConfig({ ...base, DEMO_REPO_URL: '' }).DEMO_REPO_URL).toBeUndefined();
+    expect(loadConfig(base).DEMO_REPO_URL).toBeUndefined();
+  });
+  it('refuses anything that is not https', () => {
+    for (const bad of ['http://example.com', 'javascript:alert(1)', 'github.com/example'])
+      expect(() => loadConfig({ ...base, DEMO_REPO_URL: bad }), bad).toThrow(/DEMO_REPO_URL/);
+  });
+});
