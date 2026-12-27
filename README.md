@@ -10,7 +10,7 @@ This is a portfolio project. **All data is synthetic**: invented companies and p
 
 ## Try it
 
-Run it locally (below) and open http://localhost:3000: in demo mode it goes straight to the demo page. You get a private building with invented data, start as the guard, and switch between the guard, a company admin and the building manager. The "Messages sent" page shows every email and text the building would have sent, with its link. There is no hosted demo yet (see [Known limits](#known-limits)).
+Run it locally (below) and open http://localhost:3000: in demo mode it goes straight to the demo page. You get a private building with invented data, start as the guard, and switch between the guard, a company admin and the building manager. The "Messages sent" page shows every email and text the building would have sent, with its link. There is no hosted demo yet; you can put one online for free with [the free hosting guide](docs/free-hosting.md).
 
 | Guard checks a known car | Guard checks an unknown car |
 | --- | --- |
@@ -137,7 +137,7 @@ flowchart LR
 
 ## Known limits
 
-- **Not hosted.** The public demo waits on a hosting budget. The setup for one server is written: HTTPS, backup, restore and restore drill ([deployment guide](docs/deployment.md)). Still missing: a real server, disk encryption, off-server backups, alerts and an outside security scan. The list is in [docs/security-review.md](docs/security-review.md).
+- **Not hosted yet.** The [free hosting guide](docs/free-hosting.md) gets the demo online on Render and Neon. A real building also needs a real email sender and the setup for one server: HTTPS, backup, restore and restore drill ([deployment guide](docs/deployment.md)). Still missing: a real server, disk encryption, off-server backups, alerts and an outside security scan. The list is in [docs/security-review.md](docs/security-review.md).
 - **Hard photos are read poorly** (40 percent), so the guard screen always lets a person type or correct the plate.
 - **Limits live in memory** of one process, which is fine for one container and not for several.
 - **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft, including the plate-format hint on the guard screen.
