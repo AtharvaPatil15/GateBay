@@ -4,9 +4,11 @@ import { AppError, hashToken } from '@gatebay/shared';
 import { GateService } from '../src/server/gate';
 import { PassService, codeFor } from '../src/server/passes';
 import { RequestService } from '../src/server/requests';
-import { ID, setup, signIn, type Fixture } from './helpers';
+import { createDb, escalateAndExpire } from '@gatebay/db';
+import { ID, env, setup, signIn, type Fixture } from './helpers';
 import type { AuthContext } from '../src/server/auth/types';
 
+const worker = createDb(env('DATABASE_URL_WORKER'), { poolMax: 2 });
 let f: Fixture;
 let requests: RequestService;
 let passes: PassService;
@@ -54,6 +56,7 @@ beforeAll(async () => {
   await f.admin.query(`UPDATE "user" SET phone_e164 = '+910000000001' WHERE id = $1`, [ID.adminA1]);
 });
 afterAll(async () => {
+  await worker.disconnect();
   await f.close();
 });
 
@@ -104,6 +107,20 @@ describe('creating a request', () => {
       )
     ).rows[0].c;
     expect(after).toBe(before);
+  });
+
+  it('a company nobody can answer for goes to the building manager at once, not after the waiting time', async () => {
+    await f.admin.query(`UPDATE "user" SET status = 'DISABLED' WHERE id = $1`, [ID.adminA2]);
+    try {
+      const alone = await requests.create(guard, { plate: plate(), companyId: ID.companyA2 });
+      const asked = await requests.create(guard, { plate: plate(), companyId: ID.companyA1 });
+      await escalateAndExpire(worker, 'http://localhost:3000');
+      expect((await requests.get(guard, alone.id)).status).toBe('ESCALATED');
+      expect(await tokenFor(alone.id, ID.mgrA)).toBeTruthy();
+      expect((await requests.get(guard, asked.id)).status).toBe('PENDING');
+    } finally {
+      await f.admin.query(`UPDATE "user" SET status = 'ACTIVE' WHERE id = $1`, [ID.adminA2]);
+    }
   });
 
   it('refuses bad input, a blocklisted plate and people who are not guards', async () => {

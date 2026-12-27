@@ -110,7 +110,9 @@ describe('creating a request', () => {
   it('a guard creates one with deadlines from the building settings; a repeat returns the same request', async () => {
     await scenario(async (c, as) => {
       await as(GUARD);
-      const a = await create(c, 'MH12RQ0001');
+      const a = await create(c, 'MH12RQ0001', ID.companyA1, [
+        { user_id: ID.adminA1, token_hash: 'deadline-test' },
+      ]);
       expect(a.out_status).toBe('created');
       const mins = (a.out_deadline.getTime() - Date.now()) / 60000;
       expect(mins).toBeGreaterThan(4);
@@ -118,7 +120,11 @@ describe('creating a request', () => {
       const again = await create(c, 'MH12RQ0001');
       expect(again).toMatchObject({ out_status: 'duplicate', out_id: a.out_id });
       // Another company can have its own open request for the same plate.
-      expect((await create(c, 'MH12RQ0001', ID.companyA2)).out_status).toBe('created');
+      const b = await create(c, 'MH12RQ0001', ID.companyA2);
+      expect(b.out_status).toBe('created');
+      // Nobody was asked there, so the manager's turn starts now instead of after the waiting time.
+      expect(b.out_deadline.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+      expect(b.out_hard_deadline.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
     });
   });
 

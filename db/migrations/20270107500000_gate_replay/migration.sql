@@ -398,4 +398,56 @@ ALTER FUNCTION gate_facts(text, uuid, uuid, boolean, timestamptz) OWNER TO app_d
 REVOKE ALL ON FUNCTION gate_facts(text, uuid, uuid, boolean, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION gate_facts(text, uuid, uuid, boolean, timestamptz) TO app_rw;
 
+-- 3. A request to a company without an active admin told nobody until the waiting time was over.
+CREATE OR REPLACE FUNCTION request_create(p_plate text, p_company uuid, p_purpose text, p_recipients jsonb)
+RETURNS TABLE (out_status text, out_id uuid, out_deadline timestamptz, out_hard_deadline timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  b building%ROWTYPE; r jsonb; v_id uuid; v_open access_request%ROWTYPE; v_asked boolean := false;
+BEGIN
+  IF app_building() IS NULL OR app_role() NOT IN ('guard', 'building_manager') THEN
+    RAISE EXCEPTION 'not allowed' USING ERRCODE = '42501';
+  END IF;
+  IF p_plate !~ '^[A-Z0-9]{2,20}$' OR length(coalesce(p_purpose, '')) > 200 THEN
+    out_status := 'invalid'; RETURN NEXT; RETURN;
+  END IF;
+  SELECT * INTO b FROM building WHERE id = app_building();
+  IF NOT EXISTS (SELECT 1 FROM company WHERE id = p_company AND building_id = b.id AND status = 'ACTIVE') THEN
+    out_status := 'company_unavailable'; RETURN NEXT; RETURN;
+  END IF;
+  IF EXISTS (SELECT 1 FROM blocklist_entry WHERE building_id = b.id AND plate_norm = p_plate) THEN
+    out_status := 'blocklisted'; RETURN NEXT; RETURN;
+  END IF;
+  IF EXISTS (SELECT 1 FROM vehicle_inside WHERE building_id = b.id AND plate_norm = p_plate) THEN
+    out_status := 'already_inside'; RETURN NEXT; RETURN;
+  END IF;
+  SELECT * INTO v_open FROM access_request
+   WHERE building_id = b.id AND company_id = p_company AND plate_norm = p_plate AND status IN ('PENDING', 'ESCALATED');
+  IF FOUND THEN
+    out_status := 'duplicate'; out_id := v_open.id; out_deadline := v_open.deadline_at; out_hard_deadline := v_open.hard_deadline_at;
+    RETURN NEXT; RETURN;
+  END IF;
+
+  INSERT INTO access_request (building_id, company_id, created_by_guard, plate_norm, purpose, deadline_at, hard_deadline_at)
+  VALUES (b.id, p_company, app_user(), p_plate, nullif(trim(p_purpose), ''),
+          now() + make_interval(mins => b.escalation_minutes), now() + make_interval(mins => b.hard_timeout_minutes))
+  RETURNING id, deadline_at, hard_deadline_at INTO v_id, out_deadline, out_hard_deadline;
+
+  FOR r IN SELECT * FROM jsonb_array_elements(coalesce(p_recipients, '[]'::jsonb)) LOOP
+    IF request_may_answer((r->>'user_id')::uuid, b.id, p_company) THEN
+      INSERT INTO approval_token (building_id, access_request_id, recipient_user_id, token_hash, channel, expires_at)
+      VALUES (b.id, v_id, (r->>'user_id')::uuid, r->>'token_hash', 'EMAIL', out_hard_deadline + interval '1 hour');
+      v_asked := true;
+    END IF;
+  END LOOP;
+  -- Nobody at the company can be asked: waiting for them helps no one, so the worker's next run asks the manager.
+  IF NOT v_asked THEN
+    UPDATE access_request SET deadline_at = now() WHERE id = v_id RETURNING deadline_at INTO out_deadline;
+  END IF;
+
+  INSERT INTO audit_log (building_id, actor_kind, actor_id, action, subject_type, subject_id, detail)
+  VALUES (b.id, 'USER', app_user(), 'request.created', 'access_request', v_id, jsonb_build_object('company', p_company));
+  out_status := 'created'; out_id := v_id; RETURN NEXT;
+END $$;
+
 REVOKE CREATE ON SCHEMA public FROM app_definer;
