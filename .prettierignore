@@ -3,12 +3,8 @@ node_modules
 dist
 coverage
 docs
-GateBay-docs-viewer.html
-GateBay-plan-page.html
 db/generated
 package-lock.json
-HANDOFF.md
 README.md
-HANDOFF.md
 README.md
 .github/modernize/

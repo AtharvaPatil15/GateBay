@@ -4,7 +4,7 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| 001 | Build a new product, not an extension of the team repository | Accepted |
+| 001 | Build GateBay as a new, standalone product | Accepted |
 | 002 | Modular monolith with a separate worker | Accepted |
 | 003 | Stack: Next.js, TypeScript, PostgreSQL, Prisma | Accepted |
 | 004 | Tenant isolation with PostgreSQL row level security | Accepted |
@@ -23,11 +23,11 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 
 ---
 
-## ADR-001 · Build a new product, not an extension of the team repository
-**Context.** A prior team project (parking reservation) exists. It was built by a group. The goal now is a separately named personal portfolio product with better security, experience and capability.
-**Options.** (a) Fork and extend. (b) New repository, reuse ideas only. (c) New repository, copy selected code.
-**Decision.** (b). Ideas and lessons are reused; code and seed data are not copied. The owner has stated that teammates raise no objection; the owner should still keep that agreement in writing and check any employer or internship IP clause. This is not legal advice.
-**Consequences.** More work than a fork, but a clean history, a clear ownership story, and freedom to change the architecture.
+## ADR-001 · Build GateBay as a new, standalone product
+**Context.** The goal is a separately named personal portfolio product with strong security, experience and capability.
+**Options.** (a) Extend an existing codebase. (b) New repository, reuse ideas only. (c) New repository, copy selected code.
+**Decision.** (b). Ideas and lessons from earlier work are reused; code and seed data are not copied.
+**Consequences.** More work than extending, but a clean history, clear ownership and freedom to choose the architecture.
 
 ## ADR-002 · Modular monolith with a separate worker
 **Context.** One developer, one product, need for timers that run without user traffic.
@@ -37,7 +37,7 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 
 ## ADR-003 · Stack: Next.js, TypeScript, PostgreSQL, Prisma
 **Context.** Need PWA, server-rendered pages, API, strong typing, and tight AI-assisted development support.
-**Options.** Express plus React (as in the team project); Next.js; Django; Rails.
+**Options.** Express plus React (as in earlier work); Next.js; Django; Rails.
 **Decision.** Next.js with TypeScript for UI and API routes; PostgreSQL; Prisma for migrations and queries, with raw SQL for RLS policies and the few queries Prisma cannot express.
 **Consequences.** One codebase for guard, portals and API. Prisma does not manage RLS, so policies live in hand-written migration files with their own tests. `SET LOCAL` cannot take bind parameters, so every database call goes through one Prisma client extension that opens an interactive transaction and calls `set_config(name, value, true)` with bound parameters; the bare client is banned by a lint rule and a CI test fails on any query without context. A Stage 0 spike proves this. **Fallback decided now:** if the spike fails, use a thin query layer (for example Kysely or plain `pg`) for tenant queries and keep Prisma for migrations only. Nonce-based CSP forces dynamic rendering of pages (accepted cost).
 
@@ -78,7 +78,7 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 **Consequences.** Small monthly cost. If the owner insists on zero cost, the fallback is a sleeping host with lazy timeout processing on each request, which weakens escalation and must be stated in the README.
 
 ## ADR-010 · Sessions: httpOnly cookies, not tokens in browser storage
-**Context.** The team project kept tokens in `sessionStorage`, which any injected script can read.
+**Context.** An earlier approach kept tokens in `sessionStorage`, which any injected script can read.
 **Decision.** Server-side sessions identified by an opaque random id in a `__Host-` cookie that is httpOnly, Secure and SameSite=Lax, plus CSRF tokens.
 **Consequences.** Stronger against script theft. Requires CSRF handling and same-site hosting of UI and API (satisfied by the single-app design).
 
@@ -88,7 +88,7 @@ Format: context, options, decision, consequences. Status `Accepted` means it is 
 **Consequences.** Two guards can create conflicting offline events (same plate in twice). Conflicts are shown in the console and never silently merged.
 
 ## ADR-012 · Weekly scored slot allocation is out of scope for v1
-**Context.** The team project had a weekly scored allocation (distance and carpool). The new product's core is gate control.
+**Context.** An earlier parking design had a weekly scored allocation (distance and carpool). The new product's core is gate control.
 **Decision.** Leave it out. Bay limits per company are enforced instead.
 **Consequences.** Smaller scope. Could be an add-on later (Stage 8) using the same registry.
 
