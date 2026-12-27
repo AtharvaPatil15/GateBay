@@ -107,3 +107,47 @@ END $$;
 REVOKE CREATE ON SCHEMA public FROM app_definer;
 GRANT EXECUTE ON FUNCTION session_open(text, membership_role, uuid, uuid, boolean, text, timestamptz),
   code_step_open(uuid, text, text, timestamptz), otp_attempt(uuid, text) TO app_rw;
+
+-- 2. Every reset request cancelled the link before it, so a stranger who kept asking kept killing the owner's fresh link.
+-- The last two links now work. The lock makes requests for one account take turns; clock_timestamp() keeps their order.
+CREATE OR REPLACE FUNCTION create_password_reset(p_email text, p_token_hash text, p_expires_at timestamptz)
+RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_user uuid;
+BEGIN
+  SELECT id INTO v_user FROM "user" WHERE email = lower(p_email) AND status = 'ACTIVE' AND password_hash IS NOT NULL
+    FOR NO KEY UPDATE;
+  IF v_user IS NULL THEN RETURN NULL; END IF;
+  UPDATE auth_token SET used_at = now()
+   WHERE user_id = v_user AND kind = 'PASSWORD_RESET' AND used_at IS NULL
+     AND id NOT IN (SELECT id FROM auth_token
+                     WHERE user_id = v_user AND kind = 'PASSWORD_RESET' AND used_at IS NULL AND expires_at > now()
+                     ORDER BY created_at DESC LIMIT 1);
+  INSERT INTO auth_token (kind, token_hash, user_id, expires_at, created_at)
+    VALUES ('PASSWORD_RESET', p_token_hash, v_user, p_expires_at, clock_timestamp());
+  RETURN v_user;
+END $$;
+
+-- Using one link ends the other. The account is locked first, so two links used at the same moment take turns and the
+-- second finds itself used.
+CREATE OR REPLACE FUNCTION reset_password(p_token_hash text, p_password_hash text)
+RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_user uuid; v_n integer;
+BEGIN
+  SELECT u.id INTO v_user FROM auth_token t JOIN "user" u ON u.id = t.user_id
+   WHERE t.token_hash = p_token_hash AND t.kind = 'PASSWORD_RESET' AND t.used_at IS NULL AND t.expires_at > now()
+     FOR NO KEY UPDATE OF u;
+  IF v_user IS NULL THEN RETURN NULL; END IF;
+  UPDATE auth_token SET used_at = now() WHERE token_hash = p_token_hash AND used_at IS NULL;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  UPDATE "user" SET password_hash = p_password_hash WHERE id = v_user AND status = 'ACTIVE';
+  IF NOT FOUND THEN RAISE EXCEPTION 'reset_not_usable'; END IF;
+  UPDATE auth_token SET used_at = now() WHERE user_id = v_user AND kind = 'PASSWORD_RESET' AND used_at IS NULL;
+  UPDATE session SET revoked_at = now() WHERE user_id = v_user AND revoked_at IS NULL;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  INSERT INTO audit_log (building_id, actor_kind, actor_id, action, subject_type, subject_id, detail)
+  VALUES (audit_home_building(v_user), 'USER', v_user, 'auth.password_reset', 'user', v_user,
+          jsonb_build_object('sessions_ended', v_n));
+  RETURN v_user;
+END $$;

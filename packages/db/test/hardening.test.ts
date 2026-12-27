@@ -387,20 +387,55 @@ describe('invite_user and accept_invitation', () => {
 });
 
 describe('password reset', () => {
-  it('answers null for unknown or inactive users, replaces earlier tokens, ends all sessions, and cannot be replayed', async () => {
+  const mk = async (c: pg.PoolClient, email: string, t: string) =>
+    (await c.query(`SELECT create_password_reset($1,$2,${inFuture}) AS id`, [email, sha(t)]))
+      .rows[0].id as string | null;
+  const reset = async (c: pg.PoolClient, t: string) =>
+    (await c.query(`SELECT reset_password($1,'new-hash') AS id`, [sha(t)])).rows[0].id as
+      string | null;
+
+  it('keeps the last two links, and using either one ends the other', async () => {
+    for (const [use, other] of [
+      ['l2', 'l3'],
+      ['l3', 'l2'],
+    ] as const)
+      await inContext(app, {}, async (c) => {
+        for (const t of ['l1', 'l2', 'l3']) await mk(c, 'mgr.a@example.com', t);
+        await mk(c, 'mgr.b@example.com', 'b1');
+        expect(await reset(c, 'l1')).toBeNull();
+        expect(await reset(c, use)).toBe(ID.mgrA);
+        expect(await reset(c, other)).toBeNull();
+        expect(await reset(c, use)).toBeNull();
+        expect(await reset(c, 'b1')).toBe(ID.mgrB); // somebody else's link is not touched
+      });
+  });
+
+  it('two links used at the same moment set one password', async () => {
+    const links = ['p1', 'p2'];
+    try {
+      for (let round = 0; round < 5; round++) {
+        for (const t of links)
+          await app.query(`SELECT create_password_reset('mgr.a@example.com',$1,${inFuture})`, [
+            sha(`${t}-${round}`),
+          ]);
+        const out = await Promise.all(
+          links.map((t) =>
+            app.query(`SELECT reset_password($1,'not-a-real-hash') AS id`, [sha(`${t}-${round}`)]),
+          ),
+        );
+        expect(out.map((r) => r.rows[0].id).filter(Boolean)).toEqual([ID.mgrA]);
+      }
+    } finally {
+      await admin.query(`DELETE FROM auth_token WHERE kind = 'PASSWORD_RESET'`);
+    }
+  });
+
+  it('answers null for unknown or inactive users, ends all sessions, and cannot be replayed', async () => {
     await inContext(app, {}, async (c) => {
-      const mk = async (email: string, t: string) =>
-        (await c.query(`SELECT create_password_reset($1,$2,${inFuture}) AS id`, [email, sha(t)]))
-          .rows[0].id as string | null;
-      expect(await mk('nobody@example.com', 'x')).toBeNull();
-      expect(await mk('mgr.a@example.com', 'r1')).toBe(ID.mgrA);
-      expect(await mk('mgr.a@example.com', 'r2')).toBe(ID.mgrA); // r1 is now void
-      const reset = async (t: string) =>
-        (await c.query(`SELECT reset_password($1,'new-hash') AS id`, [sha(t)])).rows[0].id as
-          string | null;
-      expect(await reset('r1')).toBeNull();
-      expect(await reset('r2')).toBe(ID.mgrA);
-      expect(await reset('r2')).toBeNull();
+      expect(await mk(c, 'nobody@example.com', 'x')).toBeNull();
+      expect(await mk(c, 'mgr.a@example.com', 'r1')).toBe(ID.mgrA);
+      expect(await reset(c, 'r1')).toBe(ID.mgrA);
+      expect(await reset(c, 'r1')).toBeNull();
       const s = await c.query(`SELECT revoked_at FROM resolve_session($1)`, [
         `session-${ROWS.session!.mgrA}`,
       ]);
