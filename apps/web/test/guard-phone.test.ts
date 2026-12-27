@@ -274,7 +274,7 @@ describe('the public key', () => {
       good.slice(0, -4),
       spki(generateKeyPairSync('ec', { namedCurve: 'P-384' }).publicKey),
       spki(generateKeyPairSync('ed25519').publicKey),
-      spki(generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey),
+      spki(generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey),
     ])
       expect(readPublicKey(bad)).toBeNull();
   });
