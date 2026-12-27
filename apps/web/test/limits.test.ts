@@ -409,7 +409,8 @@ describe('one address cannot work through a list of emails', () => {
     const before = await rows();
     for (let i = 0; i < 30; i++) await go(HOME);
     expect(await go(HOME)).toBe('demo_limit');
-    expect((await rows()) - before).toBe(2);
+    // the address, the challenge, and the request the one started demo asks for: the refused tries add nothing
+    expect((await rows()) - before).toBe(3);
     expect(await go('198.51.100.201')).toBe('demo_check_failed');
   });
 
