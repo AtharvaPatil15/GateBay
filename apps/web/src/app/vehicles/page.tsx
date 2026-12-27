@@ -57,7 +57,7 @@ export default async function Vehicles({
           aria-label="Search by plate or owner"
           maxLength={40}
         />
-        <label style={{ display: 'flex', gap: 6, alignItems: 'center', color: 'var(--t2)' }}>
+        <label className="check">
           <input type="checkbox" name="inactive" value="1" defaultChecked={inactive} /> Show
           inactive
         </label>
@@ -210,14 +210,14 @@ export default async function Vehicles({
             <p className="empty">No vehicles match.</p>
           ) : (
             <div className="tw">
-              <table className="two cars">
+              <table className="two cars roomy">
                 <colgroup>
                   <col style={{ width: 144 }} />
                   <col />
                   <col style={{ width: 112 }} />
                   <col style={{ width: 160 }} />
                   <col style={{ width: 112 }} />
-                  <col style={{ width: 232 }} />
+                  <col className="acts" />
                 </colgroup>
                 <thead>
                   <tr>
@@ -232,11 +232,11 @@ export default async function Vehicles({
                 <tbody>
                   {list.rows.map((v) => (
                     <tr key={v.id}>
-                      <td className="mono">
+                      <td className="mono first">
                         <span className="c">{showPlate(v.plate)}</span>
                       </td>
                       <td
-                        className="mut tip"
+                        className={v.ownerName ? 'mut tip' : 'mut tip none'}
                         tabIndex={0}
                         data-tip={v.ownerName ?? 'No owner recorded'}
                       >
@@ -246,7 +246,14 @@ export default async function Vehicles({
                       <td className="mut tip" tabIndex={0} data-tip={v.company.name}>
                         <span className="c">{v.company.name}</span>
                       </td>
-                      <td className="mono mut">{v.validUntil}</td>
+                      <td className={v.validUntil ? 'mono mut' : 'none'}>
+                        {v.validUntil ? (
+                          <>
+                            <span className="u">until </span>
+                            {v.validUntil}
+                          </>
+                        ) : null}
+                      </td>
                       <td>
                         <div className="do">
                           <Link

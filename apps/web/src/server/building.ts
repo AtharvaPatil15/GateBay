@@ -1,7 +1,7 @@
 import { appendAudit, dbErrorCode, type Db, type Tx } from '@gatebay/db';
 import { conflict, csvRow, forbidden, invalid, normalisePlate, notFound } from '@gatebay/shared';
 import { z } from 'zod';
-import { zoneOffsetMs } from '../lib/time';
+import { isoLocal, zoneOffsetMs } from '../lib/time';
 import { toTenant, type AuthContext } from './auth/types';
 
 /** A vehicle inside for longer than this is shown as an overstay on the overview. */
@@ -48,6 +48,8 @@ export interface LogFilter {
   companyId?: string;
   result?: 'ALLOWED' | 'ALLOWED_FLAGGED' | 'DENIED' | 'TURNED_AWAY' | 'AUTO_CLOSED';
   flaggedOnly?: boolean;
+  /** All or part of a plate, letters and digits only. */
+  plate?: string;
   cursor?: string;
 }
 
@@ -85,6 +87,11 @@ export function parseLogFilter(q: Record<string, string | undefined>): LogFilter
   if (q.result && (RESULTS as readonly string[]).includes(q.result))
     f.result = q.result as NonNullable<LogFilter['result']>;
   if (q.flagged === '1') f.flaggedOnly = true;
+  const plate = (q.plate ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+  if (plate) f.plate = plate;
   if (q.cursor) f.cursor = q.cursor;
   return f;
 }
@@ -464,12 +471,24 @@ export class BuildingService {
     return this.db.withContext(toTenant(auth), async (tx) => {
       const rows = await this.query(tx, { ...filter }, null, EXPORT_MAX + 1);
       const truncated = rows.length > EXPORT_MAX;
+      const b = await tx.building.findFirst({ select: { timezone: true } });
+      // The same clock as the screen and the date filter, with the offset written out.
+      const when = (at: Date) => isoLocal(at, b?.timezone ?? 'Asia/Kolkata');
       const lines = [
         csvRow(['time', 'direction', 'plate', 'company', 'result', 'reason', 'flagged', 'gate']),
       ];
       for (const r of rows.slice(0, EXPORT_MAX))
         lines.push(
-          csvRow([r.at, r.direction, r.plate, r.company, r.result, r.reason, r.flagged, r.gate]),
+          csvRow([
+            when(r.at),
+            r.direction,
+            r.plate,
+            r.company,
+            r.result,
+            r.reason,
+            r.flagged,
+            r.gate,
+          ]),
         );
       await appendAudit(tx, {
         actorKind: 'USER',
@@ -484,7 +503,7 @@ export class BuildingService {
       if (truncated)
         lines.push(
           csvRow([
-            `Stopped at ${EXPORT_MAX} rows. Events before ${rows[EXPORT_MAX - 1]!.at.toISOString()} are missing. Narrow the dates or filters and export again.`,
+            `Stopped at ${EXPORT_MAX} rows. Events before ${when(rows[EXPORT_MAX - 1]!.at)} are missing. Narrow the dates or filters and export again.`,
           ]),
         );
       return { csv: lines.join('\r\n') + '\r\n', truncated };
@@ -508,6 +527,7 @@ export class BuildingService {
       ...(f.companyId ? { company_id: f.companyId } : {}),
       ...(f.result ? { result: f.result } : {}),
       ...(f.flaggedOnly ? { flagged: true } : {}),
+      ...(f.plate ? { plate_norm: { contains: f.plate } } : {}),
       ...(cursor
         ? {
             OR: [

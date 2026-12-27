@@ -165,7 +165,7 @@ export default async function Companies({
                     </td>
                     <td>
                       <Link
-                        className="btn quiet"
+                        className="btn"
                         href={`/companies?edit=${c.id}`}
                         aria-label={`Edit ${c.name}`}
                       >

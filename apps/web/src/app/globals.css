@@ -31,6 +31,11 @@
   --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
   --r: 4px;
+  /* the height of the demo notice, which is there only in demo mode */
+  --strip: 0px;
+}
+html[data-demo] {
+  --strip: 28px;
 }
 * {
   box-sizing: border-box;
@@ -97,10 +102,10 @@ svg.i {
 .shell {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
-  height: calc(100% - 28px);
+  height: calc(100% - var(--strip));
 }
 .shell.withbar {
-  height: calc(100% - 73px);
+  height: calc(100% - var(--strip) - 45px);
 }
 .rail {
   background: var(--rail);
@@ -515,7 +520,7 @@ td a.link:hover {
 }
 .bay {
   display: grid;
-  grid-template-columns: 128px 80px minmax(0, 1fr) 24px;
+  grid-template-columns: 128px 80px minmax(0, 1fr);
   align-items: center;
   gap: 12px;
   height: 40px;
@@ -537,7 +542,15 @@ td a.link:hover {
   color: var(--t1);
   font-weight: 500;
 }
+/* the room at the end is for "+1", which comes right after the last tick */
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 36px;
+}
 .ticks {
+  flex: none;
   display: flex;
   gap: 1px;
   align-items: center;
@@ -562,6 +575,8 @@ td a.link:hover {
   background: var(--deny);
 }
 .bay .over {
+  flex: none;
+  margin-right: -36px;
   color: var(--deny);
   font: 500 13px var(--mono);
 }
@@ -650,8 +665,45 @@ td:last-child {
   table.roomy td.c {
     white-space: normal;
   }
-  .roomy .acts {
+  .roomy .acts,
+  .cars.roomy .acts {
     width: 216px;
+  }
+  /* what is in a cell wraps before it is cut off */
+  .events .c,
+  .attn .st span {
+    white-space: normal;
+  }
+  .events td,
+  .attn td {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .events .co,
+  .events .gt {
+    width: 160px;
+  }
+}
+@media (min-width: 821px) and (max-width: 1000px), (min-width: 1101px) and (max-width: 1240px) {
+  .events .co {
+    width: 128px;
+  }
+  .events .gt {
+    width: 104px;
+  }
+  .cars.roomy .acts {
+    width: 148px;
+  }
+  .cars .btn {
+    min-width: 0;
+  }
+}
+@media (min-width: 821px) and (max-width: 1000px) {
+  .events .co {
+    width: 112px;
+  }
+  .events .gt {
+    width: 88px;
   }
 }
 @media (min-width: 821px) and (max-width: 1100px) {
@@ -661,6 +713,10 @@ td:last-child {
 }
 .mut {
   color: var(--t2);
+}
+/* a word the column heading says, for where there is no heading */
+.u {
+  display: none;
 }
 .st {
   display: inline-flex;
@@ -754,6 +810,15 @@ td:last-child {
   }
 }
 
+/* one column, before the texts have to be cut: what needs an answer comes before the figures */
+@media (max-width: 1240px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .attn {
+    order: -1;
+  }
+}
 @media (max-width: 1100px) {
   body {
     overflow: auto;
@@ -789,12 +854,17 @@ td:last-child {
   nav a .dot {
     display: block;
   }
-  .grid {
-    grid-template-columns: minmax(0, 1fr);
+  .rail .brand {
+    justify-content: center;
   }
-  /* one column: what needs an answer comes before the figures */
-  .attn {
-    order: -1;
+  /* the narrow rail has no room for a name, but signing out must stay possible */
+  .railfoot {
+    padding: 12px 0 0;
+    text-align: center;
+  }
+  .railfoot .who,
+  .railfoot .role {
+    display: none;
   }
   .kpis {
     grid-template-columns: repeat(2, 1fr);
@@ -845,7 +915,7 @@ td:last-child {
     height: auto;
     padding: 10px 0;
   }
-  .bay .ticks {
+  .bay .line {
     grid-column: 1/-1;
   }
   .btn {
@@ -978,6 +1048,14 @@ details.add {
   border-top: 1px solid var(--line);
   margin-top: 20px;
 }
+/* above a list the form is the first thing on the page, or follows its heading */
+section:first-child > details.add,
+.sh + details.add {
+  margin-top: 0;
+}
+.sh + details.add {
+  margin-bottom: 12px;
+}
 details.add > summary {
   display: flex;
   align-items: center;
@@ -1015,6 +1093,9 @@ details.add .body {
   align-items: flex-end;
   margin-top: 16px;
 }
+.searchbar.inpage {
+  margin: 0 0 12px;
+}
 .searchbar .in {
   max-width: 280px;
 }
@@ -1038,6 +1119,45 @@ details.add .body {
   height: 32px;
   color: var(--t2);
   white-space: nowrap;
+}
+/* the buttons of one row */
+.do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: flex-start;
+  padding: 4px 0;
+}
+/* a button that asks first: the second one opens under it */
+.sure {
+  display: inline-block;
+}
+.sure > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.sure > summary::-webkit-details-marker {
+  display: none;
+}
+.sure[open] > form {
+  margin-top: 4px;
+}
+.sure .btn {
+  width: 100%;
+}
+/* a folded form with a button beside its heading */
+.addrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.addrow > details {
+  grid-area: 1 / 1 / 2 / 3;
+}
+.addrow > .btn {
+  grid-area: 1 / 2;
+  align-self: start;
+  margin-top: 4px;
 }
 .pager {
   display: flex;
@@ -1540,7 +1660,7 @@ dl.docs dd {
 .demopage {
   display: flex;
   flex-direction: column;
-  height: calc(100% - 28px);
+  height: calc(100% - var(--strip));
 }
 .demoscroll {
   flex: 1;
@@ -1615,6 +1735,7 @@ dl.docs dd {
   }
   .rail .brand {
     flex-direction: row;
+    justify-content: space-between;
     align-items: center;
     padding: 8px 16px;
     border-bottom: 0;
@@ -1770,6 +1891,84 @@ dl.docs dd {
     display: none;
   }
 
+  .do {
+    justify-content: flex-start;
+    padding: 0;
+  }
+
+  /*
+    Records that are read, not edited (gate log, latest activity, vehicles): two lines each. First the plate with the
+    decision or the buttons, then the rest in small text. Every cell starts with a dot, and the row is moved left and
+    cut there, so the dot shows only between two facts on the same line.
+  */
+  .shell main table.two tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-left: -16px;
+    clip-path: inset(-4px -4px -4px 16px);
+  }
+  .shell main table.two td {
+    order: 3;
+    min-height: 0;
+    padding: 0 0 0 16px;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .shell main table.two td[data-label]::before {
+    content: '\00b7';
+    top: 0;
+    left: 6px;
+    width: auto;
+  }
+  .shell main table.two td .c {
+    display: inline;
+  }
+  .shell main table.two td.first {
+    order: 1;
+    flex: 1 0 calc(100% - var(--right));
+    font-size: 15px;
+    line-height: 24px;
+  }
+  .shell main table.two td:last-child {
+    order: 2;
+    flex: none;
+    width: var(--right);
+    padding-left: 0;
+    text-align: right;
+  }
+  .shell main table.two td:last-child::before {
+    content: none;
+  }
+  .shell main table.cars tbody tr {
+    align-items: flex-start;
+  }
+  .shell main table.cars td.first {
+    line-height: 44px;
+  }
+  .shell main table.two .do {
+    justify-content: flex-end;
+    gap: 0 4px;
+  }
+  .shell main table.two td.none,
+  .shell main table.two td.gatecol {
+    display: none;
+  }
+  main .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  main .kpi .c {
+    white-space: normal;
+  }
+  .u {
+    display: inline;
+  }
+  .events {
+    --right: 112px;
+  }
+  .cars {
+    --right: 148px;
+  }
   .shell main .btn {
     width: auto;
     min-width: 96px;
@@ -1778,6 +1977,12 @@ dl.docs dd {
   .shell main .in {
     min-height: 44px;
     font-size: 16px;
+  }
+  .shell main .cars .btn {
+    min-width: 44px;
+  }
+  .shell main .sure .btn {
+    width: 100%;
   }
   main details.add > summary,
   main .searchbar label.check,
@@ -1800,6 +2005,9 @@ dl.docs dd {
   main .searchbar .field {
     flex: 1 1 128px;
     min-width: 0;
+  }
+  main .searchbar .field.whole {
+    flex-basis: 100%;
   }
   main .searchbar input[type='date'],
   main .searchbar select.in {

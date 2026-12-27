@@ -301,7 +301,8 @@ export async function updateCompanyAction(f: FormData): Promise<void> {
     ...(str(f, 'bayLimit') !== str(f, 'wasBayLimit') ? ['bayLimit'] : []),
     ...(str(f, 'status') !== str(f, 'wasStatus') ? ['status'] : []),
   ];
-  const status = (k: string) => (str(f, k) === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE');
+  const status = (k: string): 'ACTIVE' | 'SUSPENDED' =>
+    str(f, k) === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
   let to = '/companies';
   let notice: Parameters<typeof redirectWith>[1] = { ok: 'saved' };
   try {
