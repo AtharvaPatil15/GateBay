@@ -1497,6 +1497,28 @@ details.add .body {
   line-height: 20px;
   color: var(--ask);
 }
+/* A request still waiting is a reminder, not the thing to act on now: kept small so the plate box stays near. */
+.gresult.waiting {
+  margin-top: 8px;
+  padding: 10px 12px;
+}
+.gresult.waiting .gh {
+  font-size: 16px;
+  line-height: 22px;
+}
+.gresult.waiting .gh svg.i {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+}
+.gresult.waiting .gp {
+  font-size: 18px;
+  line-height: 26px;
+  margin: 0 0 6px;
+}
+.gresult.waiting .btn {
+  height: 44px;
+}
 .gresult .gwhy {
   margin: 4px 0;
   color: var(--t2);

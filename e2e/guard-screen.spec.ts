@@ -299,7 +299,7 @@ test('signing out sends what waits first, and says so when something stays', asy
   await button(page, 'Turn away').click();
   await expect(page.locator('.gbanner.warn')).toContainText('1 not synced');
   await button(page, 'Sign out').click();
-  await expect(page.locator('.gleave')).toContainText('1 entries on this phone are not sent yet');
+  await expect(page.locator('.gleave')).toContainText('Entries not sent yet: 1.');
   await button(page, 'Sign out anyway').click();
   await page.waitForURL(/\/login/);
   expect(await onPhone(page)).toEqual({ waiting: [stays], list: false });

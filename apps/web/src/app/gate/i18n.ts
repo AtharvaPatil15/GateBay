@@ -48,7 +48,7 @@ const en = {
   reload: 'Load the page again',
   leaveOffline: 'No connection, so this phone cannot be signed out. Nothing on it was changed',
   leaveUnsent:
-    '{n} entries on this phone are not sent yet. They stay here and are sent when you sign in on this phone again',
+    'Entries not sent yet: {n}. They stay on this phone and are sent when you sign in here again',
   language: 'Language',
   refresh: 'Refresh',
   insideList: 'Vehicles inside',
@@ -202,7 +202,7 @@ const hi: Catalog = {
   reload: 'पेज फिर से खोलें',
   leaveOffline: 'कनेक्शन नहीं है, इसलिए यह फ़ोन साइन आउट नहीं हो सकता। इसमें कुछ नहीं बदला गया',
   leaveUnsent:
-    'इस फ़ोन की {n} प्रविष्टियाँ अभी भेजी नहीं गईं। वे यहीं रहेंगी और आप इस फ़ोन पर फिर साइन इन करेंगे तब भेजी जाएँगी',
+    'अभी न भेजी गई प्रविष्टियाँ: {n}। वे इसी फ़ोन पर रहेंगी और आप यहाँ फिर साइन इन करेंगे तब भेजी जाएँगी',
   language: 'भाषा',
   refresh: 'ताज़ा करें',
   insideList: 'अंदर खड़े वाहन',
@@ -351,7 +351,7 @@ const mr: Catalog = {
   reload: 'पान पुन्हा उघडा',
   leaveOffline: 'कनेक्शन नाही, त्यामुळे हा फोन साइन आउट होऊ शकत नाही. यावर काहीही बदलले नाही',
   leaveUnsent:
-    'या फोनवरील {n} नोंदी अजून पाठवलेल्या नाहीत. त्या इथेच राहतील आणि तुम्ही या फोनवर पुन्हा साइन इन केल्यावर पाठवल्या जातील',
+    'अजून न पाठवलेल्या नोंदी: {n}. त्या या फोनवरच राहतील आणि तुम्ही इथे पुन्हा साइन इन केल्यावर पाठवल्या जातील',
   language: 'भाषा',
   refresh: 'ताजे करा',
   insideList: 'आत असलेली वाहने',
