@@ -1,12 +1,13 @@
 import { services } from '../../../../server/container';
 import { GUARD_ROLES, api, asObj } from '../../_lib';
+import { linkPhotos } from '../_photo';
 
 export const dynamic = 'force-dynamic';
 
 export const POST = (req: Request) =>
-  api(req, { roles: GUARD_ROLES, write: true }, (auth, body) => {
+  api(req, { roles: GUARD_ROLES, write: true }, async (auth, body) => {
     const b = asObj(body);
-    return services().gate.turnAway(
+    const r = await services().gate.turnAway(
       auth,
       {
         clientEventId: String(b.clientEventId ?? ''),
@@ -16,4 +17,6 @@ export const POST = (req: Request) =>
       },
       b.replay === true,
     );
+    linkPhotos(auth, [body], [r]);
+    return r;
   });

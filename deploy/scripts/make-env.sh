@@ -8,7 +8,7 @@ command -v openssl >/dev/null || { echo "openssl is needed" >&2; exit 1; }
 umask 077
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
-    APP_SECRET= | *_PASSWORD=) printf '%s%s\n' "$line" "$(openssl rand -hex 32)" ;;
+    APP_SECRET= | READER_SECRET= | *_PASSWORD=) printf '%s%s\n' "$line" "$(openssl rand -hex 32)" ;;
     *) printf '%s\n' "$line" ;;
   esac
 done < .env.production.example > "$out"

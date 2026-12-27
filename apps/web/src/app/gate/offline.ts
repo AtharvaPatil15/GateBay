@@ -19,6 +19,8 @@ export interface QueuedEvent {
   kind: 'event' | 'refusal';
   requestId?: string;
   passId?: string;
+  /** The photo this plate was read from. */
+  plateReadId?: string;
 }
 
 function open(): Promise<IDBDatabase> {
@@ -131,6 +133,7 @@ export async function flush(csrf: string): Promise<SendResult> {
           plate: e.plate,
           occurredAt: e.occurredAt,
           replay: true,
+          ...(e.plateReadId ? { plateReadId: e.plateReadId } : {}),
         });
         await remove(e.seq!);
         if (r.ok) out.sent++;

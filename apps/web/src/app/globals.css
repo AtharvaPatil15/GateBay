@@ -406,12 +406,15 @@ h2 {
   color: var(--t3);
   font-size: 13px;
 }
-.sh a.link {
+.sh a.link,
+td a.link {
   color: var(--accent);
+  font-family: var(--sans);
   font-size: 13px;
   font-weight: 500;
 }
-.sh a.link:hover {
+.sh a.link:hover,
+td a.link:hover {
   text-decoration: underline;
 }
 
@@ -1137,6 +1140,12 @@ details.add .body {
   color: var(--t2);
   font-size: 13px;
 }
+.gphoto {
+  display: block;
+  width: auto;
+  max-width: min(100%, 640px);
+  height: auto;
+}
 .kv {
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr);
@@ -1758,13 +1767,20 @@ dl.docs dd {
   main details.add > summary,
   main .searchbar label.check,
   main .pager a,
-  main .sh a.link {
+  main .sh a.link,
+  main td a.link {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
   }
   main details.add > summary {
     display: flex;
+  }
+  /* 44 px to press, without making the row taller */
+  main td a.link {
+    justify-content: center;
+    min-width: 44px;
+    margin: -12px 0;
   }
   main .searchbar .field {
     flex: 1 1 128px;

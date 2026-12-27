@@ -85,6 +85,18 @@ describe('entries saved on the phone while offline', () => {
     expect(await pending()).toHaveLength(0);
   });
 
+  it('carry the photo they were read from, entries and turn-aways alike', async () => {
+    await enqueue({ ...entry(0), plateReadId: 'photo-0' });
+    await enqueue({ ...entry(1, 'refusal'), plateReadId: 'photo-1' });
+    await enqueue(entry(2, 'refusal'));
+    fetchMock.mockImplementation(accept);
+    await flush('csrf');
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body as string));
+    expect(sent[0].events[0].plateReadId).toBe('photo-0');
+    expect(sent[1].plateReadId).toBe('photo-1');
+    expect(sent[2]).not.toHaveProperty('plateReadId');
+  });
+
   it('keep a turn-away on a temporary refusal too', async () => {
     await enqueue(entry(0, 'refusal'));
     fetchMock.mockImplementation(() => new Response('', { status: 429 }));

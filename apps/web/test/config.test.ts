@@ -57,6 +57,26 @@ describe('optional values passed as empty strings', () => {
   });
 });
 
+describe('secrets', () => {
+  const long = (c: string) => c.repeat(32);
+  it('takes older app secrets as a list, under the same length rule, and none by default', () => {
+    expect(loadConfig(base).APP_SECRET_PREVIOUS).toEqual([]);
+    expect(loadConfig({ ...base, APP_SECRET_PREVIOUS: '' }).APP_SECRET_PREVIOUS).toEqual([]);
+    expect(
+      loadConfig({ ...base, APP_SECRET_PREVIOUS: `${long('a')},${long('b')}` }).APP_SECRET_PREVIOUS,
+    ).toEqual([long('a'), long('b')]);
+    expect(() => loadConfig({ ...base, APP_SECRET_PREVIOUS: `${long('a')},tooshort` })).toThrow(
+      /^(?!.*tooshort).*APP_SECRET_PREVIOUS/,
+    );
+  });
+  it('takes a reader secret of 32 or more plain characters, or none', () => {
+    expect(loadConfig({ ...base, READER_SECRET: '' }).READER_SECRET).toBeUndefined();
+    expect(loadConfig({ ...base, READER_SECRET: long('r') }).READER_SECRET).toBe(long('r'));
+    expect(() => loadConfig({ ...base, READER_SECRET: 'short' })).toThrow(/READER_SECRET/);
+    expect(() => loadConfig({ ...base, READER_SECRET: `${long('r')} x` })).toThrow(/READER_SECRET/);
+  });
+});
+
 describe('the source code link', () => {
   it('takes an https address, and blank means no link', () => {
     const url = 'https://github.com/example/gatebay';

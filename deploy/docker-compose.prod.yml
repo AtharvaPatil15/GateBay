@@ -56,12 +56,14 @@ services:
     environment:
       DATABASE_URL_APP: postgresql://app_rw:${DB_APP_PASSWORD}@postgres:5432/gatebay
       APP_SECRET: ${APP_SECRET:?missing}
+      APP_SECRET_PREVIOUS: ${APP_SECRET_PREVIOUS:-}
       APP_URL: ${APP_URL:?missing}
       NOTIFY_MODE: fake
       TRUSTED_PROXY: 'true'
       CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
       IMAGE_DIR: /data/images
       READER_URL: http://reader:8090
+      READER_SECRET: ${READER_SECRET:-}
       READER_TIMEOUT_MS: ${READER_TIMEOUT_MS:-6000}
       DEMO_MODE: ${DEMO_MODE:-true}
       DEMO_MAX_SANDBOXES: ${DEMO_MAX_SANDBOXES:-200}
@@ -94,6 +96,7 @@ services:
       DATABASE_URL_WORKER: postgresql://app_worker:${DB_WORKER_PASSWORD}@postgres:5432/gatebay
       DATABASE_URL_AUDIT_RETENTION: postgresql://audit_retention:${DB_AUDIT_PASSWORD}@postgres:5432/gatebay
       APP_SECRET: ${APP_SECRET}
+      APP_SECRET_PREVIOUS: ${APP_SECRET_PREVIOUS:-}
       APP_URL: ${APP_URL}
       IMAGE_DIR: /data/images
     volumes:
@@ -119,6 +122,9 @@ services:
       args:
         WITH_AWIROS: ${WITH_AWIROS:-1}
     init: true
+    # Empty is allowed here, so a server without the reader needs nothing; the reader itself refuses to start without it.
+    environment:
+      READER_SECRET: ${READER_SECRET:-}
     networks: [reader]
     restart: unless-stopped
     logging: *logging
