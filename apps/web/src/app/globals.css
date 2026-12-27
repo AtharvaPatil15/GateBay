@@ -1383,7 +1383,26 @@ details.add .body {
   gap: 8px;
   padding: 10px 0;
   border-top: 1px solid #00000014;
-  min-height: 56px;
+  min-height: 65px; /* a row keeps its height when its button becomes a message */
+}
+.glist li > div {
+  min-width: 0;
+}
+.glist li .btn,
+.gleft {
+  flex: none;
+  width: 128px; /* as wide as "Confirm exit" needs, so the row does not move between the two taps */
+}
+.glist li .btn {
+  height: auto;
+  min-height: 44px;
+  line-height: 18px;
+}
+.gleft {
+  padding-left: 8px;
+  border-left: 4px solid var(--ok);
+  font-size: 13px;
+  line-height: 18px;
 }
 
 /* ---- link pages (approval and visitor pass) ---- */

@@ -6,12 +6,23 @@ import { PassForm } from './PassForm';
 import { RequestCard } from './RequestCard';
 import { ResultCard } from './ResultCard';
 import { RevokedPhone } from './RevokedPhone';
+import { showPlate } from '../_ui/format';
 import { answer, call, isRefusal, shrink, whenSessionLost, type PhotoRead } from './api';
 import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
 import type { PassEntry } from './qr';
 import { makeSend } from './send';
-import { OPEN, errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
+import {
+  OPEN,
+  errKey,
+  say,
+  type Act,
+  type Gate,
+  type Inside,
+  type Msg,
+  type Req,
+  type Shown,
+} from './types';
 import { useRequests } from './useRequests';
 import { offlineLook, type Lookup } from './view';
 
@@ -306,12 +317,13 @@ export function GateApp(props: {
     kind: 'IN' | 'OUT' | 'AWAY',
     plateText: string,
     extra: { requestId?: string; passId?: string } = {},
-  ) {
-    if (acting.current) return;
+  ): ReturnType<Act> {
+    if (acting.current) return null;
     acting.current = true;
     setBusy(true);
     setMsg(null);
     const id = crypto.randomUUID();
+    let how: 'sent' | 'saved' = 'sent';
     const at = new Date().toISOString();
     const photo = photos.current.get(plateKey(plateText));
     const base = {
@@ -339,11 +351,12 @@ export function GateApp(props: {
           reveal();
           acting.current = false;
           setBusy(false);
-          return;
+          return null;
         }
       }
       setMsg({
         key: kind === 'IN' ? 'recordedIn' : kind === 'OUT' ? 'recordedOut' : 'recordedAway',
+        vars: { plate: showPlate(plateKey(plateText)) },
         kind: 'ok',
       });
       setOnline(true);
@@ -354,7 +367,7 @@ export function GateApp(props: {
         reveal();
         acting.current = false;
         setBusy(false);
-        return;
+        return null;
       }
       // A second tap on the same direction would queue a duplicate that the server records as a sync issue.
       const norm = plateKey(plateText);
@@ -375,6 +388,7 @@ export function GateApp(props: {
       await refreshQueue();
       setOnline(false);
       setMsg({ key: 'offlineSaved', kind: 'ok' });
+      how = 'saved';
     }
     photos.current.delete(plateKey(plateText));
     setShown(null);
@@ -383,6 +397,7 @@ export function GateApp(props: {
     setPlate('');
     acting.current = false;
     setBusy(false);
+    return how;
   }
 
   /** Asks the visited company. From here the guard waits for the answer, which arrives by polling. */
@@ -534,9 +549,10 @@ export function GateApp(props: {
   }
 
   /** The same from a result or request card: the confirmation is brought into view. */
-  const actOnCard: typeof act = async (...args) => {
-    await act(...args);
+  const actOnCard: Act = async (...args) => {
+    const how = await act(...args);
     reveal();
+    return how;
   };
 
   if (revoked) return <RevokedPhone csrf={csrf} owner={owner} />;

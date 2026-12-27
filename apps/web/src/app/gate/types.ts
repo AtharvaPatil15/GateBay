@@ -51,9 +51,12 @@ export const say =
   (k, v) =>
     t(lang, k, v);
 
-/** Records an entry, exit or turn-away of one plate. */
+/**
+ * Records an entry, exit or turn-away of one plate. Answers 'sent', 'saved' (waiting on this phone), or null when
+ * nothing was recorded.
+ */
 export type Act = (
   kind: 'IN' | 'OUT' | 'AWAY',
   plate: string,
   extra?: { requestId?: string; passId?: string },
-) => Promise<void>;
+) => Promise<'sent' | 'saved' | null>;
