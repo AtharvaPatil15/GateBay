@@ -64,7 +64,10 @@ export async function loginAction(f: FormData): Promise<void> {
     const r = await auth.login({
       email: str(f, 'email'),
       password: str(f, 'password'),
-      ...(str(f, 'deviceKey') ? { deviceKey: str(f, 'deviceKey').trim() } : {}),
+      // On a gate phone the browser's key is part of signing in, so no cookie ever exists that another browser could claim.
+      ...(str(f, 'deviceKey')
+        ? { deviceKey: str(f, 'deviceKey').trim(), publicKey: str(f, 'publicKey') }
+        : {}),
       ...(ip ? { ip } : {}),
     });
     const c = await cookies();
@@ -78,7 +81,7 @@ export async function loginAction(f: FormData): Promise<void> {
       });
       next = '/login/code';
     } else {
-      await setSessionCookie(r.token, r.expiresAt);
+      await setSessionCookie(r.token, r.expiresAt, str(f, 'deviceKey') !== '');
     }
   } catch (e) {
     if (!(e instanceof AppError)) throw e;

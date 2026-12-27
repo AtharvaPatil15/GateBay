@@ -1243,6 +1243,9 @@ details.add .body {
   height: 52px;
   font-size: 17px;
 }
+.btn.wide {
+  width: 100%;
+}
 .gmsg {
   margin: 12px 0 0;
   padding: 10px 12px;

@@ -2,7 +2,14 @@
  * Offline storage for the guard phone (ADR-016). Events wait in IndexedDB until they are sent. The plate list is kept
  * encrypted with a key the browser will not export, so a copied database file is not readable. It holds plates and
  * company names only, never people, and is wiped on sign-out.
+ *
+ * The key that signs this phone's calls is kept here too (known issue 17). It is made when someone signs in on
+ * this phone and belongs to the browser, not to the person: it says nothing about anyone, is no use without a session,
+ * and a phone whose device was revoked still needs it to hand over its entries. So nothing here removes it.
  */
+import { lostCode } from './api';
+import type { Send } from './send';
+
 const DB = 'gatebay-gate';
 const EVENTS = 'events';
 const KV = 'kv';
@@ -80,6 +87,8 @@ export interface SendResult {
   failed: boolean;
   /** The session ended: the guard must sign in again; the queue is kept. */
   signedOut: boolean;
+  /** Why the session ended, when it did. */
+  why?: string;
   /** Events the server refused for good. They are removed from the queue and shown to the guard. */
   rejected: Rejected[];
 }
@@ -92,6 +101,20 @@ const LATER = new Set([408, 425, 429]);
 
 const BATCH = 100;
 
+interface Answer {
+  results?: { status: string }[];
+  error?: { code?: unknown };
+}
+
+/** Our own server's word on a request. Throws when there is none yet: offline, busy, or something else answered. */
+async function ask(send: Send, path: string, body: unknown) {
+  const res = await send(path, { method: 'POST', body: JSON.stringify(body) });
+  if (res.status >= 500 || LATER.has(res.status)) throw new Error('later');
+  const json = (await res.json().catch(() => null)) as Answer | null;
+  if (!json || (!res.ok && typeof json.error?.code !== 'string')) throw new Error('later');
+  return { ok: res.ok, status: res.status, json };
+}
+
 /**
  * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
  * retry after a lost answer is safe. Each event's own result is read: an event the server refuses for good is taken
@@ -101,23 +124,16 @@ const BATCH = 100;
  * An entry is only ever removed on our own server's word: a JSON answer to it, or a JSON error with a code. Anything
  * else (a busy proxy, a Wi-Fi sign-in page, an answer that was cut short) keeps the queue for the next try.
  */
-export async function flush(csrf: string): Promise<SendResult> {
+export async function flush(send: Send): Promise<SendResult> {
   const all = (await pending()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   const out: SendResult = { sent: 0, failed: false, signedOut: false, rejected: [] };
-  const post = async (url: string, body: unknown) => {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-csrf': csrf },
-      body: JSON.stringify(body),
-    });
-    if (res.status >= 500 || LATER.has(res.status)) throw new Error('later');
-    const json = (await res.json().catch(() => null)) as {
-      results?: { status: string }[];
-      error?: { code?: unknown };
-    } | null;
-    if (!json || (!res.ok && typeof json.error?.code !== 'string')) throw new Error('later');
-    if (res.status === 401 || res.status === 403) throw new Error('auth');
-    return { ok: res.ok, json };
+  const post = async (path: string, body: unknown) => {
+    const r = await ask(send, path, body);
+    if (r.status === 401 || r.status === 403) {
+      out.why = lostCode(r.json.error!.code as string);
+      throw new Error('auth');
+    }
+    return r;
   };
   try {
     // Entries before this position are sent one at a time, to find the one that made the server refuse a whole batch.
@@ -171,16 +187,50 @@ export async function flush(csrf: string): Promise<SendResult> {
   return out;
 }
 
+/**
+ * The device was revoked: the server takes nothing more from this phone, except the entries it still holds, which go to
+ * the manager to look at (PRD FR-3). An entry leaves the phone only when the server says it has it.
+ */
+export async function handOver(send: Send): Promise<{ handed: number; left: number }> {
+  const all = await pending();
+  let handed = 0;
+  let size = BATCH;
+  try {
+    for (let i = 0; i < all.length;) {
+      const chunk = all.slice(i, i + size);
+      const r = await ask(send, '/api/gate/revoked', { events: chunk });
+      if (r.ok) {
+        for (const e of chunk) await remove(e.seq!);
+        handed += chunk.length;
+      } else if (r.status !== 400) {
+        break; // the limit of this device is reached, or this browser lost its key: the rest would fare no better
+      } else if (chunk.length > 1) {
+        size = 1; // one entry the server refuses must not hold back the others
+        continue;
+      }
+      i += chunk.length;
+    }
+  } catch {
+    /* tried again with the next sync */
+  }
+  return { handed, left: all.length - handed };
+}
+
 /** The queue belongs to one person at one building; anyone else signing in on this phone starts clean. */
 export async function claim(owner: string): Promise<void> {
-  const current = await run<string | undefined>(KV, 'readonly', (s) => s.get('owner'));
-  if (current === owner) return;
   const db = await open();
+  // One transaction, so two callers at once cannot both find another owner and wipe what the first one just saved.
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([EVENTS, KV], 'readwrite');
-    tx.objectStore(EVENTS).clear();
-    tx.objectStore(KV).clear();
-    tx.objectStore(KV).put(owner, 'owner');
+    const kv = tx.objectStore(KV);
+    const current = kv.get('owner');
+    current.onsuccess = () => {
+      if (current.result === owner) return;
+      tx.objectStore(EVENTS).clear();
+      kv.delete('key');
+      kv.delete('plates');
+      kv.put(owner, 'owner');
+    };
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -190,6 +240,24 @@ export async function claim(owner: string): Promise<void> {
       reject(tx.error);
     };
   });
+}
+
+/** Whose entries and key these are, without changing it. */
+export const owner = () => run<string | undefined>(KV, 'readonly', (s) => s.get('owner'));
+
+// ---------------------------------------------------------------- the key that signs this phone's calls
+
+export async function proofKey(): Promise<CryptoKeyPair> {
+  const saved = () => run<CryptoKeyPair | undefined>(KV, 'readonly', (s) => s.get('proof'));
+  const have = await saved();
+  if (have) return have;
+  const made = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+    'sign',
+    'verify',
+  ]);
+  // Two tabs can get here together: add() refuses the second key, and both then use the one that was kept.
+  await run(KV, 'readwrite', (s) => s.add(made, 'proof')).catch(() => undefined);
+  return (await saved()) ?? made;
 }
 
 // ---------------------------------------------------------------- encrypted plate list
@@ -235,10 +303,11 @@ export async function loadCache(): Promise<Map<string, string> | null> {
   }
 }
 
-/** Sign-out and revocation: the key and the list go, so nothing readable stays behind. */
+/**
+ * Sign-out and revocation: the list and its key go, so nothing readable stays behind. Unsent events stay for the same
+ * person's next sign-in; the owner mark keeps anyone else from sending them.
+ */
 export async function wipeCache(): Promise<void> {
-  const owner = await run<string | undefined>(KV, 'readonly', (s) => s.get('owner'));
-  await run(KV, 'readwrite', (s) => s.clear());
-  // Unsent events stay for the same person's next sign-in; the owner mark keeps anyone else from sending them.
-  if (owner) await run(KV, 'readwrite', (s) => s.put(owner, 'owner'));
+  await run(KV, 'readwrite', (s) => s.delete('key'));
+  await run(KV, 'readwrite', (s) => s.delete('plates'));
 }

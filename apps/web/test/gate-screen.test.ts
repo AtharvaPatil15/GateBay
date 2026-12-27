@@ -12,7 +12,7 @@ import { buildingDay } from '../src/server/gate';
 /** No database here: an invalid plate must be refused before anything is read. */
 vi.mock('server-only', () => ({}));
 vi.mock('../src/server/session', () => ({
-  currentAuth: async () => ({ userId: 'u', buildingId: 'b', deviceId: 'd', role: 'guard' }),
+  currentAuth: async () => ({ userId: 'u', buildingId: 'b', deviceId: null, role: 'guard' }),
 }));
 vi.mock('../src/server/container', async () => {
   const { GateService: Service } = await import('../src/server/gate');

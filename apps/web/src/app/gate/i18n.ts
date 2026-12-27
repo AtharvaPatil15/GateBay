@@ -38,6 +38,7 @@ const en = {
   checkOut: 'Check out',
   done: 'Done',
   signOut: 'Sign out',
+  signIn: 'Sign in',
   language: 'Language',
   refresh: 'Refresh',
   insideList: 'Vehicles inside',
@@ -114,6 +115,15 @@ const en = {
   passCode: 'Six-digit code (type the plate above first)',
   passCheck: 'Check pass',
   passNotFound: 'No active pass with that code',
+  err_key_lost:
+    'This sign-in belongs to another browser, or the saved data of this one was cleared. Sign out and sign in again. Entries saved on this phone are kept',
+  revokedTitle: 'This phone was taken off the gate',
+  revokedNote:
+    'The building manager removed this phone, so it cannot record entries any more. Ask the manager for a new device key to use it again.',
+  revokedHanded:
+    '{n} saved entries were passed to the building manager to check. They are not in the gate log',
+  revokedLeft:
+    '{n} saved entries could not be passed on yet. Keep this page open. If this stays, tell the building manager',
   err_ask: 'Not allowed in',
   err_denied: 'This plate is refused',
   err_invalid: 'The entry was not valid. Check the plate',
@@ -152,6 +162,7 @@ const hi: Catalog = {
   checkOut: 'बाहर निकालें',
   done: 'ठीक है',
   signOut: 'साइन आउट',
+  signIn: 'साइन इन करें',
   language: 'भाषा',
   refresh: 'ताज़ा करें',
   insideList: 'अंदर खड़े वाहन',
@@ -228,6 +239,14 @@ const hi: Catalog = {
   passCode: 'छह अंकों का कोड (पहले ऊपर नंबर लिखें)',
   passCheck: 'पास जाँचें',
   passNotFound: 'इस कोड का कोई चालू पास नहीं है',
+  err_key_lost:
+    'यह साइन-इन किसी दूसरे ब्राउज़र का है, या इस ब्राउज़र का सहेजा डेटा मिटा दिया गया है। साइन आउट करके फिर से साइन इन करें। इस फ़ोन में सहेजी प्रविष्टियाँ बनी रहेंगी',
+  revokedTitle: 'यह फ़ोन गेट से हटा दिया गया है',
+  revokedNote:
+    'इमारत के प्रबंधक ने यह फ़ोन हटा दिया है, इसलिए इससे अब प्रविष्टियाँ दर्ज नहीं हो सकतीं। फिर से इस्तेमाल करने के लिए प्रबंधक से नई डिवाइस कुंजी माँगें।',
+  revokedHanded: '{n} सहेजी प्रविष्टियाँ जाँच के लिए इमारत के प्रबंधक को दे दी गईं। वे गेट के रिकॉर्ड में नहीं हैं',
+  revokedLeft:
+    '{n} सहेजी प्रविष्टियाँ अभी नहीं दी जा सकीं। यह पेज खुला रखें। ऐसा ही रहे तो इमारत के प्रबंधक को बताएँ',
   err_ask: 'अंदर आने की अनुमति नहीं',
   err_denied: 'यह नंबर मना है',
   err_invalid: 'प्रविष्टि सही नहीं थी। नंबर जाँचें',
@@ -263,6 +282,7 @@ const mr: Catalog = {
   checkOut: 'बाहेर काढा',
   done: 'ठीक आहे',
   signOut: 'साइन आउट',
+  signIn: 'साइन इन करा',
   language: 'भाषा',
   refresh: 'ताजे करा',
   insideList: 'आत असलेली वाहने',
@@ -338,6 +358,15 @@ const mr: Catalog = {
   passCode: 'सहा अंकी कोड (आधी वर क्रमांक लिहा)',
   passCheck: 'पास तपासा',
   passNotFound: 'या कोडचा कोणताही सुरू पास नाही',
+  err_key_lost:
+    'हे साइन-इन दुसऱ्या ब्राउझरचे आहे, किंवा या ब्राउझरचा साठवलेला डेटा पुसला गेला आहे. साइन आउट करून पुन्हा साइन इन करा. या फोनवर साठवलेल्या नोंदी राहतील',
+  revokedTitle: 'हा फोन गेटवरून काढला आहे',
+  revokedNote:
+    'इमारतीच्या व्यवस्थापकाने हा फोन काढला आहे, त्यामुळे यावरून आता नोंदी करता येणार नाहीत. पुन्हा वापरण्यासाठी व्यवस्थापकाकडून नवीन डिव्हाइस की मागा.',
+  revokedHanded:
+    '{n} साठवलेल्या नोंदी तपासणीसाठी इमारतीच्या व्यवस्थापकाला दिल्या. त्या गेटच्या नोंदवहीत नाहीत',
+  revokedLeft:
+    '{n} साठवलेल्या नोंदी अजून देता आल्या नाहीत. हे पान उघडे ठेवा. असेच राहिले तर इमारतीच्या व्यवस्थापकाला सांगा',
   err_ask: 'आत येण्याची परवानगी नाही',
   err_denied: 'हा क्रमांक नाकारला आहे',
   err_invalid: 'नोंद योग्य नव्हती. क्रमांक तपासा',

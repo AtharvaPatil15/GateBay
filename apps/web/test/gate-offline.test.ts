@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { enqueue, flush, pending, type QueuedEvent } from '../src/app/gate/offline';
+import { enqueue, flush, handOver, pending, type QueuedEvent } from '../src/app/gate/offline';
+import type { Send } from '../src/app/gate/send';
 
 /** Just enough of IndexedDB for the queue: numbered rows in memory, answers on the next turn of the loop. */
 function memoryDb() {
@@ -38,22 +39,22 @@ const entry = (n: number, kind: QueuedEvent['kind'] = 'event'): QueuedEvent => (
   kind,
 });
 const json = (status: number, body: unknown) => Response.json(body, { status });
-const sentIds = (init: RequestInit): string[] =>
+const sentIds = (init: { body?: unknown }): string[] =>
   (JSON.parse(init.body as string) as { events: { clientEventId: string }[] }).events.map(
     (e) => e.clientEventId,
   );
 /** The server when all is well: every event in the batch is accepted. */
-const accept = (_url: string, init: RequestInit) =>
+const accept = (_url: string, init: { body?: unknown }) =>
   json(200, {
     results: init.body?.toString().includes('"events"')
       ? sentIds(init).map(() => ({ status: 'accepted' }))
       : undefined,
   });
 
-const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response> | Response>();
+const fetchMock = vi.fn<(url: string, init: { body?: unknown }) => Promise<Response> | Response>();
+const send: Send = async (path, call) => fetchMock(path, call);
 beforeEach(() => {
   vi.stubGlobal('indexedDB', memoryDb());
-  vi.stubGlobal('fetch', fetchMock);
   fetchMock.mockReset();
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -75,12 +76,12 @@ describe('entries saved on the phone while offline', () => {
     await enqueue(entry(3, 'refusal'));
 
     fetchMock.mockImplementation(answer);
-    const first = await flush('csrf');
+    const first = await flush(send);
     expect(first).toEqual({ sent: 0, failed: true, signedOut: false, rejected: [] });
     expect(await pending()).toHaveLength(4);
 
     fetchMock.mockImplementation(accept);
-    const second = await flush('csrf');
+    const second = await flush(send);
     expect(second).toEqual({ sent: 4, failed: false, signedOut: false, rejected: [] });
     expect(await pending()).toHaveLength(0);
   });
@@ -88,21 +89,25 @@ describe('entries saved on the phone while offline', () => {
   it('keep a turn-away on a temporary refusal too', async () => {
     await enqueue(entry(0, 'refusal'));
     fetchMock.mockImplementation(() => new Response('', { status: 429 }));
-    expect(await flush('csrf')).toMatchObject({ sent: 0, failed: true, rejected: [] });
+    expect(await flush(send)).toMatchObject({ sent: 0, failed: true, rejected: [] });
     expect(await pending()).toHaveLength(1);
   });
 
   it('are kept when the answer has no result for them', async () => {
     for (let n = 0; n < 3; n++) await enqueue(entry(n));
     fetchMock.mockImplementation(() => json(200, { results: [{ status: 'accepted' }] }));
-    expect(await flush('csrf')).toMatchObject({ sent: 1, failed: true, rejected: [] });
+    expect(await flush(send)).toMatchObject({ sent: 1, failed: true, rejected: [] });
     expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-1', 'id-2']);
   });
 
   it('are kept when the session has ended', async () => {
     await enqueue(entry(0));
     fetchMock.mockImplementation(() => json(401, { error: { code: 'unauthenticated' } }));
-    expect(await flush('csrf')).toMatchObject({ signedOut: true, failed: false });
+    expect(await flush(send)).toMatchObject({
+      signedOut: true,
+      why: 'unauthenticated',
+      failed: false,
+    });
     expect(await pending()).toHaveLength(1);
   });
 
@@ -110,7 +115,7 @@ describe('entries saved on the phone while offline', () => {
     await enqueue(entry(0));
     await enqueue(entry(1, 'refusal'));
     fetchMock.mockImplementation(() => json(400, { error: { code: 'plate_too_short' } }));
-    expect(await flush('csrf')).toMatchObject({
+    expect(await flush(send)).toMatchObject({
       sent: 0,
       failed: false,
       rejected: [
@@ -128,12 +133,52 @@ describe('entries saved on the phone while offline', () => {
         ? json(400, { error: { code: 'invalid' } })
         : accept(url, init),
     );
-    expect(await flush('csrf')).toEqual({
+    expect(await flush(send)).toEqual({
       sent: 4,
       failed: false,
       signedOut: false,
       rejected: [{ plate: 'MH12AB1002', status: 'invalid' }],
     });
     expect(await pending()).toHaveLength(0);
+  });
+});
+
+describe('entries still on a phone whose device was revoked (known issue 21)', () => {
+  it('go to the manager, turn-aways too, and leave the phone when the server has them', async () => {
+    for (let n = 0; n < 3; n++) await enqueue(entry(n, n === 1 ? 'refusal' : 'event'));
+    fetchMock.mockImplementation(() => json(401, { error: { code: 'device_revoked' } }));
+    expect(await flush(send)).toMatchObject({ signedOut: true, why: 'device_revoked' });
+    expect(await pending()).toHaveLength(3);
+
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(() => json(200, { ok: true }));
+    expect(await handOver(send)).toEqual({ handed: 3, left: 0 });
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/gate/revoked']);
+    expect(await pending()).toHaveLength(0);
+  });
+
+  it.each([
+    ['no connection', () => Promise.reject(new TypeError('offline'))],
+    ['a busy server', () => json(503, {})],
+    ['a Wi-Fi sign-in page', () => new Response('<html>', { status: 200 })],
+    ['a lost key', () => json(401, { error: { code: 'proof_invalid' } })],
+    ['the limit for the device', () => json(409, { error: { code: 'revoked_full' } })],
+  ])('stay on the phone after %s, and are asked about only once', async (_name, reply) => {
+    for (let n = 0; n < 3; n++) await enqueue(entry(n));
+    fetchMock.mockImplementation(reply);
+    expect(await handOver(send)).toEqual({ handed: 0, left: 3 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await pending()).toHaveLength(3);
+  });
+
+  it('are not held back by one the server refuses', async () => {
+    for (let n = 0; n < 3; n++) await enqueue(entry(n));
+    fetchMock.mockImplementation((_url, init) =>
+      sentIds(init).includes('id-1')
+        ? json(400, { error: { code: 'invalid_event' } })
+        : json(200, { ok: true }),
+    );
+    expect(await handOver(send)).toEqual({ handed: 2, left: 1 });
+    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-1']);
   });
 });

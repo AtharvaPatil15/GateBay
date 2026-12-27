@@ -3,6 +3,7 @@ import {
   appendAudit,
   dbErrorCode,
   inviteUser,
+  registerSessionKey,
   revokeDevice,
   setUserStatus,
   type Db,
@@ -29,6 +30,7 @@ import {
 import { z } from 'zod';
 import type { Config } from '../config';
 import type { Mailer } from '../mail';
+import { readPublicKey } from '../proof';
 import { MemoryThrottle, type Throttle } from '../throttle';
 import { toTenant, type AuthContext, type Role } from './types';
 
@@ -44,6 +46,16 @@ const emailSchema = z.string().trim().toLowerCase().email().max(254);
 export type LoginResult =
   | { step: 'done'; token: string; expiresAt: Date; role: Role }
   | { step: 'code'; challengeId: string };
+
+/** A gate phone whose session ended because its device was revoked in the last 72 hours. */
+export interface RevokedPhone {
+  tokenHash: string;
+  csrf: string;
+  /** Whose saved entries the phone may hand over: the same mark the page keeps them under. */
+  userId: string;
+  buildingId: string;
+  proofKey: string | null;
+}
 
 export interface AuthDeps {
   db: Db;
@@ -104,8 +116,12 @@ export class AuthService {
     email: string;
     password: string;
     deviceKey?: string;
+    /** Of the browser that signs in on a device: the session belongs to it from its first moment (known issue 17). */
+    publicKey?: string;
     ip?: string;
   }): Promise<LoginResult> {
+    const proofKey = readPublicKey(input.publicKey);
+    if (input.publicKey !== undefined && !proofKey) throw invalid('browser_key_missing');
     const parsed = emailSchema.safeParse(input.email);
     const email = parsed.success ? parsed.data : '';
     // With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit.
@@ -202,7 +218,7 @@ export class AuthService {
       return { step: 'code', challengeId };
     }
     succeeded();
-    return this.startSession(user, deviceId, deviceBuilding, false);
+    return this.startSession(user, deviceId, deviceBuilding, false, proofKey);
   }
 
   async verifyCode(input: {
@@ -238,6 +254,7 @@ export class AuthService {
     deviceId: string | null,
     deviceBuilding: string | null,
     mfaPassed: boolean,
+    proofKey: string | null = null,
   ): Promise<LoginResult> {
     const sorted = [...user.memberships].sort((a, b) => (RANK[a.role] ?? 9) - (RANK[b.role] ?? 9));
     const active = deviceBuilding ?? sorted.find((m) => m.building_id)?.building_id ?? null;
@@ -261,6 +278,7 @@ export class AuthService {
             device_id: deviceId,
             active_building_id: active,
             token_hash: hashToken(token),
+            proof_key: deviceId ? proofKey : null,
             mfa_passed: mfaPassed,
             expires_at: expiresAt,
           },
@@ -309,7 +327,48 @@ export class AuthService {
       role,
       csrf: this.csrfFor(s.sessionId),
       mfaPassed: s.mfaPassed,
+      ...(s.deviceId ? { proofKey: s.proofKey } : {}),
     };
+  }
+
+  /** For a cookie that no longer signs anyone in: whether that is because the manager revoked the device. */
+  async revokedPhone(token: string | undefined): Promise<RevokedPhone | null> {
+    if (!token || token.length < 20 || token.length > 200) return null;
+    const tokenHash = hashToken(token);
+    const s = await this.d.db.anonymous.resolveSession(tokenHash);
+    if (!s?.revokedWithDevice || !s.activeBuildingId) return null;
+    return {
+      tokenHash,
+      csrf: this.csrfFor(s.sessionId),
+      userId: s.userId,
+      buildingId: s.activeBuildingId,
+      proofKey: s.proofKey,
+    };
+  }
+
+  /**
+   * Ties a gate phone's session to the browser it was started in: from then on every gate call must be signed by the
+   * key only that browser holds, so a copied cookie is no use elsewhere (known issue 17).
+   */
+  async registerSessionKey(auth: AuthContext, input: unknown): Promise<void> {
+    if (!auth.deviceId) throw forbidden();
+    const key = readPublicKey(input);
+    if (!key) throw invalid('invalid_key');
+    const r = await this.d.db.withContext(toTenant(auth), async (tx) => {
+      const r = await registerSessionKey(tx, auth.sessionId, key);
+      if (r === 'registered')
+        await appendAudit(tx, {
+          actorKind: 'DEVICE',
+          actorId: auth.userId,
+          buildingId: auth.buildingId,
+          action: 'auth.session_key_registered',
+          subjectType: 'session',
+          subjectId: auth.sessionId,
+        });
+      return r;
+    });
+    // Another browser has this session, or this one lost its key. Either way only a new sign-in helps.
+    if (r === 'taken') throw new AppError('proof_key_taken', 401);
   }
 
   /** Asked at most once a minute per session; the answer also keeps a live sandbox from expiring while it is used. */
@@ -364,7 +423,7 @@ export class AuthService {
     return next;
   }
 
-  checkCsrf(auth: AuthContext, header: string | null | undefined): void {
+  checkCsrf(auth: Pick<AuthContext, 'csrf'>, header: string | null | undefined): void {
     if (!header || !safeEqual(header, auth.csrf)) throw forbidden('csrf');
   }
 
