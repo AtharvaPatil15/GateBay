@@ -245,7 +245,7 @@ export function GateApp(props: {
       setOnline(true);
       // A company is being asked about this car already: its card is the answer, and a second request would not help.
       const open = reqs.some((r) => OPEN.includes(r.status) && r.plate === look.plate);
-      if (open && look.outcome === 'ASK') return setMsg({ key: 'alreadyAsked', kind: 'ok' });
+      if (open && look.outcome === 'ASK') return setMsg({ key: 'alreadyAsked', kind: 'info' });
       setShown({ look, offline: false });
     } catch (err) {
       if (isRefusal(err)) failed(err);
@@ -299,7 +299,7 @@ export function GateApp(props: {
           vars: { pct: String(Math.round(top.confidence * 100)) },
           kind: 'ok',
         });
-      } else setMsg({ key: r.status === 'none' ? 'photoNone' : 'photoDown', kind: 'ok' });
+      } else setMsg({ key: r.status === 'none' ? 'photoNone' : 'photoDown', kind: 'info' });
     } catch (err) {
       const code = (err as Error).message;
       // The photo could not be opened on the phone: that says nothing about the connection.
@@ -388,7 +388,7 @@ export function GateApp(props: {
         });
       await refreshQueue();
       setOnline(false);
-      setMsg({ key: 'offlineSaved', kind: 'ok' });
+      setMsg({ key: 'offlineSaved', kind: 'info' });
       how = 'saved';
     }
     photos.current.delete(plateKey(plateText));
@@ -508,7 +508,7 @@ export function GateApp(props: {
     } else setPassCode(pass.code);
     if (plate.trim()) void checkPass(pass);
     else {
-      setMsg({ key: 'scanNeedPlate', kind: 'ok' });
+      setMsg({ key: 'scanNeedPlate', kind: 'info' });
       reveal();
     }
   }
@@ -769,6 +769,7 @@ export function GateApp(props: {
                   disabled={busy || !online}
                   aria-label={`Sample photo ${i + 1}`}
                   onClick={async () => {
+                    setSamplesOpen(false);
                     const b = await (await fetch(`/demo-plates/${x.file}`)).blob();
                     void readPhoto(new File([b], x.file, { type: 'image/jpeg' }), true);
                   }}

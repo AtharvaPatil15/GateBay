@@ -1297,7 +1297,11 @@ details.add .body {
 }
 .gmsg.ok {
   background: #1f7a4514;
-  color: var(--ok);
+  border-left: 4px solid var(--ok); /* the text stays dark: green on this tint is too faint to read */
+}
+.gmsg.info {
+  background: var(--sunken);
+  border-left: 4px solid var(--flag);
 }
 .gmsg.err {
   background: #b4231814;
@@ -1419,6 +1423,9 @@ details.add .body {
   border-left: 4px solid var(--ok);
   font-size: 13px;
   line-height: 18px;
+}
+.gleft.saved {
+  border-left-color: var(--flag);
 }
 
 /* ---- link pages (approval and visitor pass) ---- */

@@ -104,7 +104,7 @@ test('twenty entries, six of them offline', async ({ page, context }) => {
       await checkIn(page, p);
       await expect(page.locator('.gresult')).toContainText('Registered vehicle');
       await page.getByRole('button', { name: 'Let in' }).click();
-      await expect(page.locator('.gmsg.ok')).toContainText('Saved on this phone');
+      await expect(page.locator('.gmsg.info')).toContainText('Saved on this phone');
     }
     await checkIn(page, unknownOff);
     await expect(page.locator('.gresult')).toContainText('Not in the saved list');
@@ -141,6 +141,9 @@ test('twenty entries, six of them offline', async ({ page, context }) => {
     while ((await out.count()) > 0) {
       const n = await out.count();
       await out.first().click();
+      await page.getByRole('button', { name: 'Confirm exit' }).click();
+      // The row stays a moment to say what happened, then goes.
+      await expect(page.locator('.gleft')).toContainText('Exit recorded');
       await expect(out).toHaveCount(n - 1, { timeout: 10_000 });
     }
     const left = (

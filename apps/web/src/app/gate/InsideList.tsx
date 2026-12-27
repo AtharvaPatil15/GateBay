@@ -84,7 +84,7 @@ export function InsideList(props: {
                 </span>
               </div>
               {how ? (
-                <span className="gleft" role="status">
+                <span className={`gleft ${how}`} role="status">
                   {L(how === 'saved' ? 'offlineSaved' : 'exitRecorded')}
                 </span>
               ) : (

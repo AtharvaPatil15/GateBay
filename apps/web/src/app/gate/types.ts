@@ -36,7 +36,8 @@ export const OPEN = ['PENDING', 'ESCALATED'];
 export interface Msg {
   key: Key;
   vars?: Record<string, string | number>;
-  kind: 'ok' | 'err';
+  /** 'info' is neither: something to read that did not succeed or fail. */
+  kind: 'ok' | 'info' | 'err';
 }
 
 export const errKey = (code: string): Key => {
