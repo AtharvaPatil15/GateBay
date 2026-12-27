@@ -255,3 +255,18 @@ An independent review of the ten open gaps (known issues 12, 13, 15, 17, 21, 32,
 **Decision.** Work goes branch, pull request, squash merge. One job, `ci-passed`, needs all the others, so repository settings name one check and never change when a job is added. CI builds the production image and starts it on an empty database with the commands production uses. The deploy takes a backup, checks out the exact commit that passed, and returns to the previous commit when the health checks fail. Only the newest commit on `main` is deployed, and the server refuses an older one unless told to roll back. The image is built on the server.
 **Rejected.** A container registry: with one server it adds an account, a login and clean-up, and saves only the build. The cost is that the server builds the same commit again, so its image is not byte for byte the one CI tested. Undoing database changes automatically: it would lose what was written since the backup, so a person decides. Next.js standalone output: smaller, but the worker, migrations and tools use the same image and need their packages anyway.
 **Consequences.** Migrations must keep working with the version before them, or going back is not enough.
+
+## ADR-025 · Closing the open issues before going live (2026-12-27)
+
+**Context.** The known-issues list, an independent bug hunt (18 new defects) and an independent design review were worked through before the first public demo.
+**Decisions.**
+
+- **Limits live in PostgreSQL** (supersedes ADR-022 "Limits stay in memory"). Names are hashed and no role can read the table. If the database cannot answer, sign-in and link guessing are refused.
+- **Known-device cookie.** An account lock would let a stranger keep the owner out, and no lock would allow guessing. A browser that signed in before gets its own count.
+- **Messages through two functions** (supersedes ADR-022 "insert kept"). Going back to the version before this needs the INSERT grant on `notification` again.
+- **Roles can be changed** (supersedes the ADR-015 line that they cannot), by a manager, for guards and company admins of their own building.
+- **Platform admins see no tenant data.** They create buildings and invite managers. `support_ro` stays empty: a second way in would only be a risk.
+- **Older secrets stay usable for files and gate phones**, not for sessions, codes or passes.
+- **Free hosting** on Render and Neon for the demo (settles ADR-009 for the demo). Web and worker share a container there, which is acceptable only with invented data.
+
+**Consequences.** A real building still needs a real mailer for sign-in codes. See `docs/known-issues.md`.
