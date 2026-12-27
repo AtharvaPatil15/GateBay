@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashToken, newToken } from '@gatebay/shared';
 import { createDb, dispatchDue, escalateAndExpire, queueRequestMessages } from '../src/index';
 import { env } from './helpers';
@@ -187,6 +187,46 @@ describe('a slow provider (no transaction is open while it is called)', () => {
     expect(calls).toHaveLength(COUNT);
     expect(new Set(calls).size).toBe(COUNT);
     expect(await statuses('pair')).toEqual([{ status: 'SENT', n: COUNT }]);
+  });
+
+  it('a provider that never answers is given 20 seconds, then counts as failed, and the rest still goes out', async () => {
+    await admin.query(`UPDATE notification SET status = 'CANCELLED' WHERE status = 'QUEUED'`);
+    const stuck = await newRequest('MH12NT0030');
+    await queue(stuck, { email: 'hangs@example.com' });
+    const fine = await newRequest('MH12NT0031');
+    await queue(fine);
+    // The send limit is the only 20 second timer; here it runs out at once, and every other timer is left alone.
+    const real = globalThis.setTimeout;
+    const limit = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) =>
+        (real as unknown as (...a: unknown[]) => unknown)(
+          fn,
+          ms === 20_000 ? 0 : ms,
+          ...rest,
+        )) as never);
+    let answer: (r: { ok: boolean }) => void = () => undefined;
+    try {
+      const r = await dispatchDue(db, {
+        send: (m) =>
+          m.to.startsWith('hangs')
+            ? new Promise((resolve) => (answer = resolve))
+            : Promise.resolve({ ok: true }),
+      });
+      // The other person's email, and the SMS that takes over from the one that hung.
+      expect(r).toEqual({ sent: 2, failed: 1, cancelled: 0 });
+    } finally {
+      limit.mockRestore();
+    }
+    const of = async (id: string, channel: string) =>
+      (await notes(id)).find((x) => x.channel === channel)?.status;
+    expect(await of(stuck, 'EMAIL')).toBe('FAILED');
+    expect(await of(fine, 'EMAIL')).toBe('SENT');
+    expect(await of(stuck, 'SMS')).toBe('SENT');
+    // An answer that comes after all changes nothing.
+    answer({ ok: true });
+    await dispatchDue(db);
+    expect(await of(stuck, 'EMAIL')).toBe('FAILED');
   });
 
   it('a message claimed by a worker that died waits for the claim to end, then is sent', async () => {
