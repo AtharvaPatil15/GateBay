@@ -1,7 +1,7 @@
 import { appendAudit, dbErrorCode, type Db, type Tx } from '@gatebay/db';
 import { conflict, csvRow, forbidden, invalid, normalisePlate, notFound } from '@gatebay/shared';
 import { z } from 'zod';
-import { zoneOffsetMs } from '../lib/time';
+import { laterText, zoneOffsetMs } from '../lib/time';
 import { toTenant, type AuthContext } from './auth/types';
 
 /** A vehicle inside for longer than this is shown as an overstay on the overview. */
@@ -465,11 +465,31 @@ export class BuildingService {
       const rows = await this.query(tx, { ...filter }, null, EXPORT_MAX + 1);
       const truncated = rows.length > EXPORT_MAX;
       const lines = [
-        csvRow(['time', 'direction', 'plate', 'company', 'result', 'reason', 'flagged', 'gate']),
+        csvRow([
+          'time',
+          'direction',
+          'plate',
+          'company',
+          'result',
+          'reason',
+          'flagged',
+          'gate',
+          'sent_later',
+        ]),
       ];
       for (const r of rows.slice(0, EXPORT_MAX))
         lines.push(
-          csvRow([r.at, r.direction, r.plate, r.company, r.result, r.reason, r.flagged, r.gate]),
+          csvRow([
+            r.at,
+            r.direction,
+            r.plate,
+            r.company,
+            r.result,
+            r.reason,
+            r.flagged,
+            r.gate,
+            r.sentLater,
+          ]),
         );
       await appendAudit(tx, {
         actorKind: 'USER',
@@ -535,6 +555,7 @@ export class BuildingService {
         reason_code: true,
         flagged: true,
         occurred_at: true,
+        created_at: true,
         company: { select: { name: true } },
         gate: { select: { name: true } },
       },
@@ -551,6 +572,7 @@ export class BuildingService {
       flagged: r.flagged,
       company: r.company?.name ?? null,
       gate: r.gate.name,
+      sentLater: laterText(r.occurred_at, r.created_at),
     }));
   }
 

@@ -302,6 +302,87 @@ describe('a phone whose clock is wrong', () => {
     expect(await kinds(p)).toEqual([]);
   });
 
+  it('an event that says how far its own clock was off is moved by that, not by the clock at sending', async () => {
+    // The phone was three hours fast while it was offline and was put right before it sent.
+    const p = plate();
+    await register(p);
+    const res = await gate.batch(
+      guard,
+      [
+        ev(p, 'IN', { occurredAt: iso(Date.now() + HOUR), clockShiftMs: -3 * HOUR }),
+        ev(p, 'OUT', { occurredAt: iso(Date.now() - HOUR) }), // after the clock was put right
+      ],
+      iso(Date.now()),
+    );
+    expect(res.map((r) => r.status)).toEqual(['accepted', 'accepted']);
+    const [vin, out] = await logged(p);
+    expect(Math.abs(vin!.occurred_at.getTime() - (Date.now() - 2 * HOUR))).toBeLessThan(30_000);
+    expect(Math.abs(out!.occurred_at.getTime() - (Date.now() - HOUR))).toBeLessThan(30_000);
+    expect(await kinds(p)).toEqual([]);
+    // It takes the place of sentAt: the two are never added up.
+    const q = plate();
+    await register(q);
+    const phone = Date.now() + 2 * HOUR;
+    await gate.batch(guard, [ev(q, 'IN', { occurredAt: iso(phone - HOUR), clockShiftMs: -2 * HOUR })], iso(phone)); // prettier-ignore
+    const [only] = await logged(q);
+    await gate.record(guard, ev(q, 'OUT'));
+    expect(Math.abs(only!.occurred_at.getTime() - (Date.now() - HOUR))).toBeLessThan(30_000);
+  });
+
+  it('a correction out of bounds is ignored, and nonsense in it never costs the entry', async () => {
+    for (const clockShiftMs of [100 * HOUR, -100 * HOUR, 30_000, null, 'soon', Number.NaN]) {
+      const p = plate();
+      await register(p);
+      const at = Date.now() - HOUR;
+      const r = await gate.batch(guard, [
+        ev(p, 'IN', { occurredAt: iso(at), clockShiftMs, clockUncertain: 'maybe' }),
+      ] as never);
+      expect(r[0]!.status).toBe('accepted');
+      expect((await logged(p))[0]!.occurred_at.getTime()).toBe(at);
+      await gate.record(guard, ev(p, 'OUT')); // leave the bay free for the next tests
+    }
+  });
+
+  it('an event with an uncertain time is flagged and listed only while it decides who is inside', async () => {
+    const [stays, left] = [plate(), plate()];
+    await register(stays);
+    await register(left);
+    const at = (h: number) => ({ occurredAt: iso(Date.now() - h * HOUR), clockUncertain: true });
+    const res = await gate.batch(guard, [
+      ev(left, 'IN', at(5)),
+      ev(stays, 'IN', at(4)),
+      ev(left, 'OUT', at(3)),
+    ]);
+    expect(res.map((r) => r.status)).toEqual(['accepted_flagged', 'accepted_flagged', 'accepted']);
+    const open = async (p: string) =>
+      (
+        await f.admin.query(
+          `SELECT kind FROM gate_sync_issue WHERE plate_norm = $1 AND resolved_at IS NULL`,
+          [p],
+        )
+      ).rows.map((r) => r.kind as string);
+    expect(await open(stays)).toEqual(['CLOCK_WRONG']);
+    expect(await open(left)).toEqual([]);
+    // Its exit, seen online, settles the other one as well.
+    await gate.record(guard, ev(stays, 'OUT'));
+    expect(await open(stays)).toEqual([]);
+  });
+
+  it('a refusal is corrected the same way', async () => {
+    const at = async (extra: object, sentAt?: unknown) => {
+      const p = plate();
+      const e = { clientEventId: randomUUID(), gateId: ID.gateA, plate: p, ...extra };
+      expect((await gate.turnAway(guard, e, true, sentAt)).status).toBe('accepted');
+      return Date.now() - (await logged(p))[0]!.occurred_at.getTime();
+    };
+    const fast = Date.now() + 3 * HOUR;
+    const near = (ms: number, hours: number) => expect(Math.abs(ms - hours * HOUR)).toBeLessThan(30_000); // prettier-ignore
+    near(await at({ occurredAt: iso(fast - 2 * HOUR) }, iso(fast)), 2);
+    near(await at({ occurredAt: iso(fast - 2 * HOUR), clockShiftMs: -3 * HOUR }, iso(Date.now())), 2); // prettier-ignore
+    near(await at({ occurredAt: iso(Date.now() - HOUR), clockUncertain: true }), 1);
+    near(await at({ occurredAt: new Date(8.64e15), clockShiftMs: HOUR }), 0);
+  });
+
   it('without the phone time an entry from the future is kept, flagged and listed, not dropped', async () => {
     const p = plate();
     await register(p);

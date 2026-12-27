@@ -156,6 +156,7 @@ export default async function Log({
                         </td>
                         <td className="mut">
                           <span className="c">{REASON_TEXT[r.reason] ?? r.reason}</span>
+                          {r.sentLater ? <span className="c">{r.sentLater}</span> : null}
                         </td>
                         <td className="mut">
                           <span className="c">{r.gate}</span>

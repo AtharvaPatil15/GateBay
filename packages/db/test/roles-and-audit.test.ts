@@ -279,6 +279,7 @@ const DEFINER_FUNCTIONS = [
   'demo_target',
   'demo_use_invite',
   'ensure_building_occupancy',
+  'gate_close_paired',
   'gate_commit',
   'gate_facts',
   'gate_quarantine',

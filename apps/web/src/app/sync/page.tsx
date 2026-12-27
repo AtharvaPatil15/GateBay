@@ -14,7 +14,7 @@ const KIND: Record<string, string> = {
   DUPLICATE_IN: 'Entry for a vehicle already inside',
   OUT_WITHOUT_IN: 'Exit with no entry',
   OFFLINE_OVERRIDE: 'Admitted offline against a rule',
-  CLOCK_WRONG: 'Phone clock was ahead, recorded at the time it arrived',
+  CLOCK_WRONG: 'Phone clock may have been wrong, check the time',
 };
 
 /** Entries of a revoked phone are not in the gate log, so the list has to say what each one was. */

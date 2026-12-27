@@ -52,15 +52,17 @@ interface Movement {
   kind?: 'VEHICLE' | 'PASS' | 'REQUEST' | null;
   basis?: string | null;
   flagged?: boolean;
+  uncertain?: boolean;
+  device?: string;
 }
 async function commit(c: pg.PoolClient, m: Movement) {
   await c.query('SET LOCAL ROLE app_rw');
   const { rows } = await c.query(
-    `SELECT * FROM gate_commit($1,$2,$3,$4::gate_direction,$5,$6,$7,$8,$9,$10,$11)`,
+    `SELECT * FROM gate_commit($1,$2,$3,$4::gate_direction,$5,$6,$7,$8,$9,$10,$11,$12)`,
     [
       m.id ?? randomUUID(),
       ID.gateA,
-      ID.deviceA,
+      m.device ?? ID.deviceA,
       m.dir,
       m.plate,
       m.dir === 'OUT' ? 'EXIT' : (m.reason ?? 'UNKNOWN_FLAG'),
@@ -69,6 +71,7 @@ async function commit(c: pg.PoolClient, m: Movement) {
       m.basis ?? null,
       m.at,
       m.offline ?? true,
+      m.uncertain ?? false,
     ],
   );
   await c.query('RESET ROLE');
@@ -114,9 +117,13 @@ async function state(c: pg.PoolClient) {
     companies: Object.fromEntries(k.rows.map((r) => [r.company_id, r.n])) as Record<string, number>,
   };
 }
+/** What the manager still has to look at. */
 const issues = async (c: pg.PoolClient, plate: string) =>
   (
-    await c.query(`SELECT kind FROM gate_sync_issue WHERE plate_norm=$1 ORDER BY kind`, [plate])
+    await c.query(
+      `SELECT kind FROM gate_sync_issue WHERE plate_norm=$1 AND resolved_at IS NULL ORDER BY kind`,
+      [plate],
+    )
   ).rows.map((r) => r.kind as string);
 const event = async (c: pg.PoolClient, id: string | null) =>
   (await c.query(`SELECT * FROM gate_event WHERE id=$1`, [id])).rows[0];
@@ -136,9 +143,9 @@ describe('an event that arrives after a later one', () => {
       const plate = 'MH12RP0001';
       const car = { plate, kind: 'VEHICLE' as const, basis: await addVehicle(c, plate) };
       const vin = { ...car, dir: 'IN' as const, reason: 'REG_ACTIVE_OK' };
-      await commit(c, { ...vin, at: ago(100), offline: false });
-      await commit(c, { plate, dir: 'OUT', at: ago(50), offline: false });
-      await commit(c, { ...vin, at: ago(40), offline: false });
+      await commit(c, { ...vin, at: ago(100) });
+      await commit(c, { plate, dir: 'OUT', at: ago(50) });
+      await commit(c, { ...vin, at: ago(40) });
       const late = await commit(c, { plate, dir: 'OUT', at: ago(70) });
       expect(late.out_status).toBe('accepted_flagged');
       const s = await state(c);
@@ -158,7 +165,7 @@ describe('an event that arrives after a later one', () => {
     await scenario(async (c) => {
       const plate = 'MH12RP0002';
       const basis = await addVehicle(c, plate);
-      await commit(c, { plate, dir: 'OUT', at: ago(30), offline: false });
+      await commit(c, { plate, dir: 'OUT', at: ago(30) });
       const late = await commit(c, {
         plate,
         dir: 'IN',
@@ -174,8 +181,16 @@ describe('an event that arrives after a later one', () => {
         vehicle_id: basis,
         company_id: ID.companyA1,
       });
-      // The issue is the one the exit left when it came first; the entry itself fits.
-      expect(await issues(c, plate)).toEqual(['OUT_WITHOUT_IN']);
+      // The exit had left an issue when it came first. Its entry is here now, so nobody has to look at it.
+      expect(await issues(c, plate)).toEqual([]);
+      const closed = await c.query(
+        `SELECT i.id, i.resolved_by, a.actor_kind::text, a.detail FROM gate_sync_issue i
+           JOIN audit_log a ON a.subject_id = i.id AND a.action = 'gate.sync_issue.resolved' WHERE i.plate_norm=$1`,
+        [plate],
+      );
+      expect(closed.rows).toMatchObject([
+        { resolved_by: null, actor_kind: 'SYSTEM', detail: { completed_by: late.out_event_id } },
+      ]);
     });
   });
 
@@ -191,7 +206,7 @@ describe('an event that arrives after a later one', () => {
       };
       await commit(c, { ...v, at: ago(300) });
       await commit(c, { plate, dir: 'OUT', at: ago(200) });
-      await commit(c, { ...v, at: ago(10), offline: false });
+      await commit(c, { ...v, at: ago(10) });
       const before = await state(c);
       const a = await commit(c, { ...v, at: ago(150) });
       const b = await commit(c, { plate, dir: 'OUT', at: ago(100) });
@@ -199,7 +214,7 @@ describe('an event that arrives after a later one', () => {
       expect(await state(c)).toEqual(before);
       // For a moment there were two entries without an exit between them, until the exit arrived.
       expect(a.out_status).toBe('accepted_flagged');
-      expect(await issues(c, plate)).toEqual(['DUPLICATE_IN']);
+      expect(await issues(c, plate)).toEqual([]);
     });
   });
 
@@ -213,7 +228,7 @@ describe('an event that arrives after a later one', () => {
         basis: await addVehicle(c, plate),
         reason: 'REG_ACTIVE_OK',
       };
-      await commit(c, { ...v, at: ago(100), offline: false });
+      await commit(c, { ...v, at: ago(100) });
       const again = await commit(c, { ...v, at: ago(20) }); // phone A, offline
       expect(again.out_status).toBe('accepted_flagged');
       expect(await issues(c, plate)).toEqual(['DUPLICATE_IN']);
@@ -271,6 +286,174 @@ describe('an event that arrives after a later one', () => {
       await commit(c, { plate, dir: 'IN', at: ago(30) });
       expect(await state(c)).toMatchObject({ inside: [{ plate }], building: 1 });
       expect(await issues(c, plate)).toEqual(['OFFLINE_OVERRIDE']);
+    });
+  });
+});
+
+describe('several phones at the same moment', () => {
+  it('the last movement in the log says who is inside, whoever got the lock first', async () => {
+    const plate = 'MH12RP0070';
+    const pool = new pg.Pool({ connectionString: env('DATABASE_URL_APP'), max: 6 });
+    await admin.query(`UPDATE building SET unknown_policy='ADMIT_AND_FLAG' WHERE id=$1`, [
+      ID.buildingA,
+    ]);
+    const recount = () =>
+      admin.query(
+        `UPDATE building_occupancy SET inside_total = (SELECT count(*) FROM vehicle_inside WHERE building_id=$1) WHERE building_id=$1`,
+        [ID.buildingA],
+      );
+    await recount(); // the fixture's own cars are not counted
+    const send = async (n: number) => {
+      const c = await pool.connect();
+      try {
+        const at = new Date(); // stamped before it waits, as a web process would
+        const offline = n % 3 === 0;
+        await c.query('BEGIN');
+        await setContext(c, GUARD);
+        await c.query(
+          `SELECT * FROM gate_commit($1,$2,$3,$4::gate_direction,$5,$6,false,NULL,NULL,$7,$8)`,
+          [
+            randomUUID(),
+            ID.gateA,
+            ID.deviceA,
+            n % 2 ? 'OUT' : 'IN',
+            plate,
+            n % 2 ? 'EXIT' : 'UNKNOWN_FLAG',
+            offline ? new Date(at.getTime() - (n % 7)) : at,
+            offline,
+          ],
+        );
+        await c.query('COMMIT');
+      } finally {
+        c.release();
+      }
+    };
+    try {
+      for (let round = 0; round < 15; round++) {
+        await Promise.all(Array.from({ length: 6 }, (_, i) => send(round * 6 + i)));
+        const { rows } = await admin.query(
+          `SELECT (SELECT direction = 'IN' FROM gate_event WHERE plate_norm=$1 AND result IN ('ALLOWED','ALLOWED_FLAGGED')
+                    ORDER BY occurred_at DESC, direction DESC, client_event_id DESC LIMIT 1) AS last_in,
+                  EXISTS (SELECT 1 FROM vehicle_inside WHERE plate_norm=$1) AS inside,
+                  (SELECT inside_total FROM building_occupancy WHERE building_id=$2)
+                    = (SELECT count(*) FROM vehicle_inside WHERE building_id=$2) AS counted`,
+          [plate, ID.buildingA],
+        );
+        expect(rows[0], `round ${round}`).toEqual({
+          last_in: rows[0].inside,
+          inside: rows[0].inside,
+          counted: true,
+        });
+      }
+    } finally {
+      await pool.end();
+      await admin.query(`UPDATE building SET unknown_policy='REQUIRE_APPROVAL' WHERE id=$1`, [
+        ID.buildingA,
+      ]);
+      await admin.query(`DELETE FROM gate_event WHERE plate_norm=$1`, [plate]); // takes the stay with it
+      await admin.query(`DELETE FROM gate_sync_issue WHERE plate_norm=$1`, [plate]);
+      await recount();
+    }
+  });
+});
+
+describe('an issue that resolves itself', () => {
+  it('stays open while its event still has no partner on the other side', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0012';
+      await c.query(`UPDATE building SET unknown_policy='ADMIT_AND_FLAG' WHERE id=$1`, [
+        ID.buildingA,
+      ]);
+      await commit(c, { plate, dir: 'IN', at: ago(90) });
+      await commit(c, { plate, dir: 'IN', at: ago(80) }); // two entries
+      await commit(c, { plate, dir: 'IN', at: ago(60) }); // and a third
+      expect(await issues(c, plate)).toEqual(['DUPLICATE_IN', 'DUPLICATE_IN']);
+      await commit(c, { plate, dir: 'OUT', at: ago(70) }); // completes the third, not the second
+      expect(await issues(c, plate)).toEqual(['DUPLICATE_IN']);
+      await commit(c, { plate, dir: 'OUT', at: ago(85) });
+      expect(await issues(c, plate)).toEqual([]);
+    });
+  });
+
+  it('cannot be asked for by the web app itself', async () => {
+    await scenario(async (c) => {
+      const r = await commit(c, { plate: 'MH12RP0015', dir: 'OUT', at: ago(10) });
+      await c.query('SET LOCAL ROLE app_rw');
+      await expect(c.query(`SELECT gate_close_paired($1, true)`, [r.out_event_id])).rejects.toThrow(
+        /permission denied/,
+      );
+    });
+  });
+
+  it('leaves the issues of other cars, other kinds and other buildings alone', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0013';
+      await c.query(`INSERT INTO blocklist_entry (building_id, plate_norm) VALUES ($1,$2)`, [
+        ID.buildingA,
+        plate,
+      ]);
+      const id = randomUUID();
+      await commit(c, { id, plate, dir: 'OUT', at: ago(10) });
+      await commit(c, { plate: 'MH12RP0014', dir: 'OUT', at: ago(10) });
+      await c.query(
+        `INSERT INTO gate_sync_issue (building_id, kind, plate_norm, detail) VALUES ($1,'OUT_WITHOUT_IN',$2, jsonb_build_object('client_event_id', $3::text))`,
+        [ID.buildingB, plate, id],
+      );
+      await commit(c, { plate, dir: 'IN', at: ago(20) });
+      const { rows } = await c.query(
+        `SELECT building_id, kind FROM gate_sync_issue WHERE plate_norm=$1 AND resolved_at IS NULL ORDER BY kind`,
+        [plate],
+      );
+      expect(rows).toEqual([
+        { building_id: ID.buildingA, kind: 'OFFLINE_OVERRIDE' },
+        { building_id: ID.buildingB, kind: 'OUT_WITHOUT_IN' },
+      ]);
+      expect(await issues(c, 'MH12RP0014')).toEqual(['OUT_WITHOUT_IN']);
+    });
+  });
+});
+
+describe('online events', () => {
+  const log = async (c: pg.PoolClient, plate: string) =>
+    (
+      await c.query(`SELECT direction FROM gate_event WHERE plate_norm=$1 ORDER BY occurred_at`, [
+        plate,
+      ])
+    ).rows.map((x) => x.direction as string);
+
+  it('are logged in the order they were handled, whatever time the web process gave them', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0008';
+      const v = {
+        plate,
+        dir: 'IN' as const,
+        kind: 'VEHICLE' as const,
+        basis: await addVehicle(c, plate),
+        reason: 'REG_ACTIVE_OK',
+        offline: false,
+      };
+      await commit(c, { ...v, at: ago(0.1) });
+      // The exit was stamped later but got the lock first; the entry that waited still comes after it.
+      await commit(c, { plate, dir: 'OUT', at: new Date(), offline: false });
+      await commit(c, { ...v, at: ago(0.05) });
+      expect(await log(c, plate)).toEqual(['IN', 'OUT', 'IN']);
+      // So a late exit from before does not take the car away.
+      await commit(c, { plate, dir: 'OUT', at: ago(1) });
+      expect(await state(c)).toMatchObject({ inside: [{ plate }], building: 1 });
+    });
+  });
+
+  it('come after everything already known about the car, even when the clock is set back', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0009';
+      await commit(c, { plate, dir: 'IN', at: ago(5) });
+      await c.query(
+        `INSERT INTO gate_event (client_event_id, building_id, gate_id, plate_norm, direction, result, reason_code, occurred_at)
+         VALUES ($1,$2,$3,$4,'IN','ALLOWED','UNKNOWN_FLAG', now() + interval '2 minutes')`,
+        [randomUUID(), ID.buildingA, ID.gateA, plate],
+      );
+      await commit(c, { plate, dir: 'OUT', at: new Date(), offline: false });
+      expect((await log(c, plate)).at(-1)).toBe('OUT');
     });
   });
 });
@@ -333,7 +516,7 @@ describe('what a late entry uses up', () => {
         basis: id,
         reason: 'APPROVED_REQUEST',
       };
-      await commit(c, { plate, dir: 'OUT', at: ago(10), offline: false });
+      await commit(c, { plate, dir: 'OUT', at: ago(10) });
       expect((await commit(c, { ...entry, at: ago(30) })).out_status).toBe('accepted');
       expect((await state(c)).building).toBe(0);
       expect((await commit(c, { ...entry, at: new Date(), offline: false })).out_status).toBe(
@@ -480,6 +663,95 @@ describe('a phone clock that is ahead', () => {
   });
 });
 
+describe('a time the phone cannot vouch for', () => {
+  const known = async (c: pg.PoolClient, plate: string) => ({
+    plate,
+    kind: 'VEHICLE' as const,
+    basis: await addVehicle(c, plate),
+    reason: 'REG_ACTIVE_OK',
+    uncertain: true,
+  });
+
+  it('is listed while it decides who is inside, and no longer when the car has left again', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0060');
+      const vin = await commit(c, { ...v, dir: 'IN', at: ago(60) });
+      expect(vin.out_status).toBe('accepted_flagged');
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+      // The exit of the same queue: the phone knows which came first, so the pair changes nothing for anybody.
+      const out = await commit(c, { ...v, dir: 'OUT', at: ago(30) });
+      expect(out.out_status).toBe('accepted');
+      expect(await issues(c, v.plate)).toEqual([]);
+      expect(await state(c)).toMatchObject({ inside: [], building: 0 });
+      // A third movement decides again.
+      await commit(c, { ...v, dir: 'IN', at: ago(10) });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+    });
+  });
+
+  it('is listed when it takes away a car another phone let in', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0061');
+      await commit(c, { ...v, dir: 'IN', at: ago(60), uncertain: false });
+      const out = await commit(c, { ...v, dir: 'OUT', at: ago(30) });
+      expect(out).toMatchObject({ out_status: 'accepted_flagged', out_flagged: true });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+    });
+  });
+
+  it('is not listed when it only fills a gap in the log', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0062');
+      await commit(c, { ...v, dir: 'OUT', at: ago(30), uncertain: false });
+      const late = await commit(c, { ...v, dir: 'IN', at: ago(60) });
+      expect(late).toMatchObject({ out_status: 'accepted', out_flagged: false });
+      expect(await issues(c, v.plate)).toEqual([]);
+    });
+  });
+
+  it('is listed when it has no partner, even far back', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0063');
+      await commit(c, { ...v, dir: 'OUT', at: ago(30), uncertain: false });
+      await commit(c, { ...v, dir: 'OUT', at: ago(60) });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG', 'OUT_WITHOUT_IN', 'OUT_WITHOUT_IN']);
+      await commit(c, { ...v, dir: 'IN', at: ago(45) });
+      // The pair is complete; the first exit still has nothing before it, and its time is still a guess.
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG', 'OUT_WITHOUT_IN']);
+    });
+  });
+
+  it('a movement seen online settles it; one from another phone that was offline does not', async () => {
+    await scenario(async (c) => {
+      const other = randomUUID();
+      await c.query(
+        `INSERT INTO guard_device (id, building_id, label, key_hmac) VALUES ($1,$2,'Second phone','key-second')`,
+        [other, ID.buildingA],
+      );
+      const a = await known(c, 'MH12RP0064');
+      const b = await known(c, 'MH12RP0065');
+      for (const v of [a, b]) await commit(c, { ...v, dir: 'IN', at: ago(60) });
+      const seen = { dir: 'OUT' as const, uncertain: false, device: other };
+      await commit(c, { ...a, ...seen, at: ago(20) });
+      await commit(c, { ...b, ...seen, at: new Date(), offline: false });
+      expect(await issues(c, a.plate)).toEqual(['CLOCK_WRONG']);
+      expect(await issues(c, b.plate)).toEqual([]);
+    });
+  });
+
+  it('says so once when the time is also in the future, and never for an online event', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0066');
+      await commit(c, { ...v, dir: 'IN', at: ago(-60) });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+      const w = await known(c, 'MH12RP0067');
+      const r = await commit(c, { ...w, dir: 'IN', at: new Date(), offline: false });
+      expect(r.out_status).toBe('accepted');
+      expect(await issues(c, w.plate)).toEqual([]);
+    });
+  });
+});
+
 describe('sending the same event again', () => {
   it('lists one that is too old only once', async () => {
     await scenario(async (c) => {
@@ -544,7 +816,6 @@ describe('any order of arrival ends the same', () => {
       const used = async () =>
         (await c.query(`SELECT entries_used FROM visitor_pass WHERE plate_norm='MH12RQ0005'`))
           .rows[0].entries_used as number;
-      const base = Date.now() - 20 * 60 * MIN;
 
       for (let run = 1; run <= RUNS; run++) {
         const rnd = random(run);
@@ -556,34 +827,22 @@ describe('any order of arrival ends the same', () => {
           pick([0, 2, 50]),
         ]);
 
-        // Each phone is online or offline for an event. Online events arrive as they happen, offline ones any time later.
-        const events: (Movement & { id: string; arrives: number })[] = [];
-        for (let i = 0; i < 30; i++) {
-          const car = pick(cars);
-          const offline = rnd() < 0.7;
-          const twin = events.find((e) => e.offline && e.plate === car.plate);
-          // Now and then two offline phones record the same car in the same millisecond.
-          const at = offline && twin && rnd() < 0.15 ? twin.at.getTime() : base + i * 20 * MIN;
-          events.push({
-            id: randomUUID(),
-            plate: car.plate,
-            dir: rnd() < 0.55 ? 'IN' : 'OUT',
-            at: new Date(at),
-            offline,
-            arrives: offline ? base + i * 20 * MIN + 1 + rnd() * 700 * MIN : at,
-            ...(car.v
-              ? { kind: 'VEHICLE' as const, basis: car.v, reason: 'REG_ACTIVE_OK' }
-              : car.pass
-                ? { kind: 'PASS' as const, basis: car.pass, reason: 'PASS_VALID' }
-                : {}),
-          });
-        }
-
-        await c.query('SAVEPOINT arrival');
-        const recorded: typeof events = [];
-        for (const e of [...events].sort((a, b) => a.arrives - b.arrives)) {
+        // Things happen one after another. Online phones report at once, offline ones any number of steps later, so
+        // every real moment lies between the events around it.
+        type Event = Movement & { id: string; time: string };
+        const recorded: Event[] = [];
+        const waiting: (Event & { arrives: number })[] = [];
+        const timeOf = async (id: string) =>
+          (
+            await c.query(
+              `SELECT occurred_at::text AS t FROM gate_event WHERE client_event_id=$1`,
+              [id],
+            )
+          ).rows[0].t as string;
+        const send = async (e: Event) => {
           const r = await commit(c, e);
-          if (r.out_status.startsWith('accepted')) recorded.push(e);
+          if (r.out_status.startsWith('accepted'))
+            recorded.push({ ...e, time: await timeOf(e.id) });
           else expect(e.offline, `run ${run}: ${r.out_status}`).toBe(false); // only an online guard is told no
           if (rnd() < 0.2) {
             const before = await state(c);
@@ -591,24 +850,72 @@ describe('any order of arrival ends the same', () => {
             if (r.out_status.startsWith('accepted')) expect(again.out_status).toBe('duplicate');
             expect(await state(c)).toEqual(before);
           }
+        };
+        await c.query('SAVEPOINT arrival');
+        const STEPS = 30;
+        for (let i = 0; i < STEPS + 40; i++) {
+          if (i < STEPS) {
+            const car = pick(cars);
+            const offline = rnd() < 0.7;
+            const now = (await c.query(`SELECT clock_timestamp()::text AS t`)).rows[0].t as string;
+            // Now and then two offline phones record the same car at the same moment.
+            const twin = waiting.find((e) => e.plate === car.plate);
+            const e: Event = {
+              id: randomUUID(),
+              plate: car.plate,
+              dir: rnd() < 0.55 ? 'IN' : 'OUT',
+              at: (offline && twin && rnd() < 0.15 ? twin.time : now) as unknown as Date,
+              time: '',
+              offline,
+              uncertain: rnd() < 0.3,
+              ...(car.v
+                ? { kind: 'VEHICLE' as const, basis: car.v, reason: 'REG_ACTIVE_OK' }
+                : car.pass
+                  ? { kind: 'PASS' as const, basis: car.pass, reason: 'PASS_VALID' }
+                  : {}),
+            };
+            e.time = e.at as unknown as string;
+            if (offline) waiting.push({ ...e, arrives: i + Math.floor(rnd() * 35) });
+            else await send(e);
+          }
+          for (const e of waiting.filter((x) => x.arrives === i).sort(() => rnd() - 0.5))
+            await send(e);
         }
         const got = { ...(await state(c)), used: await used() };
+        // An open "no partner" issue belongs to an event that has none, and every gap that is left has an open issue.
+        const gaps = await c.query(
+          `WITH m AS (
+             SELECT client_event_id::text AS id, direction AS dir,
+                    lag(direction) OVER w AS before, lead(direction) OVER w AS after, lag(client_event_id::text) OVER w AS before_id
+               FROM gate_event WHERE plate_norm LIKE 'MH12RQ%'
+             WINDOW w AS (PARTITION BY plate_norm ORDER BY occurred_at, direction, client_event_id)),
+           open AS (SELECT detail->>'client_event_id' AS id FROM gate_sync_issue
+                     WHERE resolved_at IS NULL AND kind IN ('OUT_WITHOUT_IN', 'DUPLICATE_IN'))
+           SELECT (SELECT count(*)::int FROM open JOIN m USING (id)
+                    WHERE NOT (coalesce(before = dir, dir = 'OUT') OR coalesce(after = dir, false))) AS wrongly_open,
+                  (SELECT count(*)::int FROM m WHERE coalesce(before = dir, dir = 'OUT')
+                      AND NOT EXISTS (SELECT 1 FROM open o WHERE o.id IN (m.id, m.before_id))) AS missing`,
+        );
+        expect(gaps.rows[0], `run ${run}`).toEqual({ wrongly_open: 0, missing: 0 });
         await c.query('ROLLBACK TO SAVEPOINT arrival');
 
         // The same recorded events in time order. An entry an online guard was refused is not an event.
-        const key = (e: Movement & { id: string }) =>
-          `${String(e.at.getTime()).padStart(15, '0')}${e.dir === 'IN' ? 0 : 1}${e.id}`;
-        const ordered = [...recorded].sort((a, b) => (key(a) < key(b) ? -1 : 1));
-        for (const e of ordered) await commit(c, { ...e, offline: true });
+        const ordered = (
+          await c.query(
+            `SELECT id FROM jsonb_to_recordset($1::jsonb) AS e(id uuid, dir gate_direction, time timestamptz)
+              ORDER BY time, dir, id`,
+            [JSON.stringify(recorded.map(({ id, dir, time }) => ({ id, dir, time })))],
+          )
+        ).rows.map((r) => recorded.find((e) => e.id === r.id)!);
+        for (const e of ordered)
+          await commit(c, { ...e, at: e.time as unknown as Date, offline: true });
         const want = { ...(await state(c)), used: await used() };
         expect(got, `run ${run}`).toEqual(want);
 
         // And, without asking the database: a car is inside when its last movement is an entry.
         const last = new Map(ordered.map((e) => [e.plate, e]));
         const inside = [...last.values()].filter((e) => e.dir === 'IN');
-        expect(got.inside.map((x) => [x.plate, x.since.getTime()])).toEqual(
-          inside.map((e) => [e.plate, e.at.getTime()]).sort(),
-        );
+        expect(got.inside.map((x) => x.plate)).toEqual(inside.map((e) => e.plate).sort());
         expect(got.building).toBe(inside.length);
         for (const id of [ID.companyA1, ID.companyA2])
           expect(got.companies[id]).toBe(

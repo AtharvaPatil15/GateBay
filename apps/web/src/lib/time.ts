@@ -40,6 +40,14 @@ export function sinceText(d: Date | string, now = new Date()): string {
   return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
 }
 
+/** "sent 3 h later" for an event that reached us more than 15 minutes after it happened, otherwise null. */
+export function laterText(happened: Date, received: Date): string | null {
+  const late = received.getTime() - happened.getTime();
+  if (late <= 15 * 60_000) return null;
+  const mins = Math.floor(late / 60_000);
+  return `sent ${mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h`} later`;
+}
+
 /** "2027-01-10 09:00 to 18:00", or both days when the end is on another one. */
 export function rangeText(from: Date | string, to: Date | string, timeZone: string): string {
   const end = dateTimeText(to, timeZone);
