@@ -1,3 +1,5 @@
+
+https://github.com/user-attachments/assets/a87ed846-c04f-45b6-b623-9eeca50d4c15
 # GateBay
 
 [![CI](https://github.com/AtharvaPatil15/GateBay/actions/workflows/ci.yml/badge.svg)](https://github.com/AtharvaPatil15/GateBay/actions/workflows/ci.yml)
@@ -8,7 +10,9 @@ This is a portfolio project. **All data is synthetic**: invented companies and p
 
 [![Watch the 58-second GateBay demo video](docs/media/gatebay-demo-poster.jpg)](docs/media/gatebay-demo.mp4?raw=true)
 
-**[Watch the demo video](docs/media/gatebay-demo.mp4?raw=true)** (58 seconds, with sound, 6 MB MP4 download). The product screens are recorded from the app with generated demo data. The voice is computer-generated and the music is from HeyGen's catalogue.
+**[Watch the demo video](docs/media/gatebay-demo.mp4?raw=true)** . The product screens are recorded from the app with generated demo data. The voice is computer-generated and the music is from HeyGen's catalogue.
+
+https://github.com/user-attachments/assets/859710c4-ab7c-4830-bab1-912b6c21587a
 
 ![The unknown-car scenario: the guard checks a car, asks the company, the company approves from a link, the car is let in](docs/media/unknown-car.gif)
 
