@@ -139,7 +139,7 @@ flowchart LR
 
 - **Not hosted yet.** The [free hosting guide](docs/free-hosting.md) gets the demo online on Render and Neon. A real building also needs a real email sender and the setup for one server: HTTPS, backup, restore and restore drill ([deployment guide](docs/deployment.md)). Still missing: a real server, disk encryption, off-server backups, alerts and an outside security scan. The list is in [docs/security-review.md](docs/security-review.md).
 - **Hard photos are read poorly** (40 percent), so the guard screen always lets a person type or correct the plate.
-- **Limits live in memory** of one process, which is fine for one container and not for several.
+- **One container was tested.** Sign-in and other limits are counted in the database, but running several web processes has not been tried.
 - **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft, including the plate-format hint on the guard screen.
 - **Not tested with real guards or real traffic.** Both the unit and the browser suites run in continuous integration, against synthetic data only.
 - All numbered known issues are in [docs/known-issues.md](docs/known-issues.md).
