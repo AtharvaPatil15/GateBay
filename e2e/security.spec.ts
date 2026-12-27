@@ -180,7 +180,12 @@ test('headers, cookies and error answers do not leak', async ({ browser }) => {
   expect(h['x-frame-options']).toBe('DENY');
   expect(h['x-content-type-options']).toBe('nosniff');
   expect(h['referrer-policy']).toBe('same-origin');
-  expect(h['permissions-policy']).toContain('camera=()');
+  // Only the gate screen may use the camera, to scan a visitor pass; it gets nothing else.
+  const permissions = async (path: string) =>
+    (await s.ctx.request.get(path)).headers()['permissions-policy'];
+  const none = 'microphone=(), geolocation=(), payment=()';
+  expect(await permissions('/account')).toBe(`camera=(), ${none}`);
+  expect(await permissions('/gate')).toBe(`camera=(self), ${none}`);
   expect(h['x-powered-by']).toBeUndefined();
   const cookie = (await s.ctx.cookies()).find((c) => /gb_session/.test(c.name))!;
   expect(cookie.httpOnly).toBe(true);

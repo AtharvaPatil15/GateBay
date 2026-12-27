@@ -337,6 +337,7 @@ describe('visitor passes', () => {
     });
     expect(entry.status).toMatch(/^accepted/);
     expect(await passes.resolve(guard, { code: r.code })).toBeNull();
+    expect(await passes.resolve(guard, { token: r.link.split('/p/')[1]! })).toBeNull();
     const v = (await passes.list(ca2)).find((x) => x.id === r.id)!;
     expect(v).toMatchObject({ plate: p, entriesUsed: 1, status: 'USED' });
   });

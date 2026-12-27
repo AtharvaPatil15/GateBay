@@ -9,6 +9,7 @@ import { RevokedPhone } from './RevokedPhone';
 import { answer, call, shrink, whenSessionLost, type PhotoRead } from './api';
 import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
+import type { PassEntry } from './qr';
 import { makeSend } from './send';
 import { errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
 import { useOpenRequest } from './useOpenRequest';
@@ -62,6 +63,9 @@ export function GateApp(props: {
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
   const [passCode, setPassCode] = useState('');
+  /** The token of a scanned pass that waits for the plate. */
+  const [passToken, setPassToken] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [revoked, setRevoked] = useState(false);
   const cache = useRef<Map<string, string> | null>(null);
   const L = say(lang);
@@ -370,8 +374,10 @@ export function GateApp(props: {
     setBusy(false);
   }
 
-  /** A visitor pass: the six-digit code and the confirmed plate. */
-  async function checkPass() {
+  /** A visitor pass: the scanned token or the six-digit code, and the confirmed plate. */
+  async function checkPass(
+    pass: PassEntry = passToken ? { token: passToken } : { code: passCode },
+  ) {
     setMsg(null);
     setShown(null);
     const p = plate.trim();
@@ -379,20 +385,54 @@ export function GateApp(props: {
     setBusy(true);
     try {
       const r = await call<{ passId: string; look: Lookup }>(send, '/api/gate/pass-check', {
-        code: passCode,
+        ...pass,
         plate: p,
         gateId,
       });
       setShown({ look: r.look, offline: false, passId: r.passId });
       setPassCode('');
+      setPassToken(null);
     } catch (err) {
       const c = (err as Error).message;
       if (!(err as { api?: boolean }).api) {
         setOnline(false);
         setMsg({ key: 'offlinePass', kind: 'err' });
-      } else setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
+      } else {
+        if (c === 'pass_not_found') setPassToken(null);
+        setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
+      }
     }
     setBusy(false);
+  }
+
+  /**
+   * Only a page loaded as /gate may use the camera (next.config.ts), and after signing in the guard is still on the
+   * page that was loaded as /login. That one is loaded again first, with the typed plate kept.
+   */
+  function openScanner() {
+    setMsg(null);
+    const [loaded] = performance.getEntriesByType('navigation');
+    if (loaded && new URL(loaded.name).pathname !== '/gate') {
+      sessionStorage.setItem('gb-scan', plate);
+      location.reload();
+    } else setScanning(true);
+  }
+  useEffect(() => {
+    const kept = sessionStorage.getItem('gb-scan');
+    if (kept === null) return;
+    sessionStorage.removeItem('gb-scan');
+    setPlate(kept);
+    setScanning(true);
+  }, []);
+
+  function passFound(pass: PassEntry) {
+    setScanning(false);
+    if ('token' in pass) {
+      setPassToken(pass.token);
+      setPassCode('');
+    } else setPassCode(pass.code);
+    if (plate.trim()) void checkPass(pass);
+    else setMsg({ key: 'scanNeedPlate', kind: 'ok' });
   }
 
   const logoutForm = useRef<HTMLFormElement>(null);
@@ -537,8 +577,7 @@ export function GateApp(props: {
         />
         <button
           type="button"
-          className="btn big"
-          style={{ width: '100%' }}
+          className="btn big wide"
           disabled={busy || !online}
           onClick={() =>
             props.samples && props.samples.length > 0
@@ -555,7 +594,7 @@ export function GateApp(props: {
             onToggle={(e) => setSamplesOpen(e.currentTarget.open)}
           >
             <summary>
-              Demo: choose one of 12 sample photos (a camera is not used in the demo)
+              Demo: choose one of 12 sample photos (your own photos are not read in the demo)
             </summary>
             <div className="thumbs">
               {props.samples.map((x, i) => (
@@ -623,9 +662,21 @@ export function GateApp(props: {
       <PassForm
         lang={lang}
         busy={busy}
+        online={online}
         code={passCode}
-        setCode={setPassCode}
+        setCode={(code) => {
+          setPassCode(code);
+          setPassToken(null);
+        }}
+        scanned={passToken !== null}
         check={() => void checkPass()}
+        scanning={scanning}
+        scan={openScanner}
+        found={passFound}
+        closeScan={(why) => {
+          setScanning(false);
+          if (why) setMsg({ key: why, kind: 'err' });
+        }}
       />
 
       <InsideList
