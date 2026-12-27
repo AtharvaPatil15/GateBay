@@ -17,7 +17,10 @@ export interface AuthContext {
   sandbox?: boolean;
 }
 
-export const toTenant = (a: AuthContext): TenantContext => ({
+/** The part of a caller that decides what the database shows. */
+export type Caller = Pick<AuthContext, 'userId' | 'buildingId' | 'companyId' | 'deviceId' | 'role'>;
+
+export const toTenant = (a: Caller): TenantContext => ({
   userId: a.userId,
   ...(a.buildingId ? { buildingId: a.buildingId } : {}),
   ...(a.companyId ? { companyId: a.companyId } : {}),

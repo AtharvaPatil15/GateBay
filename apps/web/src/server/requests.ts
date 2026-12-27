@@ -18,7 +18,7 @@ import {
 } from '@gatebay/shared';
 import { z } from 'zod';
 import { MemoryThrottle } from './throttle';
-import { toTenant, type AuthContext } from './auth/types';
+import { toTenant, type AuthContext, type Caller } from './auth/types';
 
 const uuid = z.string().uuid();
 
@@ -64,7 +64,7 @@ export class RequestService {
   ) {}
 
   async create(
-    auth: AuthContext,
+    auth: Caller,
     input: { plate: string; companyId: string; purpose?: string },
   ): Promise<{
     id: string;
@@ -109,7 +109,7 @@ export class RequestService {
   }
 
   private async createOnce(
-    auth: AuthContext,
+    auth: Caller,
     input: { companyId: string },
     plate: string,
     purpose: string,

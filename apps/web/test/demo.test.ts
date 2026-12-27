@@ -8,12 +8,14 @@ import {
   EncryptedFileStore,
   autoCloseStale,
   createDb,
+  escalateAndExpire,
   expireSandboxes,
   imageKey,
   recomputeOccupancy,
 } from '@gatebay/db';
 import { DemoService, POW_BITS, networkOf } from '../src/server/demo';
 import { plainInSandbox } from '../src/server/demo-text';
+import { RequestService } from '../src/server/requests';
 import { setup, env, ID, type Fixture } from './helpers';
 
 let fx: Fixture;
@@ -282,6 +284,41 @@ describe('the story a new sandbox opens with', () => {
   });
 });
 
+describe('the request that waits for the visitor', () => {
+  it.each([20, 110])(
+    'can still be answered %i minutes later, from its message',
+    async (minutes) => {
+      const { a } = await start(`192.0.2.${100 + minutes / 10}`);
+      const b = a.buildingId!;
+      const open = async () =>
+        (
+          await fx.admin.query(
+            `SELECT id, status::text, plate_norm FROM access_request WHERE building_id = $1 AND status IN ('PENDING', 'ESCALATED')`,
+            [b],
+          )
+        ).rows as { id: string; status: string; plate_norm: string }[];
+      const [waiting] = await open();
+      // The messages are there from the start, to the people of the company that was asked.
+      const sent = (await demo.outbox(a.sessionId)).filter((m) =>
+        m.body?.includes(waiting!.plate_norm),
+      );
+      expect(new Set(sent.map((m) => m.channel))).toEqual(new Set(['INBOX', 'EMAIL', 'SMS']));
+
+      // The worker does what it would have done by then: tell the manager, and close what nobody may answer any more.
+      await escalateAndExpire(
+        worker,
+        'http://localhost:3000',
+        new Date(Date.now() + minutes * 60_000),
+      );
+      expect((await open()).map((r) => r.id)).toEqual([waiting!.id]);
+      const link = /\/r\/([\w-]+)/.exec(sent.find((m) => m.channel === 'EMAIL')!.body!)![1]!;
+      const requests = new RequestService(fx.db, 'http://localhost:3000');
+      expect(await requests.linkPage(link)).toBeTruthy();
+      expect(await requests.decideWithToken(link, true)).toBe('approved');
+    },
+  );
+});
+
 describe('role switching', () => {
   it('opens the company that was asked last, whichever it is (A1)', async () => {
     const { a } = await start('192.0.2.61');
@@ -404,7 +441,7 @@ describe('expiry', () => {
       `INSERT INTO notification (building_id, channel, template, recipient_address, body_rendered) VALUES ($1,'EMAIL','t','x@example.com','hello')`,
       [a.buildingId],
     );
-    expect((await demo.outbox(a.sessionId)).length).toBe(1);
+    expect((await demo.outbox(a.sessionId)).map((m) => m.body)).toContain('hello');
     await fx.admin.query(
       `UPDATE sandbox SET expires_at = now() - interval '1 minute' WHERE id = $1`,
       [sb.id],
