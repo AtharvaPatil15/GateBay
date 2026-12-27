@@ -38,6 +38,7 @@ export type {
   LoginRow,
   SessionRow,
   DeviceRow,
+  RevokedEvent,
   ApprovalTokenRow,
   ApprovalPage,
   PassPage,
@@ -47,6 +48,7 @@ export type {
 export {
   appendAudit,
   inviteUser,
+  registerSessionKey,
   revokeDevice,
   setUserStatus,
   dbErrorCode,
