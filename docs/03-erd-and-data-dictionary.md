@@ -189,7 +189,7 @@ One row per recipient per request. `token_hash` is a hash of 256 random bits; th
 | `app_worker` | Worker container only | Separate credentials. Cross-tenant by design (the only role with `BYPASSRLS`). Allowed to escalate and expire requests, delete retained data, delete sandboxes, and write audit rows. Cannot read password hashes |
 | `app_definer` | Owns the SECURITY DEFINER functions | Minimal rights needed by each function |
 | `audit_retention` | A scheduled job | The only role with `DELETE` on `audit_log`, and only for rows older than the retention period |
-| `support_ro` | Nobody | Kept empty on purpose: the platform page uses one checked function instead (ADR-025) |
+| `support_ro` | Nobody | Kept empty on purpose: the platform page uses one checked function instead (ADR-026) |
 
 `rate_limit` (hashed name, end of the window, count) belongs to no tenant. No role can read or change it; four functions can.
 

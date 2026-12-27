@@ -256,7 +256,7 @@ An independent review of the ten open gaps (known issues 12, 13, 15, 17, 21, 32,
 **Rejected.** A container registry: with one server it adds an account, a login and clean-up, and saves only the build. The cost is that the server builds the same commit again, so its image is not byte for byte the one CI tested. Undoing database changes automatically: it would lose what was written since the backup, so a person decides. Next.js standalone output: smaller, but the worker, migrations and tools use the same image and need their packages anyway.
 **Consequences.** Migrations must keep working with the version before them, or going back is not enough.
 
-## ADR-025 · Closing the open issues before going live (2026-12-27)
+## ADR-026 · Closing the open issues before going live (2026-12-27)
 
 **Context.** The known-issues list, an independent bug hunt (18 new defects) and an independent design review were worked through before the first public demo.
 **Decisions.**
