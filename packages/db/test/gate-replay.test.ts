@@ -53,15 +53,16 @@ interface Movement {
   basis?: string | null;
   flagged?: boolean;
   uncertain?: boolean;
+  device?: string;
 }
 async function commit(c: pg.PoolClient, m: Movement) {
   await c.query('SET LOCAL ROLE app_rw');
   const { rows } = await c.query(
-    `SELECT * FROM gate_commit($1,$2,$3,$4::gate_direction,$5,$6,$7,$8,$9,$10,$11)`,
+    `SELECT * FROM gate_commit($1,$2,$3,$4::gate_direction,$5,$6,$7,$8,$9,$10,$11,$12)`,
     [
       m.id ?? randomUUID(),
       ID.gateA,
-      ID.deviceA,
+      m.device ?? ID.deviceA,
       m.dir,
       m.plate,
       m.dir === 'OUT' ? 'EXIT' : (m.reason ?? 'UNKNOWN_FLAG'),
@@ -70,6 +71,7 @@ async function commit(c: pg.PoolClient, m: Movement) {
       m.basis ?? null,
       m.at,
       m.offline ?? true,
+      m.uncertain ?? false,
     ],
   );
   await c.query('RESET ROLE');
@@ -310,7 +312,7 @@ describe('an issue that resolves itself', () => {
     await scenario(async (c) => {
       const r = await commit(c, { plate: 'MH12RP0015', dir: 'OUT', at: ago(10) });
       await c.query('SET LOCAL ROLE app_rw');
-      await expect(c.query(`SELECT gate_close_paired($1)`, [r.out_event_id])).rejects.toThrow(
+      await expect(c.query(`SELECT gate_close_paired($1, true)`, [r.out_event_id])).rejects.toThrow(
         /permission denied/,
       );
     });
@@ -594,6 +596,95 @@ describe('a phone clock that is ahead', () => {
   });
 });
 
+describe('a time the phone cannot vouch for', () => {
+  const known = async (c: pg.PoolClient, plate: string) => ({
+    plate,
+    kind: 'VEHICLE' as const,
+    basis: await addVehicle(c, plate),
+    reason: 'REG_ACTIVE_OK',
+    uncertain: true,
+  });
+
+  it('is listed while it decides who is inside, and no longer when the car has left again', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0060');
+      const vin = await commit(c, { ...v, dir: 'IN', at: ago(60) });
+      expect(vin.out_status).toBe('accepted_flagged');
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+      // The exit of the same queue: the phone knows which came first, so the pair changes nothing for anybody.
+      const out = await commit(c, { ...v, dir: 'OUT', at: ago(30) });
+      expect(out.out_status).toBe('accepted');
+      expect(await issues(c, v.plate)).toEqual([]);
+      expect(await state(c)).toMatchObject({ inside: [], building: 0 });
+      // A third movement decides again.
+      await commit(c, { ...v, dir: 'IN', at: ago(10) });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+    });
+  });
+
+  it('is listed when it takes away a car another phone let in', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0061');
+      await commit(c, { ...v, dir: 'IN', at: ago(60), uncertain: false });
+      const out = await commit(c, { ...v, dir: 'OUT', at: ago(30) });
+      expect(out).toMatchObject({ out_status: 'accepted_flagged', out_flagged: true });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+    });
+  });
+
+  it('is not listed when it only fills a gap in the log', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0062');
+      await commit(c, { ...v, dir: 'OUT', at: ago(30), uncertain: false });
+      const late = await commit(c, { ...v, dir: 'IN', at: ago(60) });
+      expect(late).toMatchObject({ out_status: 'accepted', out_flagged: false });
+      expect(await issues(c, v.plate)).toEqual([]);
+    });
+  });
+
+  it('is listed when it has no partner, even far back', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0063');
+      await commit(c, { ...v, dir: 'OUT', at: ago(30), uncertain: false });
+      await commit(c, { ...v, dir: 'OUT', at: ago(60) });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG', 'OUT_WITHOUT_IN', 'OUT_WITHOUT_IN']);
+      await commit(c, { ...v, dir: 'IN', at: ago(45) });
+      // The pair is complete; the first exit still has nothing before it, and its time is still a guess.
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG', 'OUT_WITHOUT_IN']);
+    });
+  });
+
+  it('a movement seen online settles it; one from another phone that was offline does not', async () => {
+    await scenario(async (c) => {
+      const other = randomUUID();
+      await c.query(
+        `INSERT INTO guard_device (id, building_id, label, key_hmac) VALUES ($1,$2,'Second phone','key-second')`,
+        [other, ID.buildingA],
+      );
+      const a = await known(c, 'MH12RP0064');
+      const b = await known(c, 'MH12RP0065');
+      for (const v of [a, b]) await commit(c, { ...v, dir: 'IN', at: ago(60) });
+      const seen = { dir: 'OUT' as const, uncertain: false, device: other };
+      await commit(c, { ...a, ...seen, at: ago(20) });
+      await commit(c, { ...b, ...seen, at: new Date(), offline: false });
+      expect(await issues(c, a.plate)).toEqual(['CLOCK_WRONG']);
+      expect(await issues(c, b.plate)).toEqual([]);
+    });
+  });
+
+  it('says so once when the time is also in the future, and never for an online event', async () => {
+    await scenario(async (c) => {
+      const v = await known(c, 'MH12RP0066');
+      await commit(c, { ...v, dir: 'IN', at: ago(-60) });
+      expect(await issues(c, v.plate)).toEqual(['CLOCK_WRONG']);
+      const w = await known(c, 'MH12RP0067');
+      const r = await commit(c, { ...w, dir: 'IN', at: new Date(), offline: false });
+      expect(r.out_status).toBe('accepted');
+      expect(await issues(c, w.plate)).toEqual([]);
+    });
+  });
+});
+
 describe('sending the same event again', () => {
   it('lists one that is too old only once', async () => {
     await scenario(async (c) => {
@@ -709,6 +800,7 @@ describe('any order of arrival ends the same', () => {
               at: (offline && twin && rnd() < 0.15 ? twin.time : now) as unknown as Date,
               time: '',
               offline,
+              uncertain: rnd() < 0.3,
               ...(car.v
                 ? { kind: 'VEHICLE' as const, basis: car.v, reason: 'REG_ACTIVE_OK' }
                 : car.pass

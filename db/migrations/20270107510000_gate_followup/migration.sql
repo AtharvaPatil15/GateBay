@@ -4,7 +4,7 @@ GRANT CREATE ON SCHEMA public TO app_definer;
 
 -- 2. When an event arrives that completes a pair, the "no partner" issue of the event next to it has answered itself. It is
 -- closed by the system, with an audit row. Called by gate_commit only, after it logged p_event, under its building lock.
-CREATE FUNCTION gate_close_paired(p_event uuid) RETURNS void
+CREATE FUNCTION gate_close_paired(p_event uuid, p_online boolean) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
   e gate_event%ROWTYPE;
@@ -40,7 +40,12 @@ BEGIN
     FOR v_issue IN
       UPDATE gate_sync_issue SET resolved_at = now()
        WHERE building_id = x.building_id AND plate_norm = x.plate_norm AND resolved_at IS NULL
-         AND kind IN ('OUT_WITHOUT_IN', 'DUPLICATE_IN') AND detail->>'client_event_id' = x.client_event_id::text
+         AND detail->>'client_event_id' = x.client_event_id::text
+         AND (kind IN ('OUT_WITHOUT_IN', 'DUPLICATE_IN')
+              -- An uncertain time stops mattering once something certainly came after it: seen online, or sent by the same
+              -- phone, which sends in the order things happened.
+              OR (kind = 'CLOCK_WRONG' AND (detail->>'uncertain')::boolean AND (p_online OR device_id = e.device_id)
+                  AND (x.occurred_at, x.direction, x.client_event_id) < (e.occurred_at, e.direction, e.client_event_id)))
       RETURNING id
     LOOP
       INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id, detail)
@@ -49,14 +54,19 @@ BEGIN
     END LOOP;
   END LOOP;
 END $$;
-ALTER FUNCTION gate_close_paired(uuid) OWNER TO app_definer;
-REVOKE ALL ON FUNCTION gate_close_paired(uuid) FROM PUBLIC;
+ALTER FUNCTION gate_close_paired(uuid, boolean) OWNER TO app_definer;
+REVOKE ALL ON FUNCTION gate_close_paired(uuid, boolean) FROM PUBLIC;
 
 -- 1. An online event was stamped by the web process before it waited for the building, so two events could be logged in
 -- the other order than they were handled in, and the last movement in the log then disagreed with who is inside.
-CREATE OR REPLACE FUNCTION gate_commit(
+--
+-- 3. p_uncertain: the phone cannot say how wrong its clock was when it recorded this event (its page was reloaded since).
+-- The event keeps the time it has, but is flagged and listed when it matters: it decides who is inside, or has no partner.
+DROP FUNCTION gate_commit(uuid, uuid, uuid, gate_direction, text, text, boolean, text, uuid, timestamptz, boolean);
+CREATE FUNCTION gate_commit(
   p_client_event uuid, p_gate uuid, p_device uuid, p_direction gate_direction, p_plate text, p_reason text,
-  p_flagged boolean, p_basis_kind text, p_basis_id uuid, p_occurred_at timestamptz, p_offline boolean)
+  p_flagged boolean, p_basis_kind text, p_basis_id uuid, p_occurred_at timestamptz, p_offline boolean,
+  p_uncertain boolean DEFAULT false)
 RETURNS TABLE (out_status text, out_event_id uuid, out_flagged boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -89,10 +99,14 @@ DECLARE
   v_when timestamptz := now();
   v_slack interval := '5 minutes';
   v_clock boolean := false;
+  v_uncertain boolean := false;
   v_late boolean := false;
   v_unpaired boolean := false;
   v_was_inside boolean := false;
   v_prev gate_direction;
+  v_prev_id uuid;
+  v_prev_at timestamptz;
+  v_before gate_direction;
   v_prev_company uuid;
   v_prev_counted boolean;
   v_next gate_direction;
@@ -166,7 +180,8 @@ BEGIN
     v_clock := p_occurred_at > now() + interval '5 minutes';
     IF p_occurred_at <= clock_timestamp() THEN v_at := p_occurred_at; END IF;
     v_when := v_at;
-    SELECT e.direction, e.company_id, e.company_counted INTO v_prev, v_prev_company, v_prev_counted FROM gate_event e
+    SELECT e.direction, e.company_id, e.company_counted, e.client_event_id, e.occurred_at
+      INTO v_prev, v_prev_company, v_prev_counted, v_prev_id, v_prev_at FROM gate_event e
      WHERE e.building_id = app_building() AND e.plate_norm = p_plate AND e.result IN ('ALLOWED', 'ALLOWED_FLAGGED', 'AUTO_CLOSED')
        AND (e.occurred_at, e.direction, e.client_event_id) < (v_at, p_direction, p_client_event)
      ORDER BY e.occurred_at DESC, e.direction DESC, e.client_event_id DESC LIMIT 1;
@@ -198,6 +213,27 @@ BEGIN
   -- The limits describe the building now; they say nothing about a stay that is already over.
   v_full := NOT v_late AND b.total_bays > 0 AND v_total >= b.total_bays;
 
+  IF v_replay AND p_uncertain AND NOT v_clock THEN
+    v_uncertain := v_unpaired OR (NOT v_late AND (p_direction = 'IN' OR v_was_inside));
+    -- Unless it takes back what the same phone's uncertain event just before it did: a car that came and left while the
+    -- phone was offline leaves everybody as they were, whenever that was. gate_close_paired closes the first one's issue.
+    IF v_uncertain AND NOT v_unpaired AND EXISTS (
+         SELECT 1 FROM gate_sync_issue i
+          WHERE i.building_id = app_building() AND i.plate_norm = p_plate AND i.resolved_at IS NULL AND i.kind = 'CLOCK_WRONG'
+            AND (i.detail->>'uncertain')::boolean AND i.device_id = p_device AND i.detail->>'client_event_id' = v_prev_id::text) THEN
+      SELECT e.direction INTO v_before FROM gate_event e
+       WHERE e.building_id = app_building() AND e.plate_norm = p_plate AND e.result IN ('ALLOWED', 'ALLOWED_FLAGGED', 'AUTO_CLOSED')
+         AND (e.occurred_at, e.direction, e.client_event_id) < (v_prev_at, v_prev, v_prev_id)
+       ORDER BY e.occurred_at DESC, e.direction DESC, e.client_event_id DESC LIMIT 1;
+      v_uncertain := coalesce(v_before = v_prev, v_prev = 'OUT');
+    END IF;
+  END IF;
+  IF v_uncertain THEN
+    v_flagged := true;
+    INSERT INTO gate_sync_issue (building_id, device_id, kind, plate_norm, direction, occurred_at, detail)
+    VALUES (app_building(), p_device, 'CLOCK_WRONG', p_plate, p_direction, v_at,
+            jsonb_build_object('client_event_id', p_client_event, 'uncertain', true));
+  END IF;
   IF v_clock THEN
     v_flagged := true;
     INSERT INTO gate_sync_issue (building_id, device_id, kind, plate_norm, direction, occurred_at, detail)
@@ -222,7 +258,7 @@ BEGIN
             CASE WHEN v_flagged THEN 'ALLOWED_FLAGGED' ELSE 'ALLOWED' END::gate_result, 'EXIT', v_flagged,
             v_at, v_company, v_counted)
     RETURNING id INTO v_event;
-    PERFORM gate_close_paired(v_event);
+    PERFORM gate_close_paired(v_event, NOT v_replay);
     INSERT INTO audit_log (building_id, actor_kind, actor_id, action, subject_type, subject_id, detail)
     VALUES (app_building(), v_actor, coalesce(p_device, app_user()), 'gate.out', 'gate_event', v_event,
             jsonb_build_object('flagged', v_flagged, 'offline', v_replay, 'late', v_late));
@@ -326,7 +362,7 @@ BEGIN
           CASE WHEN v_flagged THEN 'ALLOWED_FLAGGED' ELSE 'ALLOWED' END::gate_result, v_reason, v_flagged,
           v_at, v_company, v_counted)
   RETURNING id INTO v_event;
-  PERFORM gate_close_paired(v_event);
+  PERFORM gate_close_paired(v_event, NOT v_replay);
 
   IF NOT v_late THEN
     INSERT INTO vehicle_inside (building_id, plate_norm, gate_event_id, company_id, company_counted, since)
@@ -356,5 +392,8 @@ EXCEPTION WHEN unique_violation THEN
   -- Another building already used this client event id, or two requests raced on the same plate.
   out_status := 'rejected_conflict'; out_event_id := NULL; out_flagged := NULL; RETURN NEXT;
 END $$;
+ALTER FUNCTION gate_commit(uuid, uuid, uuid, gate_direction, text, text, boolean, text, uuid, timestamptz, boolean, boolean) OWNER TO app_definer;
+REVOKE ALL ON FUNCTION gate_commit(uuid, uuid, uuid, gate_direction, text, text, boolean, text, uuid, timestamptz, boolean, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION gate_commit(uuid, uuid, uuid, gate_direction, text, text, boolean, text, uuid, timestamptz, boolean, boolean) TO app_rw;
 
 REVOKE CREATE ON SCHEMA public FROM app_definer;

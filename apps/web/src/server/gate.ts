@@ -16,10 +16,21 @@ const CLOCK_MAX_MS = 72 * 3600_000;
 /** How far a phone's times must be moved, from its own clock at sending. 0 when unknown, close enough or unbelievable. */
 export function clockShift(sentAt: unknown, now: Date): number {
   if (typeof sentAt !== 'string') return 0;
-  const shift = now.getTime() - Date.parse(sentAt);
+  return bounded(now.getTime() - Date.parse(sentAt));
+}
+function bounded(shift: number): number {
   const off = Math.abs(shift);
   return off > CLOCK_SLACK_MS && off <= CLOCK_MAX_MS ? shift : 0;
 }
+/** What an event says about the clock it was recorded with. Nonsense counts as absent: it must not cost the entry. */
+const clockInput = {
+  /** Measured by the phone for this event: the right time is `occurredAt` plus this. Takes the place of `sentAt`. */
+  clockShiftMs: z.number().optional().catch(undefined),
+  /** The phone cannot know (its page was reloaded in between). */
+  clockUncertain: z.boolean().optional().catch(undefined),
+};
+const shiftOf = (e: { clockShiftMs?: number | undefined }, fromSentAt: number): number =>
+  e.clockShiftMs === undefined ? fromSentAt : bounded(e.clockShiftMs);
 
 const uuid = z.string().uuid();
 const plateText = z.string().min(1).max(40);
@@ -77,6 +88,7 @@ const eventInput = z.object({
   occurredAt: z.coerce.date().optional(),
   requestId: uuid.optional(),
   passId: uuid.optional(),
+  ...clockInput,
 });
 export type EventInput = z.input<typeof eventInput>;
 
@@ -85,6 +97,7 @@ const refusalInput = z.object({
   gateId: uuid,
   plate: plateText,
   occurredAt: z.coerce.date().optional(),
+  ...clockInput,
 });
 
 type FactsJson = Omit<Facts, 'now' | 'request' | 'pass'> & {
@@ -217,7 +230,7 @@ export class GateService {
     if (!p.ok) return { clientEventId: e.clientEventId, status: 'invalid', flagged: false };
     // Only a replayed (offline) event carries the phone's time; an online entry happens now, whatever the phone clock says.
     const occurredAt =
-      offline && e.occurredAt ? new Date(e.occurredAt.getTime() + shiftMs) : this.now();
+      offline && e.occurredAt ? new Date(e.occurredAt.getTime() + shiftOf(e, shiftMs)) : this.now();
     // The very last date there is, moved a little further.
     if (Number.isNaN(occurredAt.getTime()))
       return { clientEventId: e.clientEventId, status: 'invalid', flagged: false };
@@ -314,6 +327,7 @@ export class GateService {
     auth: AuthContext,
     raw: z.input<typeof refusalInput>,
     replay = false,
+    sentAt?: unknown,
   ): Promise<EventResult> {
     requireGateUser(auth);
     const parsed = refusalInput.safeParse(raw);
@@ -329,23 +343,27 @@ export class GateService {
         e.gateId,
         p.plate,
         'TURNED_AWAY',
-        replay ? this.clampTime(e.occurredAt) : this.now(),
+        replay
+          ? this.clampTime(e.occurredAt, shiftOf(e, clockShift(sentAt, this.now())))
+          : this.now(),
       );
       return { clientEventId: e.clientEventId, status, flagged: false };
     });
   }
 
   /** A replayed refusal keeps the phone's time, but never later than now or earlier than the 72-hour window. */
-  private clampTime(t: Date | undefined): Date {
+  private clampTime(at: Date | undefined, shiftMs: number): Date {
     const now = this.now();
-    if (!t) return now;
+    const t = new Date(at ? at.getTime() + shiftMs : NaN);
+    if (Number.isNaN(t.getTime())) return now;
     const lo = new Date(now.getTime() - 72 * 3600_000);
     return t > now ? now : t < lo ? lo : t;
   }
 
   /**
    * Offline sync: events in the order the device made them. Each is its own transaction, so one bad event never blocks
-   * the rest. `sentAt` is the phone's clock when it sent them: every time in the batch is moved by how wrong it is.
+   * the rest. `sentAt` is the phone's clock when it sent them: every time in the batch is moved by how wrong it is,
+   * except for an event that brings its own correction.
    */
   async batch(auth: AuthContext, events: EventInput[], sentAt?: unknown): Promise<EventResult[]> {
     requireGateUser(auth);
@@ -490,7 +508,7 @@ export class GateService {
     const rows = await tx.$queryRaw<{ out_status: string; out_flagged: boolean | null }[]>`
       SELECT * FROM gate_commit(${e.clientEventId}::uuid, ${e.gateId}::uuid, ${auth.deviceId}::uuid,
         ${e.direction}::gate_direction, ${plate}, ${reason}, ${flagged}, ${basis?.kind ?? null}, ${basis?.id ?? null}::uuid,
-        ${occurredAt}::timestamptz, ${offline})`;
+        ${occurredAt}::timestamptz, ${offline}, ${offline && e.clockUncertain === true})`;
     const r = rows[0]!;
     return { status: r.out_status as EventStatus, flagged: r.out_flagged ?? false };
   }
