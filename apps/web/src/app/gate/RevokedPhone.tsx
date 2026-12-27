@@ -34,10 +34,9 @@ export function RevokedPhone(props: { csrf: string; owner: string }) {
       if (busy.current) return;
       busy.current = true;
       try {
-        // Someone else's entries are not this session's to give.
-        if ((await store.owner()) !== owner) return;
         await store.wipeCache();
-        const r = await store.handOver(send);
+        // Someone else's entries are not this session's to give: only this person's go.
+        const r = await store.handOver(send, owner);
         setEntries((e) => ({ handed: e.handed + r.handed, left: r.left }));
       } finally {
         busy.current = false;

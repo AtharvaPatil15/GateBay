@@ -19,7 +19,16 @@ export interface Req {
   id: string;
   plate: string;
   company: string;
-  status: 'PENDING' | 'ESCALATED' | 'APPROVED' | 'DECLINED' | 'EXPIRED' | 'CANCELLED' | 'REVOKED';
+  status:
+    | 'PENDING'
+    | 'ESCALATED'
+    | 'APPROVED'
+    | 'DECLINED'
+    | 'EXPIRED'
+    | 'CANCELLED'
+    | 'REVOKED'
+    /** Approved, but the time in which the vehicle may come in has passed. */
+    | 'RAN_OUT';
 }
 export const OPEN = ['PENDING', 'ESCALATED'];
 
@@ -27,7 +36,8 @@ export const OPEN = ['PENDING', 'ESCALATED'];
 export interface Msg {
   key: Key;
   vars?: Record<string, string | number>;
-  kind: 'ok' | 'err';
+  /** 'info' is neither: something to read that did not succeed or fail. */
+  kind: 'ok' | 'info' | 'err';
 }
 
 export const errKey = (code: string): Key => {
@@ -42,9 +52,12 @@ export const say =
   (k, v) =>
     t(lang, k, v);
 
-/** Records an entry, exit or turn-away of one plate. */
+/**
+ * Records an entry, exit or turn-away of one plate. Answers 'sent', 'saved' (waiting on this phone), or null when
+ * nothing was recorded.
+ */
 export type Act = (
   kind: 'IN' | 'OUT' | 'AWAY',
   plate: string,
   extra?: { requestId?: string; passId?: string },
-) => Promise<void>;
+) => Promise<'sent' | 'saved' | null>;

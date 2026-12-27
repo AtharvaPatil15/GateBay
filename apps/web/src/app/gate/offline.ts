@@ -14,10 +14,10 @@ const DB = 'gatebay-gate';
 const EVENTS = 'events';
 const KV = 'kv';
 
-export const MAX_AGE_MS = 72 * 3600 * 1000;
-
 export interface QueuedEvent {
   seq?: number;
+  /** Who recorded it, at which building. Only that person sends it. Missing on entries saved before this was kept. */
+  owner?: string;
   clientEventId: string;
   gateId: string;
   direction: 'IN' | 'OUT';
@@ -28,7 +28,16 @@ export interface QueuedEvent {
   passId?: string;
   /** The photo this plate was read from. */
   plateReadId?: string;
+  /** The page load that saved it, and `clockDiff` then. Added here; neither is sent. */
+  page?: string;
+  clockDiff?: number;
 }
+
+const PAGE = Math.random().toString(36).slice(2);
+/** The phone's clock minus the page's own steady one: it moves when the clock is set. */
+const clockDiff = () => Date.now() - (performance.timeOrigin + performance.now());
+/** The server, too, ignores a minute or less. */
+const CLOCK_SLACK_MS = 60_000;
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -62,21 +71,16 @@ async function run<T>(
   });
 }
 
-export const enqueue = (e: QueuedEvent) => run(EVENTS, 'readwrite', (s) => s.add(e));
+export const enqueue = (e: QueuedEvent) =>
+  run(EVENTS, 'readwrite', (s) => s.add({ ...e, page: PAGE, clockDiff: clockDiff() }));
 export const pending = () => run<QueuedEvent[]>(EVENTS, 'readonly', (s) => s.getAll());
 export const remove = (seq: number) => run(EVENTS, 'readwrite', (s) => s.delete(seq));
 
-/** Events too old to send are dropped locally and counted, so the guard is told rather than left waiting. */
-export async function dropExpired(now = Date.now()): Promise<number> {
-  const all = await pending();
-  let n = 0;
-  for (const e of all) {
-    if (now - Date.parse(e.occurredAt) > MAX_AGE_MS && e.seq !== undefined) {
-      await remove(e.seq);
-      n++;
-    }
-  }
-  return n;
+/** The entries of this person, in the order they were made, and how many of other people wait beside them. */
+export async function waiting(owner: string): Promise<{ mine: QueuedEvent[]; others: number }> {
+  const all = (await pending()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const mine = all.filter((e) => (e.owner ?? owner) === owner);
+  return { mine, others: all.length - mine.length };
 }
 
 export interface Rejected {
@@ -89,6 +93,8 @@ export interface SendResult {
   failed: boolean;
   /** The session ended: the guard must sign in again; the queue is kept. */
   signedOut: boolean;
+  /** This page is from an earlier sign-in: it has to be loaded again, and the queue is kept. */
+  stale?: true;
   /** Why the session ended, when it did. */
   why?: string;
   /** Events the server refused for good. They are removed from the queue and shown to the guard. */
@@ -117,8 +123,43 @@ async function ask(send: Send, path: string, body: unknown) {
   return { ok: res.ok, status: res.status, json };
 }
 
+let turn: Promise<unknown> = Promise.resolve();
+/** One sync at a time, across tabs where the browser can do that, so no entry is on its way twice at once. */
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks)
+    return navigator.locks.request('gatebay-sync', work) as Promise<T>;
+  const next = turn.then(work);
+  turn = next.catch(() => undefined);
+  return next;
+}
+
+export const flush = (send: Send, owner: string): Promise<SendResult> =>
+  oneAtATime(() => sendQueue(send, owner));
+
 /**
- * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
+ * What to say about the clock an entry was saved with, beyond `sentAt`, which corrects a clock that was as wrong then
+ * as now. `ahead` is our server's time minus the phone's.
+ */
+async function clockOf(
+  e: { page?: string | undefined; clockDiff?: number | undefined },
+  ahead: () => Promise<number>,
+) {
+  // Another page load has another steady clock: nothing to compare with.
+  if (e.page !== PAGE) return { clockUncertain: true };
+  const moved = clockDiff() - e.clockDiff!;
+  if (Math.abs(moved) <= CLOCK_SLACK_MS) return {};
+  const shift = Math.round((await ahead()) + moved);
+  // The clock was right when the entry was saved, and was set wrong afterwards.
+  if (Math.abs(shift) <= CLOCK_SLACK_MS) return { clockShiftMs: 0 };
+  // In many browsers the steady clock stops while the phone sleeps, which looks the same as a clock set forward. Only
+  // a move back is certainly the clock.
+  if (moved > 0) return {};
+  return Number.isNaN(shift) ? { clockUncertain: true } : { clockShiftMs: shift };
+}
+
+/**
+ * Sends the queue in order, however old: the phone's clock may be wrong, so the server alone says what is too old, and
+ * lists it for the manager. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
  * retry after a lost answer is safe. Each event's own result is read: an event the server refuses for good is taken
  * out of the queue and reported, so one bad event never blocks the ones behind it. A 401 or 403 stops the run and
  * keeps everything. Turn-aways go one by one.
@@ -126,29 +167,41 @@ async function ask(send: Send, path: string, body: unknown) {
  * An entry is only ever removed on our own server's word: a JSON answer to it, or a JSON error with a code. Anything
  * else (a busy proxy, a Wi-Fi sign-in page, an answer that was cut short) keeps the queue for the next try.
  */
-export async function flush(send: Send): Promise<SendResult> {
-  const all = (await pending()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+async function sendQueue(send: Send, owner: string): Promise<SendResult> {
+  const all = (await waiting(owner)).mine;
   const out: SendResult = { sent: 0, failed: false, signedOut: false, rejected: [] };
   const post = async (path: string, body: unknown) => {
     const r = await ask(send, path, body);
+    // Signed in again since this page was loaded: the session is fine, the page is not.
+    if (r.status === 403 && r.json.error?.code === 'csrf') throw new Error('stale');
     if (r.status === 401 || r.status === 403) {
       out.why = lostCode(r.json.error!.code as string);
       throw new Error('auth');
     }
     return r;
   };
+  // Asked for only when an entry needs it, and then once: the Date header of any answer of our server.
+  let asked: Promise<number> | undefined;
+  const ahead = () =>
+    (asked ??= send('/api/health', { method: 'GET' }).then(
+      (res) => Date.parse(res.headers.get('date') ?? '') - Date.now(),
+    ));
+  const sentAt = () => new Date(Date.now()).toISOString();
   try {
     // Entries before this position are sent one at a time, to find the one that made the server refuse a whole batch.
     let singleUntil = 0;
     for (let i = 0; i < all.length;) {
       const e = all[i]!;
       if (e.kind === 'refusal') {
+        const { clockShiftMs } = await clockOf(e, ahead);
         const r = await post('/api/gate/refusals', {
           clientEventId: e.clientEventId,
           gateId: e.gateId,
           plate: e.plate,
           occurredAt: e.occurredAt,
           replay: true,
+          sentAt: sentAt(),
+          ...(clockShiftMs === undefined ? {} : { clockShiftMs }),
           ...(e.plateReadId ? { plateReadId: e.plateReadId } : {}),
         });
         await remove(e.seq!);
@@ -162,9 +215,13 @@ export async function flush(send: Send): Promise<SendResult> {
       const max = i < singleUntil ? 1 : BATCH;
       while (i < all.length && all[i]!.kind === 'event' && chunk.length < max)
         chunk.push(all[i++]!);
-      const r = await post('/api/gate/batch', {
-        events: chunk.map(({ seq: _s, kind: _k, ...rest }) => rest),
-      });
+      const events = await Promise.all(
+        chunk.map(async ({ seq: _s, kind: _k, owner: _o, page, clockDiff, ...rest }) => ({
+          ...rest,
+          ...(await clockOf({ page, clockDiff }, ahead)),
+        })),
+      );
+      const r = await post('/api/gate/batch', { sentAt: sentAt(), events });
       if (!r.ok && chunk.length > 1) {
         singleUntil = i;
         i = start;
@@ -184,7 +241,9 @@ export async function flush(send: Send): Promise<SendResult> {
       if (out.failed) break;
     }
   } catch (e) {
-    if ((e as Error).message === 'auth') out.signedOut = true;
+    const why = (e as Error).message;
+    if (why === 'auth') out.signedOut = true;
+    else if (why === 'stale') out.stale = true;
     else out.failed = true;
   }
   return out;
@@ -194,17 +253,27 @@ export async function flush(send: Send): Promise<SendResult> {
  * The device was revoked: the server takes nothing more from this phone, except the entries it still holds, which go to
  * the manager to look at (PRD FR-3). An entry leaves the phone only when the server says it has it.
  */
-export async function handOver(send: Send): Promise<{ handed: number; left: number }> {
-  const all = await pending();
+export const handOver = (send: Send, owner: string) => oneAtATime(() => handOverQueue(send, owner));
+
+async function handOverQueue(send: Send, owner: string): Promise<{ handed: number; left: number }> {
+  // Oldest first, because that is what the server keeps of a batch it has no room for.
+  const all = (await waiting(owner)).mine.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   let handed = 0;
   let size = BATCH;
   try {
     for (let i = 0; i < all.length;) {
       const chunk = all.slice(i, i + size);
-      const r = await ask(send, '/api/gate/revoked', { events: chunk });
+      const r = await ask(send, '/api/gate/revoked', {
+        events: chunk.map(({ owner: _o, page: _p, clockDiff: _d, ...rest }) => rest),
+      });
       if (r.ok) {
         for (const e of chunk) await remove(e.seq!);
         handed += chunk.length;
+      } else if (r.json.error?.code === 'revoked_full' && chunk.length > 1) {
+        // The server may have kept a part, and does not say which. A repeat is recognised there, so smaller batches
+        // find out, and the guard is told the right number.
+        size = Math.ceil(chunk.length / 2);
+        continue;
       } else if (r.status !== 400) {
         break; // the limit of this device is reached, or this browser lost its key: the rest would fare no better
       } else if (chunk.length > 1) {
@@ -219,17 +288,28 @@ export async function handOver(send: Send): Promise<{ handed: number; left: numb
   return { handed, left: all.length - handed };
 }
 
-/** The queue belongs to one person at one building; anyone else signing in on this phone starts clean. */
+/**
+ * Marks the phone for the person signed in on it. When that changes, the saved plate list and its key go. Unsent entries
+ * stay, each with its owner, so that nobody else can send or remove them.
+ */
 export async function claim(owner: string): Promise<void> {
   const db = await open();
-  // One transaction, so two callers at once cannot both find another owner and wipe what the first one just saved.
+  // One transaction, so two callers at once cannot both find another owner and remove what the first one just saved.
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([EVENTS, KV], 'readwrite');
     const kv = tx.objectStore(KV);
     const current = kv.get('owner');
     current.onsuccess = () => {
-      if (current.result === owner) return;
-      tx.objectStore(EVENTS).clear();
+      const before = current.result as string | undefined;
+      if (before === owner) return;
+      if (before !== undefined) {
+        const events = tx.objectStore(EVENTS);
+        const all = events.getAll();
+        all.onsuccess = () => {
+          for (const e of all.result as QueuedEvent[])
+            if (!e.owner) events.put({ ...e, owner: before });
+        };
+      }
       kv.delete('key');
       kv.delete('plates');
       kv.put(owner, 'owner');
@@ -244,9 +324,6 @@ export async function claim(owner: string): Promise<void> {
     };
   });
 }
-
-/** Whose entries and key these are, without changing it. */
-export const owner = () => run<string | undefined>(KV, 'readonly', (s) => s.get('owner'));
 
 // ---------------------------------------------------------------- the key that signs this phone's calls
 
@@ -307,8 +384,8 @@ export async function loadCache(): Promise<Map<string, string> | null> {
 }
 
 /**
- * Sign-out and revocation: the list and its key go, so nothing readable stays behind. Unsent events stay for the same
- * person's next sign-in; the owner mark keeps anyone else from sending them.
+ * Sign-out and revocation: the list and its key go, so nothing readable stays behind. Unsent events stay for their
+ * owner's next sign-in.
  */
 export async function wipeCache(): Promise<void> {
   await run(KV, 'readwrite', (s) => s.delete('key'));

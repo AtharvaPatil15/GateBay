@@ -6,13 +6,24 @@ import { PassForm } from './PassForm';
 import { RequestCard } from './RequestCard';
 import { ResultCard } from './ResultCard';
 import { RevokedPhone } from './RevokedPhone';
-import { answer, call, shrink, whenSessionLost, type PhotoRead } from './api';
+import { showPlate } from '../_ui/format';
+import { answer, call, isRefusal, shrink, whenSessionLost, whenStale, type PhotoRead } from './api';
 import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
 import type { PassEntry } from './qr';
 import { makeSend } from './send';
-import { errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
-import { useOpenRequest } from './useOpenRequest';
+import {
+  OPEN,
+  errKey,
+  say,
+  type Act,
+  type Gate,
+  type Inside,
+  type Msg,
+  type Req,
+  type Shown,
+} from './types';
+import { useRequests } from './useRequests';
 import { offlineLook, type Lookup } from './view';
 
 const LAST_SYNC_MS = 60_000;
@@ -31,7 +42,6 @@ export function GateApp(props: {
   companies: { id: string; name: string }[];
   /** The counter as the server saw it when it made the page, so the first screen is already right. */
   start: { inside: number; bays: number };
-  logout: (f: FormData) => Promise<void>;
   /** Demo only: the synthetic photos offered in place of a camera. */
   samples?: { file: string; known: boolean }[];
 }) {
@@ -54,6 +64,8 @@ export function GateApp(props: {
   const [count, setCount] = useState(props.start);
   const [online, setOnline] = useState(true);
   const [queued, setQueued] = useState(0);
+  /** Unsent entries of other people on this phone. */
+  const [others, setOthers] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg | null>(null);
   const acting = useRef(false);
@@ -62,44 +74,77 @@ export function GateApp(props: {
   // Photos of checked plates, by plate, until the car goes in, out or away: a company may take a while to answer.
   const photos = useRef(new Map<string, string>());
   const [samplesOpen, setSamplesOpen] = useState(false);
-  const [req, setReq] = useOpenRequest(send);
-  const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
+  const [reqs, setReqs, refreshRequest] = useRequests(send, setOnline);
+  const [askCompany, setAskCompany] = useState('');
   const [purpose, setPurpose] = useState('');
   const [passCode, setPassCode] = useState('');
   /** The token of a scanned pass that waits for the plate. */
   const [passToken, setPassToken] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [revoked, setRevoked] = useState(false);
+  /** Someone signed in again in this browser since the page was loaded: nothing from it is taken any more. */
+  const [stale, setStale] = useState(false);
   const cache = useRef<Map<string, string> | null>(null);
   const L = say(lang);
   const demo = (props.samples?.length ?? 0) > 0;
+  // The answer sits above the form. After an action it is scrolled into view, clear of the keyboard.
+  const answerRef = useRef<HTMLDivElement>(null);
+  const [answered, setAnswered] = useState(0);
+  const reveal = () => setAnswered((n) => n + 1);
+  useEffect(() => {
+    if (answered > 0) answerRef.current?.scrollIntoView({ block: 'start' });
+  }, [answered]);
+  const unfocus = () => (document.activeElement as HTMLElement | null)?.blur();
 
-  const refreshQueue = useCallback(async () => setQueued((await store.pending()).length), []);
+  const refreshQueue = useCallback(async () => {
+    const w = await store.waiting(owner);
+    setQueued(w.mine.length);
+    setOthers(w.others);
+  }, [owner]);
 
   /** Whether a vehicle is inside once the events still waiting on this phone are counted (known issue 25). */
   async function insideWithQueue(norm: string): Promise<boolean> {
     let now = inside.some((v) => v.plate === norm);
-    const waiting = (await store.pending())
-      .filter((e) => e.kind === 'event' && e.plate.toUpperCase().replace(/[^A-Z0-9]/g, '') === norm)
-      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
-    for (const e of waiting) now = e.direction === 'IN';
+    for (const e of (await store.waiting(owner)).mine)
+      if (e.kind === 'event' && plateKey(e.plate) === norm) now = e.direction === 'IN';
     return now;
   }
 
   /** The server no longer accepts this session: the saved plate list and saved request go now (PRD FR-13). Unsent events stay. */
-  const dropSavedData = useCallback(async (why?: string) => {
-    await store.wipeCache();
-    cache.current = null;
-    localStorage.removeItem('gb-req');
-    setInside([]);
-    if (why === 'device_revoked') setRevoked(true);
-    setMsg({ key: why === 'key_lost' ? 'err_key_lost' : 'err_unauthenticated', kind: 'err' });
+  const dropSavedData = useCallback(
+    async (why?: string) => {
+      await store.wipeCache();
+      cache.current = null;
+      localStorage.removeItem('gb-req');
+      setReqs([]);
+      setInside([]);
+      if (why === 'device_revoked') setRevoked(true);
+      setMsg({ key: why === 'key_lost' ? 'err_key_lost' : 'err_unauthenticated', kind: 'err' });
+    },
+    [setReqs],
+  );
+
+  /** A call failed: our server's refusal is put into words, and anything else means there is no connection. */
+  const failed = useCallback((err: unknown) => {
+    if (isRefusal(err)) {
+      const code = (err as Error).message;
+      // A stale page has its own notice.
+      if (code !== 'csrf') setMsg({ key: errKey(code), kind: 'err' });
+      return;
+    }
+    setOnline(false);
+    setMsg({ key: 'noConnection', kind: 'err' });
   }, []);
 
   useEffect(() => {
+    setStale(false); // a new token means the server has just made this page anew
     whenSessionLost((why) => void dropSavedData(why));
-    return () => whenSessionLost(null);
-  }, [dropSavedData]);
+    whenStale(() => setStale(true));
+    return () => {
+      whenSessionLost(null);
+      whenStale(null);
+    };
+  }, [csrf, dropSavedData]);
 
   const refreshInside = useCallback(async () => {
     try {
@@ -111,28 +156,29 @@ export function GateApp(props: {
       setCount({ inside: b.inside, bays: b.totalBays });
       setOnline(true);
     } catch (e) {
-      // A 401 was already handled in call(); only a real network or server failure means offline.
-      if ((e as { status?: number }).status !== 401) setOnline(false);
+      // A refusal is the server answering: a 401 was already handled in call().
+      if (!isRefusal(e)) setOnline(false);
     }
   }, [send]);
 
   const sync = useCallback(async () => {
-    const dropped = await store.dropExpired();
-    const r = await store.flush(send);
+    const r = await store.flush(send, owner);
     await refreshQueue();
+    if (r.stale) return setStale(true);
     if (r.signedOut) {
       // Signed out elsewhere, expired, or the device was revoked. Unsent events stay for the same person's next sign-in.
       await dropSavedData(r.why);
       return;
     }
-    const lost = dropped + r.rejected.length;
+    const lost = r.rejected.length;
     if (lost > 0) {
       const plates = r.rejected.map((x) => x.plate).join(', ');
       setMsg({ key: 'lostEvents', vars: { n: lost, plates }, kind: 'err' });
     } else if (!r.failed && r.sent > 0) setMsg({ key: 'synced', kind: 'ok' });
-    if (r.sent > 0) void refreshInside();
-    setOnline(!r.failed);
-  }, [send, refreshInside, refreshQueue, dropSavedData]);
+    // Only the server's own answer takes the "no connection" notice down, never the phone thinking it is back.
+    if (r.failed) setOnline(false);
+    else await refreshInside();
+  }, [send, owner, refreshInside, refreshQueue, dropSavedData]);
 
   // The language and gate remembered on this phone.
   useEffect(() => {
@@ -160,7 +206,7 @@ export function GateApp(props: {
       await store.claim(owner);
       cache.current = await store.loadCache();
       await refreshQueue();
-      await refreshInside();
+      await sync();
       try {
         const c = await call<{ plates: { plate: string; company: string }[] }>(
           send,
@@ -171,7 +217,6 @@ export function GateApp(props: {
       } catch {
         /* keep the older saved list */
       }
-      await sync();
     })();
     const iv = setInterval(() => void sync(), LAST_SYNC_MS);
     const up = () => void sync();
@@ -194,10 +239,15 @@ export function GateApp(props: {
 
   async function check(e: React.FormEvent) {
     e.preventDefault();
+    unfocus();
     setMsg(null);
     setShown(null);
+    setAskCompany('');
     const p = plate.trim();
-    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    if (!p) {
+      reveal();
+      return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    }
     if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
@@ -206,11 +256,13 @@ export function GateApp(props: {
         gateId,
         ...(photoId ? { plateReadId: photoId } : {}),
       });
-      setShown({ look, offline: false });
       setOnline(true);
+      // A company is being asked about this car already: its card is the answer, and a second request would not help.
+      const open = reqs.some((r) => OPEN.includes(r.status) && r.plate === look.plate);
+      if (open && look.outcome === 'ASK') return setMsg({ key: 'alreadyAsked', kind: 'info' });
+      setShown({ look, offline: false });
     } catch (err) {
-      if ((err as { api?: boolean }).api)
-        setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      if (isRefusal(err)) failed(err);
       else {
         // No network: the saved list is a hint, and the guard decides. The plate is checked by the same rules as on
         // the server, so a letter the server would refuse is never silently dropped here.
@@ -231,6 +283,7 @@ export function GateApp(props: {
     } finally {
       setPhotoId(null);
       setBusy(false);
+      reveal();
     }
   }
 
@@ -248,13 +301,7 @@ export function GateApp(props: {
       } catch {
         throw new Error('image_unreadable');
       }
-      const res = await send('/api/plates/read', {
-        method: 'POST',
-        type: 'image/jpeg',
-        body,
-      }).catch(() => {
-        throw Object.assign(new Error('network'), { api: true });
-      });
+      const res = await send('/api/plates/read', { method: 'POST', type: 'image/jpeg', body });
       const r = await answer<PhotoRead>(res);
       const top = r.candidates[0];
       // Also when nothing was read: the photo is stored, and belongs to the plate the guard types.
@@ -266,13 +313,21 @@ export function GateApp(props: {
           vars: { pct: String(Math.round(top.confidence * 100)) },
           kind: 'ok',
         });
-      } else setMsg({ key: r.status === 'none' ? 'photoNone' : 'photoDown', kind: 'ok' });
+      } else setMsg({ key: r.status === 'none' ? 'photoNone' : 'photoDown', kind: 'info' });
     } catch (err) {
       const code = (err as Error).message;
-      setMsg({ key: errKey(code), kind: 'err' });
+      // The photo could not be opened on the phone: that says nothing about the connection.
+      const local = code === 'image_unreadable';
+      if (local) setMsg({ key: errKey(code), kind: 'err' });
+      else if (isRefusal(err)) failed(err);
+      else {
+        setOnline(false);
+        setMsg({ key: 'err_network', kind: 'err' });
+      }
     } finally {
       if (fileInput.current) fileInput.current.value = '';
       setBusy(false);
+      reveal();
     }
   }
 
@@ -281,12 +336,13 @@ export function GateApp(props: {
     kind: 'IN' | 'OUT' | 'AWAY',
     plateText: string,
     extra: { requestId?: string; passId?: string } = {},
-  ) {
-    if (acting.current) return;
+  ): ReturnType<Act> {
+    if (acting.current) return null;
     acting.current = true;
     setBusy(true);
     setMsg(null);
     const id = crypto.randomUUID();
+    let how: 'sent' | 'saved' = 'sent';
     const at = new Date().toISOString();
     const photo = photos.current.get(plateKey(plateText));
     const base = {
@@ -311,36 +367,38 @@ export function GateApp(props: {
           r.status !== 'duplicate'
         ) {
           setMsg({ key: errKey(r.status), kind: 'err' });
+          reveal();
           acting.current = false;
           setBusy(false);
-          return;
+          return null;
         }
       }
       setMsg({
         key: kind === 'IN' ? 'recordedIn' : kind === 'OUT' ? 'recordedOut' : 'recordedAway',
+        vars: { plate: showPlate(plateKey(plateText)) },
         kind: 'ok',
       });
       setOnline(true);
       void refreshInside();
     } catch (err) {
-      if ((err as { api?: boolean }).api) {
-        setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      if (isRefusal(err)) {
+        failed(err);
+        reveal();
         acting.current = false;
         setBusy(false);
-        return;
+        return null;
       }
       // A second tap on the same direction would queue a duplicate that the server records as a sync issue.
-      const norm = plateText.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const norm = plateKey(plateText);
       // Only a true duplicate is skipped: the newest event already waiting on this phone for the plate goes the same way.
       // The cached inside list is never used to drop an event, because it can be out of date.
-      const newest = (await store.pending())
-        .filter(
-          (e) => e.kind === 'event' && e.plate.toUpperCase().replace(/[^A-Z0-9]/g, '') === norm,
-        )
-        .sort((x, y) => y.occurredAt.localeCompare(x.occurredAt))[0];
+      const newest = (await store.waiting(owner)).mine
+        .filter((e) => e.kind === 'event' && plateKey(e.plate) === norm)
+        .at(-1);
       const already = kind !== 'AWAY' && newest?.direction === kind;
       if (!already)
         await store.enqueue({
+          owner,
           ...base,
           ...extra,
           direction: kind === 'OUT' ? 'OUT' : 'IN',
@@ -348,15 +406,17 @@ export function GateApp(props: {
         });
       await refreshQueue();
       setOnline(false);
-      setMsg({ key: 'offlineSaved', kind: 'ok' });
+      setMsg({ key: 'offlineSaved', kind: 'info' });
+      how = 'saved';
     }
     photos.current.delete(plateKey(plateText));
     setShown(null);
-    // Only the request this action belongs to is finished; another plate's open request stays on screen.
-    setReq((cur) => (cur && extra.requestId === cur.id ? null : cur));
+    // This car is dealt with, wherever the button was pressed. The cards of other cars stay.
+    setReqs((cur) => cur.filter((r) => plateKey(r.plate) !== plateKey(plateText)));
     setPlate('');
     acting.current = false;
     setBusy(false);
+    return how;
   }
 
   /** Asks the visited company. From here the guard waits for the answer, which arrives by polling. */
@@ -370,33 +430,31 @@ export function GateApp(props: {
         companyId: askCompany,
         purpose,
       });
-      setReq({
+      const req: Req = {
         id: r.id,
         plate: look.plate,
         company: companies.find((c) => c.id === askCompany)?.name ?? '',
         status: 'PENDING',
-      });
+      };
+      setReqs((cur) => [...cur.filter((x) => x.plate !== req.plate), req]);
       setShown(null);
       setPurpose('');
     } catch (err) {
-      setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      failed(err);
     }
     setBusy(false);
   }
 
-  async function cancelRequest() {
-    if (!req) return;
+  async function cancelRequest(id: string) {
     setBusy(true);
     try {
-      const r = await call<{ cancelled: boolean }>(send, `/api/requests/${req.id}/cancel`, {});
-      if (r.cancelled) setReq({ ...req, status: 'CANCELLED' });
-      else {
-        // Someone answered a moment earlier: show what really happened.
-        const cur = await call<{ status: Req['status'] }>(send, `/api/requests/${req.id}`);
-        setReq({ ...req, status: cur.status });
-      }
+      const r = await call<{ cancelled: boolean }>(send, `/api/requests/${id}/cancel`, {});
+      if (r.cancelled)
+        setReqs((cur) => cur.map((x) => (x.id === id ? { ...x, status: 'CANCELLED' } : x)));
+      // Someone answered a moment earlier: show what really happened.
+      else await refreshRequest(id);
     } catch (err) {
-      setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      failed(err);
     }
     setBusy(false);
   }
@@ -405,10 +463,15 @@ export function GateApp(props: {
   async function checkPass(
     pass: PassEntry = passToken ? { token: passToken } : { code: passCode },
   ) {
+    unfocus();
     setMsg(null);
     setShown(null);
+    setAskCompany('');
     const p = plate.trim();
-    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    if (!p) {
+      reveal();
+      return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    }
     if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
@@ -423,15 +486,16 @@ export function GateApp(props: {
       setPhotoId(null);
     } catch (err) {
       const c = (err as Error).message;
-      if (!(err as { api?: boolean }).api) {
+      if (!isRefusal(err)) {
         setOnline(false);
         setMsg({ key: 'offlinePass', kind: 'err' });
-      } else {
-        if (c === 'pass_not_found') setPassToken(null);
-        setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
-      }
+      } else if (c === 'pass_not_found') {
+        setPassToken(null);
+        setMsg({ key: 'passNotFound', kind: 'err' });
+      } else failed(err);
     }
     setBusy(false);
+    reveal();
   }
 
   /**
@@ -461,18 +525,55 @@ export function GateApp(props: {
       setPassCode('');
     } else setPassCode(pass.code);
     if (plate.trim()) void checkPass(pass);
-    else setMsg({ key: 'scanNeedPlate', kind: 'ok' });
+    else {
+      setMsg({ key: 'scanNeedPlate', kind: 'info' });
+      reveal();
+    }
   }
 
-  const logoutForm = useRef<HTMLFormElement>(null);
-  const wiped = useRef(false);
+  /** Why sign-out waits: entries that are not sent, or no answer from the server. `n` is the number of entries. */
+  const [leaving, setLeaving] = useState<{ why: 'unsent' | 'offline'; n: number } | null>(null);
 
-  async function leave() {
+  /**
+   * Waiting entries get one more try first. The phone is wiped only once the server has confirmed the sign-out: without
+   * a connection the guard stays signed in, with the saved list still there to work with.
+   */
+  async function signOut(anyway = false) {
+    setBusy(true);
+    setMsg(null);
+    await sync();
+    const n = (await store.waiting(owner)).mine.length;
+    if (n > 0 && !anyway && navigator.onLine) {
+      setLeaving({ why: 'unsent', n });
+      return setBusy(false);
+    }
+    try {
+      await call(send, '/api/gate/signout', {});
+    } catch (e) {
+      const { status, message } = e as { status?: number; message: string };
+      // "You are not signed in" confirms it as well. A revoked phone shows its own screen instead.
+      if (status !== 401 || message === 'device_revoked') {
+        if (isRefusal(e)) failed(e);
+        else {
+          setOnline(false);
+          setLeaving({ why: 'offline', n });
+        }
+        return setBusy(false);
+      }
+    }
     // Nothing readable stays on the phone after sign-out.
     await store.wipeCache();
     localStorage.removeItem('gb-req');
     if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+    location.assign('/login');
   }
+
+  /** The same from a result or request card: the confirmation is brought into view. */
+  const actOnCard: Act = async (...args) => {
+    const how = await act(...args);
+    reveal();
+    return how;
+  };
 
   if (revoked) return <RevokedPhone csrf={csrf} owner={owner} />;
 
@@ -495,27 +596,25 @@ export function GateApp(props: {
               </option>
             ))}
           </select>
-          <form
-            ref={logoutForm}
-            action={props.logout}
-            onSubmit={(e) => {
-              if (wiped.current) return;
-              // Clear the phone first, then send the form, so the redirect cannot cut the wipe short.
-              e.preventDefault();
-              void leave().then(() => {
-                wiped.current = true;
-                logoutForm.current?.requestSubmit();
-              });
-            }}
+          <button
+            type="button"
+            className="btn quiet"
+            disabled={busy}
+            onClick={() => void signOut()}
           >
-            <input type="hidden" name="csrf" value={csrf} />
-            <button type="submit" className="btn quiet">
-              {L('signOut')}
-            </button>
-          </form>
+            {L('signOut')}
+          </button>
         </div>
       </header>
 
+      {stale ? (
+        <div className="gbanner gstale" role="alert">
+          {L('stale')}
+          <button type="button" className="btn primary big wide" onClick={() => location.reload()}>
+            {L('reload')}
+          </button>
+        </div>
+      ) : null}
       {!online ? (
         <div className="gbanner" role="status">
           {L('offlineBanner')}
@@ -526,14 +625,76 @@ export function GateApp(props: {
           {L('notSynced', { n: queued })}
         </div>
       ) : null}
+      {others > 0 ? (
+        <div className="gbanner" role="status">
+          {L('othersWaiting', { n: others })}
+        </div>
+      ) : null}
 
-      <section className="gcount" aria-live="polite">
-        <span className="gv">{count.inside}</span>
-        <span className="gc">
-          {L('inside')}
-          {count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
-        </span>
-      </section>
+      {leaving ? (
+        <section className="gresult ask gleave" aria-live="assertive">
+          <div className="gh">{L('signOut')}</div>
+          {leaving.why === 'offline' ? <p className="gwhy">{L('leaveOffline')}</p> : null}
+          {leaving.n > 0 ? <p className="gwhy">{L('leaveUnsent', { n: leaving.n })}</p> : null}
+          <div className="grow">
+            <button
+              type="button"
+              className="btn big"
+              disabled={busy}
+              onClick={() => void signOut(leaving.why === 'unsent')}
+            >
+              {L(leaving.why === 'unsent' ? 'signOutAnyway' : 'tryAgain')}
+            </button>
+            <button type="button" className="btn primary big" onClick={() => setLeaving(null)}>
+              {L('staySignedIn')}
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      <div className="gout" ref={answerRef}>
+        {msg ? (
+          <p className={`gmsg ${msg.kind}`} role={msg.kind === 'err' ? 'alert' : 'status'}>
+            {L(msg.key, msg.vars)}
+          </p>
+        ) : null}
+
+        {shown ? (
+          <ResultCard
+            shown={shown}
+            lang={lang}
+            timeZone={props.timeZone}
+            busy={busy}
+            companies={companies}
+            demo={demo}
+            askCompany={askCompany}
+            setAskCompany={setAskCompany}
+            purpose={purpose}
+            setPurpose={setPurpose}
+            act={actOnCard}
+            ask={(look) => void askCompanyNow(look)}
+            done={() => {
+              setShown(null);
+              setPlate('');
+            }}
+          />
+        ) : null}
+
+        {reqs
+          // A car just checked is answered by its result, which is newer than the card.
+          .filter((r) => !shown || plateKey(r.plate) !== plateKey(shown.look.plate))
+          .map((r) => (
+            <RequestCard
+              key={r.id}
+              req={r}
+              lang={lang}
+              busy={busy}
+              act={actOnCard}
+              cancel={() => void cancelRequest(r.id)}
+              close={() => setReqs((cur) => cur.filter((x) => x.id !== r.id))}
+            />
+          ))}
+      </div>
 
       <form className="gform" onSubmit={check}>
         <label className="glabel" htmlFor="gate-pick">
@@ -634,6 +795,7 @@ export function GateApp(props: {
                   disabled={busy || !online}
                   aria-label={`Sample photo ${i + 1}`}
                   onClick={async () => {
+                    setSamplesOpen(false);
                     const b = await (await fetch(`/demo-plates/${x.file}`)).blob();
                     void readPhoto(new File([b], x.file, { type: 'image/jpeg' }), true);
                   }}
@@ -653,43 +815,6 @@ export function GateApp(props: {
         ) : null}
       </form>
 
-      {msg ? (
-        <p className={`gmsg ${msg.kind}`} role={msg.kind === 'err' ? 'alert' : 'status'}>
-          {L(msg.key, msg.vars)}
-        </p>
-      ) : null}
-
-      {shown ? (
-        <ResultCard
-          shown={shown}
-          lang={lang}
-          timeZone={props.timeZone}
-          busy={busy}
-          companies={companies}
-          demo={demo}
-          askCompany={askCompany}
-          setAskCompany={setAskCompany}
-          purpose={purpose}
-          setPurpose={setPurpose}
-          act={act}
-          ask={(look) => void askCompanyNow(look)}
-          done={() => {
-            setShown(null);
-            setPlate('');
-          }}
-        />
-      ) : null}
-
-      {req ? (
-        <RequestCard
-          req={req}
-          lang={lang}
-          busy={busy}
-          act={act}
-          cancel={() => void cancelRequest()}
-        />
-      ) : null}
-
       <PassForm
         lang={lang}
         busy={busy}
@@ -706,7 +831,10 @@ export function GateApp(props: {
         found={passFound}
         closeScan={(why) => {
           setScanning(false);
-          if (why) setMsg({ key: why, kind: 'err' });
+          if (why) {
+            setMsg({ key: why, kind: 'err' });
+            reveal();
+          }
         }}
       />
 
@@ -716,6 +844,7 @@ export function GateApp(props: {
         busy={busy}
         inside={inside}
         count={count.inside}
+        bays={count.bays}
         refresh={() => void refreshInside()}
         act={act}
       />

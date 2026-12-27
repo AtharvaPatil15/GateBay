@@ -74,6 +74,7 @@ test('the approval and visitor pass pages are accessible', async ({ page, browse
   const plate = 'MH01AY' + String(Math.floor(1000 + Math.random() * 9000));
   await page.fill('#gate-plate', plate);
   await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await page.selectOption('#ask-company', { index: 1 });
   await page.selectOption('#ask-purpose', 'Delivery');
   await page.getByRole('button', { name: 'Ask the company' }).click();
   await expect(page.getByText(/waiting/i).first()).toBeVisible();

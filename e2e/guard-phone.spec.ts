@@ -129,7 +129,10 @@ test('a browser that lost its key asks for a new sign-in, and the waiting entry 
   await expect(page.locator('.gmsg.err')).toContainText('Sign out and sign in again');
   await expect(page.locator('.gbanner.warn')).toContainText('1 not synced');
 
+  // Its entry cannot be sent from this sign-in, so sign-out says that it stays.
   await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.locator('.gleave')).toContainText('not sent yet');
+  await page.getByRole('button', { name: 'Sign out anyway' }).click();
   await page.waitForURL(/\/login/);
   await signIn(page, key);
   await expect(page.locator('.gbanner.warn')).toHaveCount(0);

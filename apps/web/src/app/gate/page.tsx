@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation';
 import { services } from '../../server/container';
 import { currentAuth, requireAuth, revokedPhone } from '../../server/session';
-import { logoutAction } from '../actions';
 import { DemoBar } from '../demo/DemoBar';
 import { GateApp } from './GateApp';
 import { RevokedPhone } from './RevokedPhone';
@@ -33,7 +32,6 @@ export default async function GatePage() {
         gates={board.gates}
         start={{ inside: board.inside, bays: board.totalBays }}
         companies={board.companies}
-        logout={logoutAction}
         samples={auth.sandbox ? services().demo.samplePhotos() : []}
       />
     </>
