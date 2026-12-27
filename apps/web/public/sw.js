@@ -28,6 +28,8 @@ async function keepGate() {
   const cache = await caches.open(CACHE);
   // Script and style tags, and the paths inside the page's own data. A backslash ends a path quoted in a script.
   const named = new Set((await res.clone().text()).match(/\/_next\/static\/[^"'\\\s<>()]+/g));
+  // A page that names none of our files is not the guard page: a Wi-Fi sign-in page answers 200 as well.
+  if (named.size === 0) return;
   const wanted = new Set([...named].map((p) => new URL(p, location.origin).href));
   for (const url of [...wanted]) {
     let file = await cache.match(url);
@@ -52,13 +54,20 @@ self.addEventListener('message', (e) => {
   if (e.data === 'keep-gate') e.waitUntil(keepGate().catch(() => undefined));
 });
 
-/** The page from the server, or the kept one when there is no answer in time. With nothing kept, it goes on waiting. */
+/**
+ * The page from the server, or the kept one when there is no answer in time or the answer is that something is broken
+ * (a proxy's 502 is no more use than no network). With nothing kept, it goes on waiting.
+ */
 async function openGate(req) {
   const fresh = fetch(req);
   const kept = await caches.match('/gate');
   if (!kept) return fresh;
   const late = new Promise((ok) => setTimeout(() => ok(kept), PATIENCE_MS));
-  return Promise.race([fresh.catch(() => kept), late]);
+  const answered = fresh.then(
+    (res) => (res.status >= 500 ? kept : res),
+    () => kept,
+  );
+  return Promise.race([answered, late]);
 }
 
 self.addEventListener('fetch', (e) => {
