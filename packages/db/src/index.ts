@@ -50,6 +50,7 @@ export {
   revokeDevice,
   setUserStatus,
   dbErrorCode,
+  dbErrorConstraint,
   type AuditEntry,
 } from './context-calls';
 

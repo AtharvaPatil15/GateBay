@@ -75,3 +75,11 @@ export function dbErrorCode(err: unknown): string | undefined {
   const m = e?.message?.match(/\b(23505|42501|23503|23514|P0001)\b/);
   return m?.[1];
 }
+
+/** The unique index or constraint a database error names, if it names one. */
+export function dbErrorConstraint(err: unknown): string | undefined {
+  const e = err as {
+    meta?: { driverAdapterError?: { cause?: { constraint?: { index?: string } } } };
+  };
+  return e?.meta?.driverAdapterError?.cause?.constraint?.index;
+}

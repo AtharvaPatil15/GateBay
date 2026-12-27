@@ -1,4 +1,11 @@
-import { queueRequestMessages, type Db, type Recipient, type Tx } from '@gatebay/db';
+import {
+  dbErrorCode,
+  dbErrorConstraint,
+  queueRequestMessages,
+  type Db,
+  type Recipient,
+  type Tx,
+} from '@gatebay/db';
 import {
   AppError,
   conflict,
@@ -80,12 +87,7 @@ export class RequestService {
     } catch (e) {
       // Two guards asking for the same plate and company at the same instant: the open-request unique index lets one
       // through and stops the other. The loser is not an error, it is a duplicate of the winner's request.
-      if (
-        !/23505|access_request_open_key|duplicate key/i.test(
-          `${e}${JSON.stringify((e as { meta?: unknown })?.meta ?? '')}`,
-        )
-      )
-        throw e;
+      if (dbErrorCode(e) !== '23505' || dbErrorConstraint(e) !== 'access_request_open_key') throw e;
       const open = await this.db.withContext(toTenant(auth), (tx) =>
         tx.access_request.findFirst({
           where: {

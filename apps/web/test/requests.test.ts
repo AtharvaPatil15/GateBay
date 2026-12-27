@@ -386,6 +386,35 @@ describe('limits and races (known issues 26, 33, 34, 48 to 53)', () => {
     expect([a.status, b.status].sort()).toEqual(['created', 'duplicate']);
   });
 
+  it('only that race is called a duplicate; any other failure stays a failure', async () => {
+    const p = plate();
+    const first = await requests.create(guard, { plate: p, companyId: ID.companyA1 });
+    const failingOnce = (error: unknown) => {
+      let calls = 0;
+      const db = {
+        ...f.db,
+        withContext: (...a: Parameters<typeof f.db.withContext>) =>
+          calls++ === 0 ? Promise.reject(error) : f.db.withContext(...a),
+      } as typeof f.db;
+      return new RequestService(db, 'http://localhost:3000').create(guard, {
+        plate: p,
+        companyId: ID.companyA1,
+      });
+    };
+    const unique = (index: string) => ({
+      code: 'P2010',
+      meta: { driverAdapterError: { cause: { originalCode: '23505', constraint: { index } } } },
+    });
+    expect(await failingOnce(unique('access_request_open_key'))).toMatchObject({
+      status: 'duplicate',
+      id: first.id,
+    });
+    const other = unique('approval_token_token_hash_key');
+    await expect(failingOnce(other)).rejects.toBe(other);
+    const lost = new Error('connection lost after 23505 ms');
+    await expect(failingOnce(lost)).rejects.toBe(lost);
+  });
+
   it('wrong pass codes are limited to ten in five minutes per person', async () => {
     const fresh = new PassService(f.db, f.config.APP_SECRET, 'http://localhost:3000');
     for (let i = 0; i < 10; i++) expect(await fresh.resolve(guard, { code: '999999' })).toBeNull();
