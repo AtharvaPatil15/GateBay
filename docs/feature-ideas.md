@@ -52,6 +52,6 @@ Ideas only: nothing here is built. Ordered by how much they help compared with t
 
 ## What I would do
 
-Start with **1, 4 and 10**. The first removes the most waiting, and the other two are small and easy to show in a demo. For a portfolio, **3** is the best one to talk about in an interview: it touches security, phones and timing.
+Start with **1, 4 and 10**. The first removes the most waiting, and the other two are small and easy to show in a demo. **3** is also worth doing early: it touches security, phones and timing.
 
 Before any of these: watch three people use the demo. What they stumble on matters more than this list.

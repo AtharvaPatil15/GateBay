@@ -18,7 +18,6 @@ GateBay (working name) is a gate and parking access system for office buildings 
 | 08 | Roadmap | Stages, deliverables, done-when tests |
 | 09 | Portfolio and deployment | Hosting, demo mode, README and case-study outline |
 | 10 | Decision log | One record per decision (ADR-001 to ADR-012) |
-| 11 | Review log | Independent review findings and what was changed |
 
 ## Conventions
 
