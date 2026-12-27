@@ -412,10 +412,11 @@ describe('password reset', () => {
 describe('one-time codes', () => {
   async function challenge(c: pg.PoolClient, hash: string, expires = inFuture): Promise<string> {
     const id = randomUUID();
-    await c.query(
-      `INSERT INTO otp_challenge (id, user_id, code_hash, expires_at) VALUES ($1,$2,$3,${expires})`,
-      [id, ID.mgrA, hash],
-    );
+    const r = await c.query(`SELECT code_step_open($1,'not-a-real-hash',$2,${expires}) AS ok`, [
+      id,
+      hash,
+    ]);
+    expect(r.rows[0].ok).toBe(true);
     return id;
   }
   const attempt = async (c: pg.PoolClient, id: string, hash: string) =>
@@ -428,7 +429,11 @@ describe('one-time codes', () => {
     await inContext(app, { userId: ID.mgrA }, async (c) => {
       const id = await challenge(c, 'good');
       expect((await attempt(c, id, 'bad')).out_outcome).toBe('bad_code');
-      expect(await attempt(c, id, 'good')).toEqual({ out_user_id: ID.mgrA, out_outcome: 'ok' });
+      expect(await attempt(c, id, 'good')).toEqual({
+        out_user_id: ID.mgrA,
+        out_outcome: 'ok',
+        out_password_hash: 'not-a-real-hash',
+      });
       expect((await attempt(c, id, 'good')).out_outcome).toBe('closed');
 
       const id2 = await challenge(c, 'good');

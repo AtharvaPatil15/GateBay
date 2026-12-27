@@ -4,6 +4,8 @@ import {
   changeMembership,
   dbErrorCode,
   inviteUser,
+  openCodeStep,
+  openSession,
   revokeDevice,
   setUserStatus,
   type Db,
@@ -172,6 +174,11 @@ export class AuthService {
       await this.auditAuth(user, 'auth.login_failed', { reason: 'bad_password' });
       return bad();
     }
+    // The password was right, but a reset, or somebody disabling the person, came in between.
+    const changed = async (): Promise<never> => {
+      await this.auditAuth(user, 'auth.login_failed', { reason: 'account_changed' });
+      return bad();
+    };
 
     const roles = user.memberships.map((m) => m.role);
     // The second step follows the person's current roles, not a stored flag, so a role change cannot skip it.
@@ -213,17 +220,16 @@ export class AuthService {
         throw new AppError('too_many_attempts', 429);
       const challengeId = randomUUID();
       const code = newOtpCode();
-      await this.d.db.withContext({ userId: user.id }, (tx) =>
-        tx.otp_challenge.create({
-          data: {
-            id: challengeId,
-            user_id: user.id,
-            code_hash: this.codeHash(challengeId, code),
-            expires_at: this.plus(OTP_MINUTES * 60_000),
-          },
-          select: { id: true },
+      const { passwordHash } = user;
+      const open = await this.d.db.withContext({ userId: user.id }, (tx) =>
+        openCodeStep(tx, {
+          id: challengeId,
+          passwordHash,
+          codeHash: this.codeHash(challengeId, code),
+          expiresAt: this.plus(OTP_MINUTES * 60_000),
         }),
       );
+      if (!open) return changed();
       // Waited for, unlike a reset message: only somebody with the right password gets here, and has to know if it failed.
       await this.d.mailer.send({
         to: email,
@@ -236,9 +242,11 @@ export class AuthService {
         challengeId: device ? `${challengeId}.${this.challengeMark(challengeId)}` : challengeId,
       };
     }
+    const session = await this.startSession(user, deviceId, deviceBuilding, false);
+    if (!session) return changed();
     await succeeded();
     return {
-      ...(await this.startSession(user, deviceId, deviceBuilding, false)),
+      ...session,
       knownDevice: this.known.add(input.knownDevice, email, user.passwordHash, this.now()),
     };
   }
@@ -266,21 +274,28 @@ export class AuthService {
     }
     const email = await this.emailOfId(r.userId);
     const user = await this.d.db.anonymous.authLookupUser(email);
-    if (!user || !user.passwordHash || user.status !== 'ACTIVE')
+    if (!user || !r.passwordHash || user.status !== 'ACTIVE')
       throw new AppError('invalid_code', 401);
     await this.d.db.limits.refund(...uses);
+    // With the password this code step was opened with, not the one of the lookup: a reset may have come in between.
+    // Someone who became a guard meanwhile signs in again, on a tablet.
+    const session = user.memberships.some((m) => PRIVILEGED.has(m.role))
+      ? await this.startSession({ ...user, passwordHash: r.passwordHash }, null, null, true)
+      : null;
+    if (!session) throw new AppError('code_expired', 401);
     return {
-      ...(await this.startSession(user, null, null, true)),
-      knownDevice: this.known.add(input.knownDevice, email, user.passwordHash, this.now()),
+      ...session,
+      knownDevice: this.known.add(input.knownDevice, email, r.passwordHash, this.now()),
     };
   }
 
+  /** Null when the account changed after `user` was looked up: nothing was opened then. */
   private async startSession(
     user: LoginRow,
     deviceId: string | null,
     deviceBuilding: string | null,
     mfaPassed: boolean,
-  ): Promise<NewSession> {
+  ): Promise<NewSession | null> {
     const sorted = [...user.memberships].sort((a, b) => (RANK[a.role] ?? 9) - (RANK[b.role] ?? 9));
     const active = deviceBuilding ?? sorted.find((m) => m.building_id)?.building_id ?? null;
     const role = (sorted.find((m) => m.building_id === active)?.role ?? sorted[0]?.role) as
@@ -289,7 +304,7 @@ export class AuthService {
     const token = newToken();
     const expiresAt = this.plus(SESSION_HOURS * 3_600_000);
     const company = sorted.find((m) => m.building_id === active)?.company_id ?? undefined;
-    await this.d.db.withContext(
+    const opened = await this.d.db.withContext(
       {
         userId: user.id,
         ...(active ? { buildingId: active } : {}),
@@ -297,17 +312,16 @@ export class AuthService {
         role,
       },
       async (tx) => {
-        await tx.session.create({
-          data: {
-            user_id: user.id,
-            device_id: deviceId,
-            active_building_id: active,
-            token_hash: hashToken(token),
-            mfa_passed: mfaPassed,
-            expires_at: expiresAt,
-          },
-          select: { id: true },
+        const ok = await openSession(tx, {
+          passwordHash: user.passwordHash,
+          role,
+          buildingId: active,
+          deviceId,
+          mfaPassed,
+          tokenHash: hashToken(token),
+          expiresAt,
         });
+        if (!ok) return false;
         await appendAudit(tx, {
           actorKind: deviceId ? 'DEVICE' : 'USER',
           actorId: user.id,
@@ -317,9 +331,10 @@ export class AuthService {
           subjectId: user.id,
           detail: { device: deviceId !== null },
         });
+        return true;
       },
     );
-    return { step: 'done', token, expiresAt, role };
+    return opened ? { step: 'done', token, expiresAt, role } : null;
   }
 
   // ---------------------------------------------------------------- the session cookie
@@ -381,6 +396,7 @@ export class AuthService {
     const user = await this.d.db.anonymous.authLookupUser(email);
     if (!user || !user.isSandbox || user.status !== 'ACTIVE') throw forbidden('forbidden');
     const r = await this.startSession(user, deviceId, deviceId ? buildingId : null, false);
+    if (!r) throw forbidden('forbidden');
     return { token: r.token, expiresAt: r.expiresAt, role: r.role };
   }
 

@@ -52,6 +52,38 @@ export async function setUserStatus(
   return rows[0]!.ok;
 }
 
+/**
+ * Opens a session for the person in the context, if the password hash that was checked is still theirs and they are
+ * still active, with this role, on a tablet that is not revoked. False when any of that changed since.
+ */
+export async function openSession(
+  tx: Tx,
+  a: {
+    passwordHash: string | null;
+    role: string;
+    buildingId: string | null;
+    deviceId: string | null;
+    mfaPassed: boolean;
+    tokenHash: string;
+    expiresAt: Date;
+  },
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ ok: boolean }[]>`
+    SELECT session_open(${a.passwordHash}, ${a.role}::membership_role, ${a.buildingId}::uuid, ${a.deviceId}::uuid,
+                        ${a.mfaPassed}, ${a.tokenHash}, ${a.expiresAt}::timestamptz) AS ok`;
+  return rows[0]!.ok;
+}
+
+/** Opens a code step for the person in the context, under the same condition as `openSession`. */
+export async function openCodeStep(
+  tx: Tx,
+  a: { id: string; passwordHash: string; codeHash: string; expiresAt: Date },
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ ok: boolean }[]>`
+    SELECT code_step_open(${a.id}::uuid, ${a.passwordHash}, ${a.codeHash}, ${a.expiresAt}::timestamptz) AS ok`;
+  return rows[0]!.ok;
+}
+
 type EditableRole = 'company_admin' | 'guard';
 /** Changes one membership from what the caller saw to something else. 'stale' means it was changed in between. */
 export async function changeMembership(

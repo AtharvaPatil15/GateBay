@@ -51,6 +51,8 @@ export {
   appendAudit,
   changeMembership,
   inviteUser,
+  openCodeStep,
+  openSession,
   revokeDevice,
   setUserStatus,
   dbErrorCode,
