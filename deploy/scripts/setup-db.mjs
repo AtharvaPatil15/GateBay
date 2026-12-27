@@ -33,8 +33,12 @@ const statements = readFileSync(new URL('../../db/init/01-roles.sql', import.met
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL_ADMIN });
 await client.connect();
 try {
+  // On a managed database the owner is not a superuser: without this it may create a role but not act for it.
+  await client.query("SET createrole_self_grant = 'set, inherit'");
   await client.query('BEGIN');
   const logins = [];
+  // The file names the development database; a managed one often has a name of its own.
+  const here = (await client.query('SELECT quote_ident(current_database()) AS name')).rows[0].name;
   for (let sql of statements) {
     if (!KNOWN.test(sql))
       fail(`01-roles.sql has a statement this script does not know: ${sql.slice(0, 40)}`);
@@ -42,10 +46,15 @@ try {
     if (role) {
       const [, name, options] = role;
       if (/(^|\s)LOGIN\b/i.test(options)) logins.push(name);
-      const found = await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [name]);
-      if (found.rowCount) sql = sql.replace(/^CREATE/i, 'ALTER'); // same options, applied to the existing role
+      const found = await client.query('SELECT rolsuper FROM pg_roles WHERE rolname = $1', [name]);
+      if (found.rowCount) {
+        // Same options, applied to the existing role. Only a superuser may write NOSUPERUSER there, even when it
+        // changes nothing, so it is checked instead of set.
+        if (found.rows[0].rolsuper) fail(`role ${name} is a superuser; remove that by hand first`);
+        sql = sql.replace(/^CREATE/i, 'ALTER').replace(/\s+NOSUPERUSER\b/i, '');
+      }
     }
-    await client.query(sql);
+    await client.query(sql.replace(/\bON DATABASE gatebay\b/i, () => `ON DATABASE ${here}`));
   }
   for (const name of logins) {
     const env = PASSWORD_ENV[name];

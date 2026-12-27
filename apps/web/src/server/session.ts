@@ -1,6 +1,8 @@
 import 'server-only';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import type { KnownDeviceCookie } from './auth/known-device';
+import type { Client } from './auth/service';
 import type { AuthContext, Role } from './auth/types';
 import { services } from './container';
 
@@ -9,6 +11,8 @@ import { services } from './container';
 const PREFIX = process.env.NODE_ENV === 'production' ? '__Host-' : '';
 export const SESSION_COOKIE = `${PREFIX}gb_session`;
 export const CHALLENGE_COOKIE = `${PREFIX}gb_challenge`;
+/** Only changes which sign-in limit is counted (auth/known-device.ts). Signing out leaves it. */
+export const KNOWN_DEVICE_COOKIE = `${PREFIX}gb_known`;
 
 export async function setSessionCookie(token: string, expiresAt: Date): Promise<void> {
   const c = await cookies();
@@ -19,6 +23,24 @@ export async function setSessionCookie(token: string, expiresAt: Date): Promise<
     path: '/',
     expires: expiresAt,
   });
+}
+
+export async function setKnownDeviceCookie(k: KnownDeviceCookie): Promise<void> {
+  const c = await cookies();
+  c.set(KNOWN_DEVICE_COOKIE, k.value, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    expires: k.expiresAt,
+  });
+}
+
+/** What the sign-in service wants to know about the browser. */
+export async function signInClient(): Promise<Client> {
+  const ip = await clientIp();
+  const knownDevice = (await cookies()).get(KNOWN_DEVICE_COOKIE)?.value;
+  return { ...(ip ? { ip } : {}), ...(knownDevice ? { knownDevice } : {}) };
 }
 
 /** The signed-in person, or null. */

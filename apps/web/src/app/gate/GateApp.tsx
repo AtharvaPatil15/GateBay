@@ -13,6 +13,7 @@ import { useOpenRequest } from './useOpenRequest';
 import { offlineLook, type Lookup } from './view';
 
 const LAST_SYNC_MS = 60_000;
+const plateKey = (p: string) => p.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export function GateApp(props: {
   csrf: string;
@@ -49,6 +50,8 @@ export function GateApp(props: {
   const acting = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [photoId, setPhotoId] = useState<string | null>(null);
+  // Photos of checked plates, by plate, until the car goes in, out or away: a company may take a while to answer.
+  const photos = useRef(new Map<string, string>());
   const [samplesOpen, setSamplesOpen] = useState(false);
   const [req, setReq] = useOpenRequest(csrf);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
@@ -168,6 +171,7 @@ export function GateApp(props: {
     setShown(null);
     const p = plate.trim();
     if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
       const look = await call<Lookup>(csrf, '/api/gate/lookup', {
@@ -208,6 +212,7 @@ export function GateApp(props: {
     if (!file) return;
     setMsg(null);
     setShown(null);
+    setPhotoId(null); // if this one fails, the last car's photo must not go with the next plate
     setBusy(true);
     try {
       let body: Blob;
@@ -228,7 +233,8 @@ export function GateApp(props: {
       if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
       const r = json as PhotoRead;
       const top = r.candidates[0];
-      setPhotoId(r.status === 'ok' ? r.plateReadId : null);
+      // Also when nothing was read: the photo is stored, and belongs to the plate the guard types.
+      setPhotoId(r.plateReadId);
       if (r.status === 'ok' && top) {
         setPlate(top.text);
         setMsg({
@@ -258,7 +264,14 @@ export function GateApp(props: {
     setMsg(null);
     const id = crypto.randomUUID();
     const at = new Date().toISOString();
-    const base = { clientEventId: id, gateId, plate: plateText, occurredAt: at };
+    const photo = photos.current.get(plateKey(plateText));
+    const base = {
+      clientEventId: id,
+      gateId,
+      plate: plateText,
+      occurredAt: at,
+      ...(photo ? { plateReadId: photo } : {}),
+    };
     try {
       if (!navigator.onLine) throw new TypeError('offline');
       if (kind === 'AWAY') await call(csrf, '/api/gate/refusals', base);
@@ -313,6 +326,7 @@ export function GateApp(props: {
       setOnline(false);
       setMsg({ key: 'offlineSaved', kind: 'ok' });
     }
+    photos.current.delete(plateKey(plateText));
     setShown(null);
     // Only the request this action belongs to is finished; another plate's open request stays on screen.
     setReq((cur) => (cur && extra.requestId === cur.id ? null : cur));
@@ -369,6 +383,7 @@ export function GateApp(props: {
     setShown(null);
     const p = plate.trim();
     if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
       const r = await call<{ passId: string; look: Lookup }>(csrf, '/api/gate/pass-check', {
@@ -378,6 +393,7 @@ export function GateApp(props: {
       });
       setShown({ look: r.look, offline: false, passId: r.passId });
       setPassCode('');
+      setPhotoId(null);
     } catch (err) {
       const c = (err as Error).message;
       if (!(err as { api?: boolean }).api) {
@@ -497,9 +513,6 @@ export function GateApp(props: {
           onBlur={() => setPlateLeft(true)}
           aria-describedby="gate-plate-hint"
         />
-        <p id="gate-plate-hint" className={plateOdd ? 'ghint' : 'ghint empty'} role="status">
-          {plateOdd ? L('plateOdd') : ''}
-        </p>
         <div className="grow">
           <button type="submit" className="btn primary big" disabled={busy || !gateId}>
             {busy ? L('loading') : L('check')}
@@ -517,6 +530,10 @@ export function GateApp(props: {
             {L('clear')}
           </button>
         </div>
+        {/* Below the buttons: it appears as the field is left, and must not move Check away from a finger on its way. */}
+        <p id="gate-plate-hint" className={plateOdd ? 'ghint' : 'ghint empty'} role="status">
+          {plateOdd ? L('plateOdd') : ''}
+        </p>
         <input
           ref={fileInput}
           type="file"

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@gatebay/shared';
+import { AuthService } from '../src/server/auth/service';
 import { errorText } from '../src/server/messages';
 import { ID, PASSWORD, setup, signIn, type Fixture } from './helpers';
 
@@ -186,6 +187,27 @@ describe('guard devices', () => {
 
     const adminCtx = await signIn(f, 'admin.a2@example.com');
     await rejects(f.auth.registerDevice(adminCtx.ctx, 'nope'), 'forbidden');
+  });
+
+  it('a phone registered before APP_SECRET changed still signs in while the old secret is listed', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const { key, deviceId } = await f.auth.registerDevice(mgr.ctx, 'Phone from before');
+    const after = (previous: string[]) =>
+      new AuthService({
+        db: f.db,
+        mailer: f.mailer,
+        config: { ...f.config, APP_SECRET: 'n'.repeat(40), APP_SECRET_PREVIOUS: previous },
+      });
+    const input = { email: 'guard.a@example.com', password: PASSWORD, deviceKey: key };
+    await rejects(after([]).login(input), 'invalid_credentials');
+    const auth = after(['o'.repeat(40), f.config.APP_SECRET]);
+    await rejects(auth.login({ ...input, deviceKey: `${key}x` }), 'invalid_credentials');
+    const r = await auth.login(input);
+    if (r.step !== 'done') throw new Error('expected a session');
+    expect((await auth.authenticate(r.token))?.deviceId).toBe(deviceId);
+    // Revoked stays revoked, whichever secret recognises the phone.
+    await f.auth.revokeDevice(mgr.ctx, deviceId);
+    await rejects(auth.login(input), 'invalid_credentials');
   });
 
   it('revoking a device ends its sessions and blocks new sign-ins; a guard of another building cannot use it', async () => {

@@ -78,7 +78,7 @@ const EXPECT: Record<string, Partial<Record<CtxName, string[]>>> = {
     adminA1: ['adminA1'],
     adminA2: ['adminA2'],
     mgrB: ['mgrB'],
-    pa: ['mgrA', 'guardA', 'adminA1', 'adminA2', 'mgrB', 'pa'],
+    pa: ['pa'],
   },
   membership: {
     mgrA: ['mgrA', 'guardA', 'adminA1', 'adminA2'],
@@ -86,7 +86,7 @@ const EXPECT: Record<string, Partial<Record<CtxName, string[]>>> = {
     adminA1: ['adminA1'],
     adminA2: ['adminA2'],
     mgrB: ['mgrB'],
-    pa: ['mgrA', 'guardA', 'adminA1', 'adminA2', 'mgrB', 'pa'],
+    pa: ['pa'],
   },
   guard_device: { mgrA: ['A'], mgrB: ['B'] },
   session: {
@@ -105,7 +105,7 @@ const EXPECT: Record<string, Partial<Record<CtxName, string[]>>> = {
     mgrB: ['mgrB'],
     pa: ['pa'],
   },
-  auth_token: { mgrA: ['A'], mgrB: ['B'], pa: ['A', 'B'] },
+  auth_token: { mgrA: ['A'], mgrB: ['B'] },
   vehicle: {
     mgrA: ['A1', 'A2'],
     guardA: ['A1', 'A2'],
@@ -249,11 +249,13 @@ describe('the matrix covers every tenant table', () => {
          AND relname NOT LIKE '\\_prisma%' ORDER BY relname`,
     );
     // worker_heartbeat holds one row of no tenant data (see its own test in roles-and-audit.test.ts).
-    // demo_invite_use (hashes of owner invitations and a count) and demo_control (the pause switch) hold no tenant data;
-    // only app_definer can touch them.
+    // demo_invite_use (hashes of owner invitations and a count), demo_control (the pause switch) and rate_limit (keyed
+    // hashes and a count) hold no tenant data; only app_definer can touch them.
     const tables = rows
       .map((r) => r.relname)
-      .filter((t) => !['worker_heartbeat', 'demo_invite_use', 'demo_control'].includes(t));
+      .filter(
+        (t) => !['worker_heartbeat', 'demo_invite_use', 'demo_control', 'rate_limit'].includes(t),
+      );
     expect(Object.keys(EXPECT).sort()).toEqual(tables.sort());
   });
 

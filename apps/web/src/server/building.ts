@@ -423,8 +423,17 @@ export class BuildingService {
       const rows = await this.query(tx, filter, cursor, LOG_PAGE + 1);
       const page = rows.slice(0, LOG_PAGE);
       const last = page.at(-1);
+      // Which of these have a photo a manager can open. Nobody else is shown photos.
+      const photos =
+        auth.role === 'building_manager'
+          ? await tx.plate_read.findMany({
+              where: { gate_event_id: { in: page.map((r) => r.id) }, image_key: { not: null } },
+              select: { gate_event_id: true },
+            })
+          : [];
+      const withPhoto = new Set(photos.map((p) => p.gate_event_id));
       return {
-        rows: page,
+        rows: page.map((r) => ({ ...r, photo: withPhoto.has(r.id) })),
         next: rows.length > LOG_PAGE && last ? encodeCursor(last.at, last.id) : null,
       };
     });
