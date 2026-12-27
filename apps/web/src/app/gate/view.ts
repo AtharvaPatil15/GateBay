@@ -79,7 +79,8 @@ function inZone(
   timeZone: string,
   parts: Intl.DateTimeFormatOptions,
 ): string {
-  const locale = lang === 'en' ? 'en-IN' : `${lang}-IN`;
+  // Latin digits in every language: plates and counts are written with them, and Marathi would switch to Devanagari.
+  const locale = `${lang}-IN-u-nu-latn`;
   const format = (zone: string) =>
     new Date(at).toLocaleString(locale, { ...parts, timeZone: zone });
   try {

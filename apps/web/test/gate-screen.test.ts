@@ -113,6 +113,10 @@ describe('times in the building time zone (AC-ALL-8)', () => {
     expect(clock(at, 'en', 'America/New_York')).toMatch(/^0?3:00/);
   });
 
+  it('writes the time with Latin digits in every language', () => {
+    for (const lang of LANGS) expect(clock(at, lang, 'Asia/Kolkata')).toMatch(/0?1:30/);
+  });
+
   it('falls back to India for a zone it does not know', () => {
     expect(clock(at, 'en', 'Not/AZone')).toBe(clock(at, 'en', 'Asia/Kolkata'));
   });
