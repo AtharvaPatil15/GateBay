@@ -73,6 +73,8 @@ const en = {
   offlineBanner:
     'No connection. The blocklist and approvals cannot be checked. Entries are saved on this phone and sent when it is back.',
   notSynced: '{n} not synced',
+  othersWaiting:
+    '{n} saved entries of another person are waiting. They are sent when that person signs in on this phone again',
   syncing: 'Sending saved entries',
   synced: 'All entries sent',
   offlineRegistered: 'Registered vehicle in the saved list. Offline, this may be out of date.',
@@ -211,6 +213,8 @@ const hi: Catalog = {
   offlineBanner:
     'कनेक्शन नहीं है। प्रतिबंधित सूची और मंज़ूरी की जाँच नहीं हो सकती। प्रविष्टियाँ इस फ़ोन में सहेजी जा रही हैं और कनेक्शन आने पर भेजी जाएँगी।',
   notSynced: '{n} अभी भेजी नहीं गईं',
+  othersWaiting:
+    'किसी और की {n} सहेजी प्रविष्टियाँ रुकी हैं। वह व्यक्ति इस फ़ोन पर फिर साइन इन करेगा तब भेजी जाएँगी',
   syncing: 'सहेजी हुई प्रविष्टियाँ भेजी जा रही हैं',
   synced: 'सभी प्रविष्टियाँ भेज दी गईं',
   offlineRegistered: 'सहेजी सूची में पंजीकृत वाहन। ऑफ़लाइन होने से जानकारी पुरानी हो सकती है।',
@@ -344,6 +348,8 @@ const mr: Catalog = {
   offlineBanner:
     'कनेक्शन नाही. प्रतिबंधित यादी आणि मंजुरी तपासता येत नाही. नोंदी या फोनमध्ये साठवल्या जात आहेत आणि कनेक्शन आल्यावर पाठवल्या जातील.',
   notSynced: '{n} अजून पाठवलेल्या नाहीत',
+  othersWaiting:
+    'दुसऱ्या व्यक्तीच्या {n} साठवलेल्या नोंदी थांबल्या आहेत. ती व्यक्ती या फोनवर पुन्हा साइन इन करेल तेव्हा पाठवल्या जातील',
   syncing: 'साठवलेल्या नोंदी पाठवत आहे',
   synced: 'सर्व नोंदी पाठवल्या',
   offlineRegistered: 'साठवलेल्या यादीत नोंदणीकृत वाहन. ऑफलाइन असल्याने माहिती जुनी असू शकते.',

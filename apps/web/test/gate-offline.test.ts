@@ -1,35 +1,63 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { enqueue, flush, handOver, pending, type QueuedEvent } from '../src/app/gate/offline';
+import {
+  claim,
+  dropExpired,
+  enqueue,
+  flush,
+  handOver,
+  pending,
+  waiting,
+  type QueuedEvent,
+} from '../src/app/gate/offline';
 import type { Send } from '../src/app/gate/send';
 
-/** Just enough of IndexedDB for the queue: numbered rows in memory, answers on the next turn of the loop. */
+/** Just enough of IndexedDB for the queue and its marks: rows in memory, answers on the next turn of the loop. */
 function memoryDb() {
   const rows = new Map<number, QueuedEvent>();
+  const kv = new Map<string, unknown>();
   let next = 1;
-  const store = {
-    add: (e: QueuedEvent) => {
-      rows.set(next, { ...e, seq: next });
-      return { result: next++ };
-    },
-    getAll: () => ({ result: [...rows.values()] }),
-    delete: (seq: number) => ({ result: void rows.delete(seq) }),
+  const request = (result: unknown) => {
+    const r: { result: unknown; onsuccess?: () => void } = { result };
+    setTimeout(() => r.onsuccess?.());
+    return r;
   };
-  const later = (o: object, name: string) =>
-    setTimeout(() => (o as Record<string, () => void>)[name]!());
+  const stores = {
+    events: {
+      add: (e: QueuedEvent) => {
+        rows.set(next, { ...e, seq: next });
+        return request(next++);
+      },
+      put: (e: QueuedEvent) => request(void rows.set(e.seq!, { ...e })),
+      getAll: () => request([...rows.values()]),
+      delete: (seq: number) => request(void rows.delete(seq)),
+    },
+    kv: {
+      get: (key: string) => request(kv.get(key)),
+      put: (value: unknown, key: string) => request(void kv.set(key, value)),
+      delete: (key: string) => request(void kv.delete(key)),
+    },
+  };
   const transaction = () => {
-    const tx = { objectStore: () => store };
-    later(tx, 'oncomplete');
+    const tx: { objectStore: (n: 'events' | 'kv') => unknown; oncomplete?: () => void } = {
+      objectStore: (n) => stores[n],
+    };
+    setTimeout(() => tx.oncomplete?.(), 5); // after the answers of its requests
     return tx;
   };
   return {
     open: () => {
-      const r = { result: { transaction, close: () => undefined } };
-      later(r, 'onsuccess');
+      const r: { result: unknown; onsuccess?: () => void } = {
+        result: { transaction, close: () => undefined },
+      };
+      setTimeout(() => r.onsuccess?.());
       return r;
     },
   };
 }
 
+/** The person signed in on the phone, at their building. */
+const ME = 'me:building';
+const OTHER = 'other:building';
 const entry = (n: number, kind: QueuedEvent['kind'] = 'event'): QueuedEvent => ({
   clientEventId: `id-${n}`,
   gateId: 'g',
@@ -76,12 +104,12 @@ describe('entries saved on the phone while offline', () => {
     await enqueue(entry(3, 'refusal'));
 
     fetchMock.mockImplementation(answer);
-    const first = await flush(send);
+    const first = await flush(send, ME);
     expect(first).toEqual({ sent: 0, failed: true, signedOut: false, rejected: [] });
     expect(await pending()).toHaveLength(4);
 
     fetchMock.mockImplementation(accept);
-    const second = await flush(send);
+    const second = await flush(send, ME);
     expect(second).toEqual({ sent: 4, failed: false, signedOut: false, rejected: [] });
     expect(await pending()).toHaveLength(0);
   });
@@ -91,7 +119,7 @@ describe('entries saved on the phone while offline', () => {
     await enqueue({ ...entry(1, 'refusal'), plateReadId: 'photo-1' });
     await enqueue(entry(2, 'refusal'));
     fetchMock.mockImplementation(accept);
-    await flush(send);
+    await flush(send, ME);
     const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body as string));
     expect(sent[0].events[0].plateReadId).toBe('photo-0');
     expect(sent[1].plateReadId).toBe('photo-1');
@@ -101,21 +129,21 @@ describe('entries saved on the phone while offline', () => {
   it('keep a turn-away on a temporary refusal too', async () => {
     await enqueue(entry(0, 'refusal'));
     fetchMock.mockImplementation(() => new Response('', { status: 429 }));
-    expect(await flush(send)).toMatchObject({ sent: 0, failed: true, rejected: [] });
+    expect(await flush(send, ME)).toMatchObject({ sent: 0, failed: true, rejected: [] });
     expect(await pending()).toHaveLength(1);
   });
 
   it('are kept when the answer has no result for them', async () => {
     for (let n = 0; n < 3; n++) await enqueue(entry(n));
     fetchMock.mockImplementation(() => json(200, { results: [{ status: 'accepted' }] }));
-    expect(await flush(send)).toMatchObject({ sent: 1, failed: true, rejected: [] });
+    expect(await flush(send, ME)).toMatchObject({ sent: 1, failed: true, rejected: [] });
     expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-1', 'id-2']);
   });
 
   it('are kept when the session has ended', async () => {
     await enqueue(entry(0));
     fetchMock.mockImplementation(() => json(401, { error: { code: 'unauthenticated' } }));
-    expect(await flush(send)).toMatchObject({
+    expect(await flush(send, ME)).toMatchObject({
       signedOut: true,
       why: 'unauthenticated',
       failed: false,
@@ -127,7 +155,7 @@ describe('entries saved on the phone while offline', () => {
     await enqueue(entry(0));
     await enqueue(entry(1, 'refusal'));
     fetchMock.mockImplementation(() => json(400, { error: { code: 'plate_too_short' } }));
-    expect(await flush(send)).toMatchObject({
+    expect(await flush(send, ME)).toMatchObject({
       sent: 0,
       failed: false,
       rejected: [
@@ -145,7 +173,7 @@ describe('entries saved on the phone while offline', () => {
         ? json(400, { error: { code: 'invalid' } })
         : accept(url, init),
     );
-    expect(await flush(send)).toEqual({
+    expect(await flush(send, ME)).toEqual({
       sent: 4,
       failed: false,
       signedOut: false,
@@ -155,16 +183,61 @@ describe('entries saved on the phone while offline', () => {
   });
 });
 
+describe('a phone that two people use', () => {
+  it('keeps the entries of one, and does not send them as the other', async () => {
+    await claim(OTHER);
+    await enqueue({ ...entry(0), owner: OTHER });
+    await enqueue({ ...entry(1, 'refusal'), owner: OTHER });
+
+    await claim(ME);
+    await enqueue({ ...entry(2), owner: ME });
+    expect(await waiting(ME)).toMatchObject({ others: 2, mine: [{ clientEventId: 'id-2' }] });
+    fetchMock.mockImplementation(accept);
+    expect(await flush(send, ME)).toMatchObject({ sent: 1 });
+    expect(sentIds(fetchMock.mock.calls[0]![1])).toEqual(['id-2']);
+    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-0', 'id-1']);
+
+    // The first one is back.
+    await claim(OTHER);
+    expect(await flush(send, OTHER)).toMatchObject({ sent: 2 });
+    expect(await pending()).toHaveLength(0);
+  });
+
+  it('gives an entry saved without a name to the person the phone was marked for', async () => {
+    await claim(OTHER);
+    await enqueue(entry(0));
+    await claim(ME);
+    expect(await waiting(ME)).toMatchObject({ others: 1, mine: [] });
+    expect(await waiting(OTHER)).toMatchObject({ others: 0 });
+  });
+
+  it('never drops the old entries of another person, only counts one’s own', async () => {
+    await enqueue({ ...entry(0), owner: OTHER });
+    await enqueue({ ...entry(1), owner: ME });
+    expect(await dropExpired(ME, Date.parse(entry(1).occurredAt) + 73 * 3600_000)).toBe(1);
+    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-0']);
+  });
+
+  it('hands over only the entries of the person whose session it was', async () => {
+    await enqueue({ ...entry(0), owner: OTHER });
+    await enqueue({ ...entry(1), owner: ME });
+    fetchMock.mockImplementation(() => json(200, { ok: true }));
+    expect(await handOver(send, ME)).toEqual({ handed: 1, left: 0 });
+    expect(sentIds(fetchMock.mock.calls[0]![1])).toEqual(['id-1']);
+    expect(await pending()).toHaveLength(1);
+  });
+});
+
 describe('entries still on a phone whose device was revoked (known issue 21)', () => {
   it('go to the manager, turn-aways too, and leave the phone when the server has them', async () => {
     for (let n = 0; n < 3; n++) await enqueue(entry(n, n === 1 ? 'refusal' : 'event'));
     fetchMock.mockImplementation(() => json(401, { error: { code: 'device_revoked' } }));
-    expect(await flush(send)).toMatchObject({ signedOut: true, why: 'device_revoked' });
+    expect(await flush(send, ME)).toMatchObject({ signedOut: true, why: 'device_revoked' });
     expect(await pending()).toHaveLength(3);
 
     fetchMock.mockReset();
     fetchMock.mockImplementation(() => json(200, { ok: true }));
-    expect(await handOver(send)).toEqual({ handed: 3, left: 0 });
+    expect(await handOver(send, ME)).toEqual({ handed: 3, left: 0 });
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/gate/revoked']);
     expect(await pending()).toHaveLength(0);
   });
@@ -178,7 +251,7 @@ describe('entries still on a phone whose device was revoked (known issue 21)', (
   ])('stay on the phone after %s, and are asked about only once', async (_name, reply) => {
     for (let n = 0; n < 3; n++) await enqueue(entry(n));
     fetchMock.mockImplementation(reply);
-    expect(await handOver(send)).toEqual({ handed: 0, left: 3 });
+    expect(await handOver(send, ME)).toEqual({ handed: 0, left: 3 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(await pending()).toHaveLength(3);
   });
@@ -190,7 +263,7 @@ describe('entries still on a phone whose device was revoked (known issue 21)', (
         ? json(400, { error: { code: 'invalid_event' } })
         : json(200, { ok: true }),
     );
-    expect(await handOver(send)).toEqual({ handed: 2, left: 1 });
+    expect(await handOver(send, ME)).toEqual({ handed: 2, left: 1 });
     expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-1']);
   });
 });

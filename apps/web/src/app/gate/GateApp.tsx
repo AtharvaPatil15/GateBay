@@ -54,6 +54,8 @@ export function GateApp(props: {
   const [count, setCount] = useState(props.start);
   const [online, setOnline] = useState(true);
   const [queued, setQueued] = useState(0);
+  /** Unsent entries of other people on this phone. */
+  const [others, setOthers] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg | null>(null);
   const acting = useRef(false);
@@ -74,15 +76,17 @@ export function GateApp(props: {
   const L = say(lang);
   const demo = (props.samples?.length ?? 0) > 0;
 
-  const refreshQueue = useCallback(async () => setQueued((await store.pending()).length), []);
+  const refreshQueue = useCallback(async () => {
+    const w = await store.waiting(owner);
+    setQueued(w.mine.length);
+    setOthers(w.others);
+  }, [owner]);
 
   /** Whether a vehicle is inside once the events still waiting on this phone are counted (known issue 25). */
   async function insideWithQueue(norm: string): Promise<boolean> {
     let now = inside.some((v) => v.plate === norm);
-    const waiting = (await store.pending())
-      .filter((e) => e.kind === 'event' && e.plate.toUpperCase().replace(/[^A-Z0-9]/g, '') === norm)
-      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
-    for (const e of waiting) now = e.direction === 'IN';
+    for (const e of (await store.waiting(owner)).mine)
+      if (e.kind === 'event' && plateKey(e.plate) === norm) now = e.direction === 'IN';
     return now;
   }
 
@@ -124,8 +128,8 @@ export function GateApp(props: {
   }, [send]);
 
   const sync = useCallback(async () => {
-    const dropped = await store.dropExpired();
-    const r = await store.flush(send);
+    const dropped = await store.dropExpired(owner);
+    const r = await store.flush(send, owner);
     await refreshQueue();
     if (r.signedOut) {
       // Signed out elsewhere, expired, or the device was revoked. Unsent events stay for the same person's next sign-in.
@@ -140,7 +144,7 @@ export function GateApp(props: {
     // Only the server's own answer takes the "no connection" notice down, never the phone thinking it is back.
     if (r.failed) setOnline(false);
     else await refreshInside();
-  }, [send, refreshInside, refreshQueue, dropSavedData]);
+  }, [send, owner, refreshInside, refreshQueue, dropSavedData]);
 
   // The language and gate remembered on this phone.
   useEffect(() => {
@@ -331,17 +335,16 @@ export function GateApp(props: {
         return;
       }
       // A second tap on the same direction would queue a duplicate that the server records as a sync issue.
-      const norm = plateText.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const norm = plateKey(plateText);
       // Only a true duplicate is skipped: the newest event already waiting on this phone for the plate goes the same way.
       // The cached inside list is never used to drop an event, because it can be out of date.
-      const newest = (await store.pending())
-        .filter(
-          (e) => e.kind === 'event' && e.plate.toUpperCase().replace(/[^A-Z0-9]/g, '') === norm,
-        )
-        .sort((x, y) => y.occurredAt.localeCompare(x.occurredAt))[0];
+      const newest = (await store.waiting(owner)).mine
+        .filter((e) => e.kind === 'event' && plateKey(e.plate) === norm)
+        .at(-1);
       const already = kind !== 'AWAY' && newest?.direction === kind;
       if (!already)
         await store.enqueue({
+          owner,
           ...base,
           ...extra,
           direction: kind === 'OUT' ? 'OUT' : 'IN',
@@ -525,6 +528,11 @@ export function GateApp(props: {
       {queued > 0 ? (
         <div className="gbanner warn" role="status">
           {L('notSynced', { n: queued })}
+        </div>
+      ) : null}
+      {others > 0 ? (
+        <div className="gbanner" role="status">
+          {L('othersWaiting', { n: others })}
         </div>
       ) : null}
 

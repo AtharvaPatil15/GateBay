@@ -18,6 +18,8 @@ export const MAX_AGE_MS = 72 * 3600 * 1000;
 
 export interface QueuedEvent {
   seq?: number;
+  /** Who recorded it, at which building. Only that person sends it. Missing on entries saved before this was kept. */
+  owner?: string;
   clientEventId: string;
   gateId: string;
   direction: 'IN' | 'OUT';
@@ -66,9 +68,19 @@ export const enqueue = (e: QueuedEvent) => run(EVENTS, 'readwrite', (s) => s.add
 export const pending = () => run<QueuedEvent[]>(EVENTS, 'readonly', (s) => s.getAll());
 export const remove = (seq: number) => run(EVENTS, 'readwrite', (s) => s.delete(seq));
 
-/** Events too old to send are dropped locally and counted, so the guard is told rather than left waiting. */
-export async function dropExpired(now = Date.now()): Promise<number> {
-  const all = await pending();
+/** The entries of this person, in the order they were made, and how many of other people wait beside them. */
+export async function waiting(owner: string): Promise<{ mine: QueuedEvent[]; others: number }> {
+  const all = (await pending()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const mine = all.filter((e) => (e.owner ?? owner) === owner);
+  return { mine, others: all.length - mine.length };
+}
+
+/**
+ * This person's events too old to send are dropped locally and counted, so the guard is told rather than left waiting.
+ * Another person's stay: only their owner is told what became of them.
+ */
+export async function dropExpired(owner: string, now = Date.now()): Promise<number> {
+  const all = (await waiting(owner)).mine;
   let n = 0;
   for (const e of all) {
     if (now - Date.parse(e.occurredAt) > MAX_AGE_MS && e.seq !== undefined) {
@@ -126,8 +138,8 @@ async function ask(send: Send, path: string, body: unknown) {
  * An entry is only ever removed on our own server's word: a JSON answer to it, or a JSON error with a code. Anything
  * else (a busy proxy, a Wi-Fi sign-in page, an answer that was cut short) keeps the queue for the next try.
  */
-export async function flush(send: Send): Promise<SendResult> {
-  const all = (await pending()).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+export async function flush(send: Send, owner: string): Promise<SendResult> {
+  const all = (await waiting(owner)).mine;
   const out: SendResult = { sent: 0, failed: false, signedOut: false, rejected: [] };
   const post = async (path: string, body: unknown) => {
     const r = await ask(send, path, body);
@@ -163,7 +175,7 @@ export async function flush(send: Send): Promise<SendResult> {
       while (i < all.length && all[i]!.kind === 'event' && chunk.length < max)
         chunk.push(all[i++]!);
       const r = await post('/api/gate/batch', {
-        events: chunk.map(({ seq: _s, kind: _k, ...rest }) => rest),
+        events: chunk.map(({ seq: _s, kind: _k, owner: _o, ...rest }) => rest),
       });
       if (!r.ok && chunk.length > 1) {
         singleUntil = i;
@@ -194,14 +206,19 @@ export async function flush(send: Send): Promise<SendResult> {
  * The device was revoked: the server takes nothing more from this phone, except the entries it still holds, which go to
  * the manager to look at (PRD FR-3). An entry leaves the phone only when the server says it has it.
  */
-export async function handOver(send: Send): Promise<{ handed: number; left: number }> {
-  const all = await pending();
+export async function handOver(
+  send: Send,
+  owner: string,
+): Promise<{ handed: number; left: number }> {
+  const all = (await waiting(owner)).mine;
   let handed = 0;
   let size = BATCH;
   try {
     for (let i = 0; i < all.length;) {
       const chunk = all.slice(i, i + size);
-      const r = await ask(send, '/api/gate/revoked', { events: chunk });
+      const r = await ask(send, '/api/gate/revoked', {
+        events: chunk.map(({ owner: _o, ...rest }) => rest),
+      });
       if (r.ok) {
         for (const e of chunk) await remove(e.seq!);
         handed += chunk.length;
@@ -219,17 +236,28 @@ export async function handOver(send: Send): Promise<{ handed: number; left: numb
   return { handed, left: all.length - handed };
 }
 
-/** The queue belongs to one person at one building; anyone else signing in on this phone starts clean. */
+/**
+ * Marks the phone for the person signed in on it. When that changes, the saved plate list and its key go. Unsent entries
+ * stay, each with its owner, so that nobody else can send or remove them.
+ */
 export async function claim(owner: string): Promise<void> {
   const db = await open();
-  // One transaction, so two callers at once cannot both find another owner and wipe what the first one just saved.
+  // One transaction, so two callers at once cannot both find another owner and remove what the first one just saved.
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([EVENTS, KV], 'readwrite');
     const kv = tx.objectStore(KV);
     const current = kv.get('owner');
     current.onsuccess = () => {
-      if (current.result === owner) return;
-      tx.objectStore(EVENTS).clear();
+      const before = current.result as string | undefined;
+      if (before === owner) return;
+      if (before !== undefined) {
+        const events = tx.objectStore(EVENTS);
+        const all = events.getAll();
+        all.onsuccess = () => {
+          for (const e of all.result as QueuedEvent[])
+            if (!e.owner) events.put({ ...e, owner: before });
+        };
+      }
       kv.delete('key');
       kv.delete('plates');
       kv.put(owner, 'owner');
@@ -244,9 +272,6 @@ export async function claim(owner: string): Promise<void> {
     };
   });
 }
-
-/** Whose entries and key these are, without changing it. */
-export const owner = () => run<string | undefined>(KV, 'readonly', (s) => s.get('owner'));
 
 // ---------------------------------------------------------------- the key that signs this phone's calls
 
@@ -307,8 +332,8 @@ export async function loadCache(): Promise<Map<string, string> | null> {
 }
 
 /**
- * Sign-out and revocation: the list and its key go, so nothing readable stays behind. Unsent events stay for the same
- * person's next sign-in; the owner mark keeps anyone else from sending them.
+ * Sign-out and revocation: the list and its key go, so nothing readable stays behind. Unsent events stay for their
+ * owner's next sign-in.
  */
 export async function wipeCache(): Promise<void> {
   await run(KV, 'readwrite', (s) => s.delete('key'));
