@@ -1,8 +1,10 @@
 import { showPlate } from '../_ui/format';
+import { Headline } from './Headline';
 import type { Key, Lang } from './i18n';
 import { OPEN, say, type Act, type Req } from './types';
+import type { Tone } from './view';
 
-const tone = (status: Req['status']) => {
+const toneOf = (status: Req['status']): Tone => {
   if (OPEN.includes(status)) return 'ask';
   if (status === 'APPROVED') return 'ok';
   return status === 'CANCELLED' ? 'flag' : 'deny';
@@ -21,13 +23,14 @@ export function RequestCard(props: {
   const L = say(props.lang);
   const open = OPEN.includes(req.status);
   const over = !open && req.status !== 'APPROVED';
+  const tone = toneOf(req.status);
   return (
-    <section className={`gresult ${tone(req.status)}`} aria-live="assertive">
-      <div className="gh">
+    <section className={`gresult ${tone}`} aria-live="assertive">
+      <Headline tone={tone}>
         {open
           ? L(req.status === 'PENDING' ? 'reqWaiting' : 'reqEscalated', { company: req.company })
           : L(`req_${req.status}` as Key)}
-      </div>
+      </Headline>
       <div className="gp mono">{showPlate(req.plate)}</div>
       {/* With several cards open, the guard has to know which company each one is about. */}
       {!open && req.company ? <p className="gwhy">{req.company}</p> : null}

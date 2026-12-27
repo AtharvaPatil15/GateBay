@@ -46,7 +46,7 @@ test('a photo fills the plate box, and nothing is decided until the guard presse
     await expect(page.locator('.gmsg.ok')).toContainText('sure', { timeout: 30_000 });
     await expect(page.locator('#gate-plate')).not.toHaveValue('');
   } else {
-    await expect(page.locator('.gmsg.ok')).toContainText('Type the plate', { timeout: 30_000 });
+    await expect(page.locator('.gmsg.info')).toContainText('Type the plate', { timeout: 30_000 });
   }
   // Read, not yet decided.
   await expect(page.locator('.gresult')).toHaveCount(0);

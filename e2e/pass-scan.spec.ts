@@ -101,7 +101,7 @@ test('the guard scans a visitor pass and lets the visitor in', async ({ page, ba
     // Scanned before the plate is typed: the pass waits for it. The first scan also loads the page again, because the
     // guard came here from a page that may not use the camera; what was typed is kept.
     await scanButton(gate).click();
-    await expect(gate.locator('.gmsg.ok')).toContainText('Pass scanned. Type the plate');
+    await expect(gate.locator('.gmsg.info')).toContainText('Pass scanned. Type the plate');
     expect(await camerasOn(gate)).toBe(0);
     const car = plate();
     await gate.fill('#gate-plate', car);
