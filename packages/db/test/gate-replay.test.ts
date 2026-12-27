@@ -136,9 +136,9 @@ describe('an event that arrives after a later one', () => {
       const plate = 'MH12RP0001';
       const car = { plate, kind: 'VEHICLE' as const, basis: await addVehicle(c, plate) };
       const vin = { ...car, dir: 'IN' as const, reason: 'REG_ACTIVE_OK' };
-      await commit(c, { ...vin, at: ago(100), offline: false });
-      await commit(c, { plate, dir: 'OUT', at: ago(50), offline: false });
-      await commit(c, { ...vin, at: ago(40), offline: false });
+      await commit(c, { ...vin, at: ago(100) });
+      await commit(c, { plate, dir: 'OUT', at: ago(50) });
+      await commit(c, { ...vin, at: ago(40) });
       const late = await commit(c, { plate, dir: 'OUT', at: ago(70) });
       expect(late.out_status).toBe('accepted_flagged');
       const s = await state(c);
@@ -158,7 +158,7 @@ describe('an event that arrives after a later one', () => {
     await scenario(async (c) => {
       const plate = 'MH12RP0002';
       const basis = await addVehicle(c, plate);
-      await commit(c, { plate, dir: 'OUT', at: ago(30), offline: false });
+      await commit(c, { plate, dir: 'OUT', at: ago(30) });
       const late = await commit(c, {
         plate,
         dir: 'IN',
@@ -191,7 +191,7 @@ describe('an event that arrives after a later one', () => {
       };
       await commit(c, { ...v, at: ago(300) });
       await commit(c, { plate, dir: 'OUT', at: ago(200) });
-      await commit(c, { ...v, at: ago(10), offline: false });
+      await commit(c, { ...v, at: ago(10) });
       const before = await state(c);
       const a = await commit(c, { ...v, at: ago(150) });
       const b = await commit(c, { plate, dir: 'OUT', at: ago(100) });
@@ -213,7 +213,7 @@ describe('an event that arrives after a later one', () => {
         basis: await addVehicle(c, plate),
         reason: 'REG_ACTIVE_OK',
       };
-      await commit(c, { ...v, at: ago(100), offline: false });
+      await commit(c, { ...v, at: ago(100) });
       const again = await commit(c, { ...v, at: ago(20) }); // phone A, offline
       expect(again.out_status).toBe('accepted_flagged');
       expect(await issues(c, plate)).toEqual(['DUPLICATE_IN']);
@@ -271,6 +271,51 @@ describe('an event that arrives after a later one', () => {
       await commit(c, { plate, dir: 'IN', at: ago(30) });
       expect(await state(c)).toMatchObject({ inside: [{ plate }], building: 1 });
       expect(await issues(c, plate)).toEqual(['OFFLINE_OVERRIDE']);
+    });
+  });
+});
+
+describe('online events', () => {
+  const log = async (c: pg.PoolClient, plate: string) =>
+    (
+      await c.query(`SELECT direction FROM gate_event WHERE plate_norm=$1 ORDER BY occurred_at`, [
+        plate,
+      ])
+    ).rows.map((x) => x.direction as string);
+
+  it('are logged in the order they were handled, whatever time the web process gave them', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0008';
+      const v = {
+        plate,
+        dir: 'IN' as const,
+        kind: 'VEHICLE' as const,
+        basis: await addVehicle(c, plate),
+        reason: 'REG_ACTIVE_OK',
+        offline: false,
+      };
+      await commit(c, { ...v, at: ago(0.1) });
+      // The exit was stamped later but got the lock first; the entry that waited still comes after it.
+      await commit(c, { plate, dir: 'OUT', at: new Date(), offline: false });
+      await commit(c, { ...v, at: ago(0.05) });
+      expect(await log(c, plate)).toEqual(['IN', 'OUT', 'IN']);
+      // So a late exit from before does not take the car away.
+      await commit(c, { plate, dir: 'OUT', at: ago(1) });
+      expect(await state(c)).toMatchObject({ inside: [{ plate }], building: 1 });
+    });
+  });
+
+  it('come after everything already known about the car, even when the clock is set back', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0009';
+      await commit(c, { plate, dir: 'IN', at: ago(5) });
+      await c.query(
+        `INSERT INTO gate_event (client_event_id, building_id, gate_id, plate_norm, direction, result, reason_code, occurred_at)
+         VALUES ($1,$2,$3,$4,'IN','ALLOWED','UNKNOWN_FLAG', now() + interval '2 minutes')`,
+        [randomUUID(), ID.buildingA, ID.gateA, plate],
+      );
+      await commit(c, { plate, dir: 'OUT', at: new Date(), offline: false });
+      expect((await log(c, plate)).at(-1)).toBe('OUT');
     });
   });
 });
@@ -333,7 +378,7 @@ describe('what a late entry uses up', () => {
         basis: id,
         reason: 'APPROVED_REQUEST',
       };
-      await commit(c, { plate, dir: 'OUT', at: ago(10), offline: false });
+      await commit(c, { plate, dir: 'OUT', at: ago(10) });
       expect((await commit(c, { ...entry, at: ago(30) })).out_status).toBe('accepted');
       expect((await state(c)).building).toBe(0);
       expect((await commit(c, { ...entry, at: new Date(), offline: false })).out_status).toBe(
@@ -544,7 +589,6 @@ describe('any order of arrival ends the same', () => {
       const used = async () =>
         (await c.query(`SELECT entries_used FROM visitor_pass WHERE plate_norm='MH12RQ0005'`))
           .rows[0].entries_used as number;
-      const base = Date.now() - 20 * 60 * MIN;
 
       for (let run = 1; run <= RUNS; run++) {
         const rnd = random(run);
@@ -556,34 +600,22 @@ describe('any order of arrival ends the same', () => {
           pick([0, 2, 50]),
         ]);
 
-        // Each phone is online or offline for an event. Online events arrive as they happen, offline ones any time later.
-        const events: (Movement & { id: string; arrives: number })[] = [];
-        for (let i = 0; i < 30; i++) {
-          const car = pick(cars);
-          const offline = rnd() < 0.7;
-          const twin = events.find((e) => e.offline && e.plate === car.plate);
-          // Now and then two offline phones record the same car in the same millisecond.
-          const at = offline && twin && rnd() < 0.15 ? twin.at.getTime() : base + i * 20 * MIN;
-          events.push({
-            id: randomUUID(),
-            plate: car.plate,
-            dir: rnd() < 0.55 ? 'IN' : 'OUT',
-            at: new Date(at),
-            offline,
-            arrives: offline ? base + i * 20 * MIN + 1 + rnd() * 700 * MIN : at,
-            ...(car.v
-              ? { kind: 'VEHICLE' as const, basis: car.v, reason: 'REG_ACTIVE_OK' }
-              : car.pass
-                ? { kind: 'PASS' as const, basis: car.pass, reason: 'PASS_VALID' }
-                : {}),
-          });
-        }
-
-        await c.query('SAVEPOINT arrival');
-        const recorded: typeof events = [];
-        for (const e of [...events].sort((a, b) => a.arrives - b.arrives)) {
+        // Things happen one after another. Online phones report at once, offline ones any number of steps later, so
+        // every real moment lies between the events around it.
+        type Event = Movement & { id: string; time: string };
+        const recorded: Event[] = [];
+        const waiting: (Event & { arrives: number })[] = [];
+        const timeOf = async (id: string) =>
+          (
+            await c.query(
+              `SELECT occurred_at::text AS t FROM gate_event WHERE client_event_id=$1`,
+              [id],
+            )
+          ).rows[0].t as string;
+        const send = async (e: Event) => {
           const r = await commit(c, e);
-          if (r.out_status.startsWith('accepted')) recorded.push(e);
+          if (r.out_status.startsWith('accepted'))
+            recorded.push({ ...e, time: await timeOf(e.id) });
           else expect(e.offline, `run ${run}: ${r.out_status}`).toBe(false); // only an online guard is told no
           if (rnd() < 0.2) {
             const before = await state(c);
@@ -591,24 +623,56 @@ describe('any order of arrival ends the same', () => {
             if (r.out_status.startsWith('accepted')) expect(again.out_status).toBe('duplicate');
             expect(await state(c)).toEqual(before);
           }
+        };
+        await c.query('SAVEPOINT arrival');
+        const STEPS = 30;
+        for (let i = 0; i < STEPS + 40; i++) {
+          if (i < STEPS) {
+            const car = pick(cars);
+            const offline = rnd() < 0.7;
+            const now = (await c.query(`SELECT clock_timestamp()::text AS t`)).rows[0].t as string;
+            // Now and then two offline phones record the same car at the same moment.
+            const twin = waiting.find((e) => e.plate === car.plate);
+            const e: Event = {
+              id: randomUUID(),
+              plate: car.plate,
+              dir: rnd() < 0.55 ? 'IN' : 'OUT',
+              at: (offline && twin && rnd() < 0.15 ? twin.time : now) as unknown as Date,
+              time: '',
+              offline,
+              ...(car.v
+                ? { kind: 'VEHICLE' as const, basis: car.v, reason: 'REG_ACTIVE_OK' }
+                : car.pass
+                  ? { kind: 'PASS' as const, basis: car.pass, reason: 'PASS_VALID' }
+                  : {}),
+            };
+            e.time = e.at as unknown as string;
+            if (offline) waiting.push({ ...e, arrives: i + Math.floor(rnd() * 35) });
+            else await send(e);
+          }
+          for (const e of waiting.filter((x) => x.arrives === i).sort(() => rnd() - 0.5))
+            await send(e);
         }
         const got = { ...(await state(c)), used: await used() };
         await c.query('ROLLBACK TO SAVEPOINT arrival');
 
         // The same recorded events in time order. An entry an online guard was refused is not an event.
-        const key = (e: Movement & { id: string }) =>
-          `${String(e.at.getTime()).padStart(15, '0')}${e.dir === 'IN' ? 0 : 1}${e.id}`;
-        const ordered = [...recorded].sort((a, b) => (key(a) < key(b) ? -1 : 1));
-        for (const e of ordered) await commit(c, { ...e, offline: true });
+        const ordered = (
+          await c.query(
+            `SELECT id FROM jsonb_to_recordset($1::jsonb) AS e(id uuid, dir gate_direction, time timestamptz)
+              ORDER BY time, dir, id`,
+            [JSON.stringify(recorded.map(({ id, dir, time }) => ({ id, dir, time })))],
+          )
+        ).rows.map((r) => recorded.find((e) => e.id === r.id)!);
+        for (const e of ordered)
+          await commit(c, { ...e, at: e.time as unknown as Date, offline: true });
         const want = { ...(await state(c)), used: await used() };
         expect(got, `run ${run}`).toEqual(want);
 
         // And, without asking the database: a car is inside when its last movement is an entry.
         const last = new Map(ordered.map((e) => [e.plate, e]));
         const inside = [...last.values()].filter((e) => e.dir === 'IN');
-        expect(got.inside.map((x) => [x.plate, x.since.getTime()])).toEqual(
-          inside.map((e) => [e.plate, e.at.getTime()]).sort(),
-        );
+        expect(got.inside.map((x) => x.plate)).toEqual(inside.map((e) => e.plate).sort());
         expect(got.building).toBe(inside.length);
         for (const id of [ID.companyA1, ID.companyA2])
           expect(got.companies[id]).toBe(
