@@ -80,7 +80,10 @@ export function InsideList(props: {
               <div>
                 <span className="mono">{showPlate(i.plate)}</span>
                 <span className="mut">
-                  {i.company ?? L('visitor')} · {L('since', { t: clock(i.since, lang, timeZone) })}
+                  {i.company ?? L('visitor')} ·{' '}
+                  <span className="gsince">
+                    {L('since', { t: clock(i.since, lang, timeZone) })}
+                  </span>
                 </span>
               </div>
               {how ? (

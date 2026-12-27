@@ -1435,6 +1435,9 @@ details.add .body {
   min-height: 44px;
   line-height: 18px;
 }
+.gsince {
+  white-space: nowrap; /* "05:18 am" must not break before the "am" */
+}
 .gleft {
   padding-left: 8px;
   border-left: 4px solid var(--ok);
