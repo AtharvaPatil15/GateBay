@@ -1,5 +1,4 @@
 
-https://github.com/user-attachments/assets/a87ed846-c04f-45b6-b623-9eeca50d4c15
 # GateBay
 
 [![CI](https://github.com/AtharvaPatil15/GateBay/actions/workflows/ci.yml/badge.svg)](https://github.com/AtharvaPatil15/GateBay/actions/workflows/ci.yml)
