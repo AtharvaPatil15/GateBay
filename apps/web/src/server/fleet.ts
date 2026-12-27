@@ -47,6 +47,10 @@ const companyInput = z.object({
   name: z.string().trim().min(1).max(80),
   bayLimit: z.number().int().min(0).max(100_000),
 });
+const companyPatch = companyInput
+  .partial()
+  .extend({ status: z.enum(['ACTIVE', 'SUSPENDED']).optional() });
+type CompanyPatch = z.infer<typeof companyPatch>;
 
 /** A suspended company cannot register vehicles through its own admin; the building manager still can (known issue 19). */
 async function assertCompanyOpen(tx: Tx, auth: AuthContext, companyId: string): Promise<void> {
@@ -202,33 +206,34 @@ export class FleetService {
       .catch(nameTaken);
   }
 
-  async updateCompany(
-    auth: AuthContext,
-    id: string,
-    patch: { name?: string; bayLimit?: number; status?: 'ACTIVE' | 'SUSPENDED' },
-  ) {
+  /** `was` is what the person saw. When the company no longer has those values, nothing is changed. */
+  async updateCompany(auth: AuthContext, id: string, patch: CompanyPatch, was: CompanyPatch = {}) {
     const buildingId = requireManager(auth);
-    const p = companyInput
-      .partial()
-      .extend({ status: z.enum(['ACTIVE', 'SUSPENDED']).optional() })
-      .safeParse(patch);
+    const p = companyPatch.safeParse(patch);
     if (!p.success)
       throw invalid(
         'invalid_company',
         p.error.issues.map((i) => i.path.join('.')),
       );
+    const seen = companyPatch.safeParse(was);
+    if (!seen.success) throw conflict('company_changed');
     if (p.data.name !== undefined) plainInSandbox(auth.sandbox, p.data.name, 'invalid_company');
     await this.db
       .withContext(toTenant(auth), async (tx) => {
-        const r = await tx.company.updateMany({
-          where: { id },
-          data: {
-            ...(p.data.name !== undefined && { name: p.data.name }),
-            ...(p.data.bayLimit !== undefined && { bay_limit: p.data.bayLimit }),
-            ...(p.data.status && { status: p.data.status }),
-          },
+        const columns = (c: CompanyPatch) => ({
+          ...(c.name !== undefined && { name: c.name }),
+          ...(c.bayLimit !== undefined && { bay_limit: c.bayLimit }),
+          ...(c.status && { status: c.status }),
         });
-        if (r.count === 0) throw notFound();
+        const r = await tx.company.updateMany({
+          where: { id, ...columns(seen.data) },
+          data: columns(p.data),
+        });
+        if (r.count === 0) {
+          if (await tx.company.findFirst({ where: { id }, select: { id: true } }))
+            throw conflict('company_changed');
+          throw notFound();
+        }
         await appendAudit(tx, {
           actorKind: 'USER',
           actorId: auth.userId,

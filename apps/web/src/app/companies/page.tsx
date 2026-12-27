@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
@@ -19,6 +20,8 @@ export default async function Companies({
   const notice = await readNotice(q1(q.m));
   const typed = notice?.form === 'add' ? notice.values : undefined;
   const companies = await services().fleet.listCompanies(auth);
+  const editing = companies.find((c) => c.id === q1(q.edit));
+  const edited = notice?.form === 'edit' ? notice.values : undefined;
   return (
     <Shell
       auth={auth}
@@ -28,92 +31,67 @@ export default async function Companies({
     >
       <Flash notice={notice} />
       <div className="page">
-        <section aria-label="Companies and bay limits">
-          <div className="tw">
-            <table>
-              <colgroup>
-                <col />
-                <col style={{ width: 96 }} />
-                <col style={{ width: 96 }} />
-                <col style={{ width: 104 }} />
-                <col style={{ width: 136 }} />
-                <col style={{ width: 112 }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>Company</th>
-                  <th>Vehicles</th>
-                  <th>Inside now</th>
-                  <th>Bay limit</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {companies.map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      <input
-                        className="in"
-                        form={`company-${c.id}`}
-                        name="name"
-                        defaultValue={c.name}
-                        required
-                        maxLength={80}
-                        aria-label={`Name of ${c.name}`}
-                      />
-                    </td>
-                    <td className="mono mut">{c.vehicles}</td>
-                    <td className="mono mut">{c.inside}</td>
-                    <td colSpan={3} style={{ padding: 0 }}>
-                      <form
-                        action={updateCompanyAction}
-                        id={`company-${c.id}`}
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '104px 136px 112px',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <input type="hidden" name="csrf" value={auth.csrf} />
-                        <input type="hidden" name="id" value={c.id} />
-                        <input type="hidden" name="was" value={c.name} />
-                        <input
-                          className="in mono"
-                          style={{ width: 88 }}
-                          name="bayLimit"
-                          type="number"
-                          min={0}
-                          max={100000}
-                          defaultValue={c.bayLimit}
-                          aria-label={`Bay limit for ${c.name}`}
-                        />
-                        <select
-                          className="in"
-                          style={{ width: 120 }}
-                          name="status"
-                          defaultValue={c.status}
-                          aria-label={`Status for ${c.name}`}
-                        >
-                          <option value="ACTIVE">Active</option>
-                          <option value="SUSPENDED">Suspended</option>
-                        </select>
-                        <span style={{ textAlign: 'right' }}>
-                          <button className="btn" type="submit">
-                            Save
-                          </button>
-                        </span>
-                      </form>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-        <p className="mut">
-          A bay limit of 0 means every vehicle of that company counts as over the limit.
-        </p>
+        {editing ? (
+          <section aria-label="Edit a company">
+            <div className="sh">
+              <h2>Edit {editing.name}</h2>
+              <Link className="link" href="/companies">
+                Cancel
+              </Link>
+            </div>
+            <form
+              action={updateCompanyAction}
+              className="row"
+              key={edited ? notice!.nonce : editing.id}
+            >
+              <input type="hidden" name="csrf" value={auth.csrf} />
+              <input type="hidden" name="id" value={editing.id} />
+              {/* What the page showed: only what was changed from it is saved. */}
+              <input type="hidden" name="wasName" value={editing.name} />
+              <input type="hidden" name="wasBayLimit" value={editing.bayLimit} />
+              <input type="hidden" name="wasStatus" value={editing.status} />
+              <div className="field">
+                <label htmlFor="e-name">Name</label>
+                <input
+                  className="in"
+                  id="e-name"
+                  name="name"
+                  required
+                  maxLength={80}
+                  defaultValue={edited?.name ?? editing.name}
+                />
+              </div>
+              <div className="field sm">
+                <label htmlFor="e-limit">Bay limit</label>
+                <input
+                  className="in mono"
+                  id="e-limit"
+                  name="bayLimit"
+                  type="number"
+                  min={0}
+                  max={100000}
+                  required
+                  defaultValue={edited?.bayLimit ?? editing.bayLimit}
+                />
+              </div>
+              <div className="field sm">
+                <label htmlFor="e-status">Status</label>
+                <select
+                  className="in"
+                  id="e-status"
+                  name="status"
+                  defaultValue={edited?.status ?? editing.status}
+                >
+                  <option value="ACTIVE">Active</option>
+                  <option value="SUSPENDED">Suspended</option>
+                </select>
+              </div>
+              <button className="btn primary wide" type="submit">
+                Save company
+              </button>
+            </form>
+          </section>
+        ) : null}
         <section aria-label="Add a company">
           <details className="add" open={typed !== undefined}>
             <summary>Add a company</summary>
@@ -150,6 +128,59 @@ export default async function Companies({
             </div>
           </details>
         </section>
+        <section aria-label="Companies and bay limits">
+          <div className="tw">
+            <table>
+              <colgroup>
+                <col />
+                <col style={{ width: 96 }} />
+                <col style={{ width: 96 }} />
+                <col style={{ width: 96 }} />
+                <col style={{ width: 120 }} />
+                <col style={{ width: 112 }} />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Company</th>
+                  <th>Vehicles</th>
+                  <th>Inside now</th>
+                  <th>Bay limit</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {companies.map((c) => (
+                  <tr key={c.id}>
+                    <td className="tip l" tabIndex={0} data-tip={c.name}>
+                      <span className="c">{c.name}</span>
+                    </td>
+                    <td className="mono mut">{c.vehicles}</td>
+                    <td className="mono mut">{c.inside}</td>
+                    <td className="mono mut">{c.bayLimit}</td>
+                    <td>
+                      <span className={`st ${c.status === 'ACTIVE' ? 'ok' : 'flag'}`}>
+                        <span>{c.status === 'ACTIVE' ? 'Active' : 'Suspended'}</span>
+                      </span>
+                    </td>
+                    <td>
+                      <Link
+                        className="btn"
+                        href={`/companies?edit=${c.id}`}
+                        aria-label={`Edit ${c.name}`}
+                      >
+                        Edit
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <p className="mut">
+          A bay limit of 0 means every vehicle of that company counts as over the limit.
+        </p>
       </div>
     </Shell>
   );

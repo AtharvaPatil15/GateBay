@@ -2,10 +2,10 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { AuthContext } from '../../server/auth/types';
 import { services } from '../../server/container';
-import { logoutAction } from '../actions';
 import { DemoBar } from '../demo/DemoBar';
 import { LiveRefresh } from './LiveRefresh';
 import { MenuButton, RailToggle, TableLabels } from './RailToggle';
+import { SignOut } from './SignOut';
 
 const ICONS = {
   overview: (
@@ -199,10 +199,7 @@ export async function Shell(props: {
           <div className="railfoot" id="rail-foot">
             <div className="who">{me.name}</div>
             <div className="role">{LABEL[auth.role]}</div>
-            <form action={logoutAction}>
-              <input type="hidden" name="csrf" value={auth.csrf} />
-              <button type="submit">Sign out</button>
-            </form>
+            <SignOut csrf={auth.csrf}>Sign out</SignOut>
           </div>
         </aside>
         <main>

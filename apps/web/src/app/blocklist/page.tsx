@@ -2,6 +2,7 @@ import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { addBlockAction, removeBlockAction } from '../actions';
+import { Confirm } from '../_ui/Confirm';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
 import { dateText, q1, showPlate } from '../_ui/format';
@@ -97,21 +98,12 @@ export default async function Blocklist({
                       </td>
                       <td className="mono mut">{dateText(e.createdAt, timeZone)}</td>
                       <td>
-                        {/* Two steps without script: open, then confirm. */}
-                        <details>
-                          <summary className="btn">Remove</summary>
-                          <form action={removeBlockAction}>
-                            <input type="hidden" name="csrf" value={auth.csrf} />
-                            <input type="hidden" name="id" value={e.id} />
-                            <button
-                              className="btn danger"
-                              type="submit"
-                              aria-label={`Confirm removing ${showPlate(e.plate)}`}
-                            >
-                              Confirm
-                            </button>
-                          </form>
-                        </details>
+                        <Confirm
+                          label="Remove"
+                          confirm={`Confirm removing ${showPlate(e.plate)}`}
+                          action={removeBlockAction}
+                          fields={{ csrf: auth.csrf, id: e.id }}
+                        />
                       </td>
                     </tr>
                   ))}

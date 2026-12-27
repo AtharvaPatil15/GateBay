@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { dateText, dateTimeText, timeText } from '../src/app/_ui/format';
+import { isoLocal } from '../src/lib/time';
 import { BuildingService } from '../src/server/building';
 import { FleetService, checkCsv } from '../src/server/fleet';
 import {
@@ -56,6 +57,19 @@ describe('times are shown in the building’s zone', () => {
     expect(timeText(at, 'UTC')).toBe('20:00:05');
     expect(dateText(at, 'Not/AZone')).toBe('2027-01-01');
     expect(dateText('2026-05-01', 'Asia/Kolkata')).toBe('2026-05-01');
+  });
+
+  it('writes a moment for a file with the offset that held then', () => {
+    expect(isoLocal(at, 'Asia/Kolkata')).toBe('2027-01-01T01:30:05+05:30');
+    expect(isoLocal(at, 'Not/AZone')).toBe('2027-01-01T01:30:05+05:30');
+    expect(isoLocal(at, 'UTC')).toBe('2026-12-31T20:00:05+00:00');
+    expect(isoLocal(at, 'America/New_York')).toBe('2026-12-31T15:00:05-05:00');
+    // 01:30 happens twice in London on 31 October 2027; the offset says which one
+    const first = new Date('2027-10-31T00:30:00Z');
+    expect(isoLocal(first, 'Europe/London')).toBe('2027-10-31T01:30:00+01:00');
+    expect(isoLocal(new Date('2027-10-31T01:30:00Z'), 'Europe/London')).toBe(
+      '2027-10-31T01:30:00+00:00',
+    );
   });
 });
 

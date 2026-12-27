@@ -59,6 +59,19 @@ for (const width of [390, 320]) {
       await fits(page, path);
     }
 
+    // Records that are read take little room: the plate and the decision, then the rest in small text.
+    for (const [path, tallest] of [
+      ['/log', 90],
+      ['/vehicles', 110],
+    ] as const) {
+      await page.goto(path);
+      await page.waitForLoadState('networkidle');
+      for (const row of await page.locator('main tbody tr').all())
+        expect((await row.boundingBox())!.height, path).toBeLessThanOrEqual(tallest);
+      for (const b of await page.locator('main tbody .btn:visible').all())
+        expect((await b.boundingBox())!.height, path).toBeGreaterThanOrEqual(44);
+    }
+
     // the third column, hidden before, now shows with its heading
     await page.goto('/people');
     await expect(page.locator('td[data-label="Role"]').first()).toBeVisible();

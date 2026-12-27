@@ -151,6 +151,7 @@ export {
 export { sweepLimits, type Limit, type LimitUse, type LimitsApi } from './limits';
 export { EncryptedFileStore, imageKey, type ImageStore } from './storage';
 export {
+  clearClosedMessages,
   dispatchDue,
   escalateAndExpire,
   fakeTransport,

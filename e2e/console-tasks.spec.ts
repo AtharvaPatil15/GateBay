@@ -39,10 +39,7 @@ test('a refused form keeps what was typed and names the problem', async ({ page 
   await startDemo(page, 'Building manager');
 
   await page.goto('/companies');
-  const taken = await page
-    .getByLabel(/^Name of /)
-    .first()
-    .inputValue();
+  const taken = await page.locator('tbody tr').first().locator('td').first().innerText();
   await unfold(page, 'Add a company');
   await page.locator('#name').fill(taken);
   await page.locator('#bayLimit').fill('7');
@@ -120,11 +117,24 @@ test('vehicles, companies and the blocklist: edit, rename, and a removal that as
   await expect(page.locator('main')).toContainText(
     'A bay limit of 0 means every vehicle of that company counts as over the limit.',
   );
-  const name = page.getByLabel(/^Name of /).first();
-  await name.fill('Renamed Company');
-  await page.locator('tbody tr').first().getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('tbody .in')).toHaveCount(0); // plain rows, not a list of open forms
+  await page
+    .getByRole('link', { name: /^Edit / })
+    .first()
+    .click();
+  const before = await page.locator('#e-name').inputValue();
+  await page.locator('#e-name').fill('Renamed Company');
+  await page.locator('#e-limit').fill('');
+  // An emptied limit is stopped in the browser, and by the server when it gets there.
+  await page.locator('#e-limit').evaluate((i) => i.removeAttribute('required'));
+  await page.getByRole('button', { name: 'Save company' }).click();
+  await expect(page.locator('.msg.err')).toContainText('The bay limit is a whole number');
+  await expect(page.getByRole('heading', { name: `Edit ${before}` })).toBeVisible();
+  await expect(page.locator('#e-name')).toHaveValue('Renamed Company');
+  await page.locator('#e-limit').fill('7');
+  await page.getByRole('button', { name: 'Save company' }).click();
   await expect(page.locator('.msg.ok')).toHaveText('Saved.');
-  await expect(page.getByLabel('Name of Renamed Company')).toHaveValue('Renamed Company');
+  await expect(page.locator('tbody tr', { hasText: 'Renamed Company' })).toContainText('7');
 
   await page.goto('/blocklist');
   await unfold(page, 'Add a plate');
@@ -140,6 +150,82 @@ test('vehicles, companies and the blocklist: edit, rename, and a removal that as
   await confirm.click();
   await expect(page.locator('.msg.ok')).toHaveText('Removed.');
   await expect(entry).toHaveCount(0);
+});
+
+test('disabling, deactivating and revoking ask first', async ({ page }) => {
+  await startDemo(page, 'Building manager');
+  for (const [path, label, gone] of [
+    ['/vehicles', 'Deactivate', false],
+    ['/people', 'Disable', true],
+    ['/passes', 'Revoke', true],
+    ['/devices', 'Revoke', true],
+  ] as const) {
+    await page.goto(path);
+    const row = page
+      .locator('tbody tr')
+      .filter({ has: page.locator('summary', { hasText: label }) })
+      .first();
+    const name = (await row.locator('td').first().innerText()).split('\n')[0]!;
+    const mine = page.locator('tbody tr', { hasText: name }).first();
+    const confirm = mine.getByRole('button', { name: /^Confirm / });
+    await expect(confirm).toBeHidden();
+    await mine.locator('summary').click();
+    await expect(page.locator('.msg'), `${path}: the first press only asks`).toHaveCount(0);
+    await confirm.click();
+    await expect(page.locator('.msg.ok')).toBeVisible();
+    // a vehicle leaves the list; the others stay, without the button
+    if (gone) await expect(mine.locator('summary')).toHaveCount(0);
+    else await expect(page.locator('tbody tr', { hasText: name })).toHaveCount(0);
+  }
+});
+
+test('the gate log is filtered by plate, from the overview too, and the file follows', async ({
+  page,
+}) => {
+  await startDemo(page, 'Building manager');
+  const late = page.locator('.attn tr', { hasText: 'Overstay' }).first();
+  const plate = (await late.locator('td').nth(1).innerText()).trim();
+  await late.getByRole('link', { name: 'View log' }).click();
+  await page.waitForURL(/\/log\?plate=/);
+  const field = page.getByLabel('Plate', { exact: true });
+  await expect(field).toHaveValue(plate.replace(/\s/g, ''));
+  const plates = page.locator('tbody td.first');
+  await expect(plates.first()).toContainText(plate);
+  expect(new Set(await plates.allInnerTexts()).size).toBe(1);
+
+  await field.fill(plate.toLowerCase());
+  await page.getByRole('button', { name: 'Filter' }).click();
+  await expect(plates.first()).toContainText(plate);
+  const href = (await page.getByRole('link', { name: 'Download CSV' }).getAttribute('href'))!;
+  const csv = await (await page.request.get(href)).text();
+  const rows = csv.trim().split('\r\n').slice(1);
+  expect(rows.length).toBeGreaterThan(0);
+  for (const r of rows) {
+    expect(r).toContain(plate.replace(/\s/g, ''));
+    expect(r).toContain('+05:30,'); // building time, as on the screen
+  }
+
+  // A refused car on the blocklist belongs to no company, and is not called a visitor.
+  await page.goto('/log?result=DENIED');
+  const denied = page.locator('tbody tr', { hasText: 'On the blocklist' }).first();
+  await expect(denied.locator('td').nth(3)).toHaveText('\u2014');
+});
+
+test('visitor passes are searched, and an old one can be found and revoked', async ({ page }) => {
+  await startDemo(page, 'Company admin');
+  await page.goto('/passes');
+  await unfold(page, 'New pass');
+  await page.locator('#p-name').fill('Findable Visitor');
+  await page.getByRole('button', { name: 'Create pass' }).click();
+  await expect(page.locator('section[aria-label="Pass details"]')).toBeVisible();
+  await page.getByLabel('Search by visitor or plate').fill('findable');
+  await page.getByRole('button', { name: 'Search' }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  await page.locator('tbody summary').click();
+  await page.getByRole('button', { name: /^Confirm revoking/ }).click();
+  await expect(page.locator('.msg.ok')).toHaveText('Revoked.');
+  await expect(page).toHaveURL(/q=findable/); // back in the same list
+  await expect(page.locator('tbody tr')).toContainText('Revoked');
 });
 
 test('a waiting request is on the overview with a way to answer, and its messages can be looked up', async ({
