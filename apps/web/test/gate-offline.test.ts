@@ -267,3 +267,165 @@ describe('entries still on a phone whose device was revoked (known issue 21)', (
     expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-1']);
   });
 });
+
+describe('a phone whose clock was wrong', () => {
+  const HOUR = 3600_000;
+  const RIGHT = Date.parse('2026-12-27T08:00:00Z');
+  /** The right time, the phone's clock, and the page's steady clock. */
+  let now: number, wall: number, steady: number;
+  const pass = (ms: number) => {
+    now += ms;
+    wall += ms;
+    steady += ms;
+  };
+  /** As most browsers outside Windows do it: the steady clock stands still while the phone sleeps. */
+  const sleep = (ms: number) => {
+    now += ms;
+    wall += ms;
+  };
+  const setClock = (by: number) => {
+    wall += by;
+  };
+  /** The server: it says the time in its Date header and accepts everything. */
+  const serve = (url: string, init: { body?: unknown }) => {
+    if (url !== '/api/health') return accept(url, init);
+    return new Response('{}', { headers: { date: new Date(now).toUTCString() } });
+  };
+  const posted = () =>
+    fetchMock.mock.calls
+      .filter(([url]) => url !== '/api/health')
+      .map(([, init]) => JSON.parse(init.body as string));
+  /** What the first event sent says about its clock. */
+  const said = () => {
+    const { clockShiftMs, clockUncertain } = posted()[0].events[0];
+    return { clockShiftMs, clockUncertain };
+  };
+  const nothing = { clockShiftMs: undefined, clockUncertain: undefined };
+
+  beforeEach(() => {
+    now = wall = RIGHT;
+    steady = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => wall);
+    vi.spyOn(performance, 'now').mockImplementation(() => steady);
+    fetchMock.mockImplementation(serve);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('sends its own time with a right clock, and nothing per event', async () => {
+    await enqueue(entry(0));
+    await enqueue(entry(1, 'refusal'));
+    pass(HOUR);
+    await flush(send, ME);
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain('/api/health');
+    const [batch, refusal] = posted();
+    expect(batch.sentAt).toBe(new Date(wall).toISOString());
+    expect(refusal.sentAt).toBe(batch.sentAt);
+    expect(Object.keys(batch.events[0]).sort()).toEqual(
+      ['clientEventId', 'direction', 'gateId', 'occurredAt', 'plate'].sort(),
+    );
+    expect(refusal).not.toHaveProperty('clockShiftMs');
+  });
+
+  it('leaves a clock that was wrong all along to the sending time', async () => {
+    setClock(3 * HOUR);
+    await enqueue(entry(0));
+    pass(HOUR);
+    await flush(send, ME);
+    expect(said()).toEqual(nothing);
+    expect(posted()[0].sentAt).toBe(new Date(wall).toISOString());
+  });
+
+  it('says how far the clock was set back, for entries and turn-aways', async () => {
+    setClock(3 * HOUR);
+    await enqueue(entry(0));
+    await enqueue(entry(1, 'refusal'));
+    pass(HOUR);
+    setClock(-3 * HOUR);
+    await flush(send, ME);
+    expect(said()).toEqual({ clockShiftMs: -3 * HOUR, clockUncertain: undefined });
+    expect(posted()[1].clockShiftMs).toBe(-3 * HOUR);
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/health')).toHaveLength(1);
+  });
+
+  it('adds what is still wrong at sending to what was set back', async () => {
+    setClock(3 * HOUR);
+    await enqueue(entry(0));
+    setClock(-2 * HOUR);
+    await flush(send, ME);
+    expect(said().clockShiftMs).toBe(-3 * HOUR);
+  });
+
+  it.each([
+    ['back', -2 * HOUR],
+    ['forward', 2 * HOUR],
+  ])('sends 0 for an entry made before the clock was set %s wrong', async (_name, by) => {
+    await enqueue(entry(0));
+    await enqueue(entry(1, 'refusal'));
+    pass(HOUR);
+    setClock(by);
+    await flush(send, ME);
+    expect(said()).toEqual({ clockShiftMs: 0, clockUncertain: undefined });
+    expect(posted()[1].clockShiftMs).toBe(0);
+  });
+
+  it.each([
+    ['a right clock', 0],
+    ['a fast clock', HOUR],
+    ['a slow clock', -HOUR],
+  ])('does not take sleep for a change of %s', async (_name, error) => {
+    setClock(error);
+    await enqueue(entry(0));
+    await enqueue(entry(1, 'refusal'));
+    sleep(5 * HOUR);
+    await flush(send, ME);
+    expect(said()).toEqual(nothing);
+    expect(posted()[1]).not.toHaveProperty('clockShiftMs');
+  });
+
+  it('ignores a change of a minute or less', async () => {
+    await enqueue(entry(0));
+    setClock(-60_000);
+    await flush(send, ME);
+    expect(said()).toEqual(nothing);
+  });
+
+  it('cannot tell after the page was loaded again', async () => {
+    await enqueue(entry(0));
+    await enqueue(entry(1, 'refusal'));
+    vi.resetModules();
+    const reloaded = await import('../src/app/gate/offline');
+    await reloaded.flush(send, ME);
+    expect(said()).toEqual({ clockShiftMs: undefined, clockUncertain: true });
+    // A turn-away decides nothing about who is inside, and its endpoint takes no such word.
+    expect(posted()[1]).not.toHaveProperty('clockUncertain');
+    expect(posted()[1]).not.toHaveProperty('clockShiftMs');
+  });
+
+  it('cannot tell how far when the server does not say the time', async () => {
+    setClock(3 * HOUR);
+    await enqueue(entry(0));
+    setClock(-3 * HOUR);
+    fetchMock.mockImplementation((url, init) =>
+      url === '/api/health' ? json(200, {}) : accept(url, init),
+    );
+    await flush(send, ME);
+    expect(said()).toEqual({ clockShiftMs: undefined, clockUncertain: true });
+  });
+
+  it('keeps the entries when the time cannot be asked for', async () => {
+    setClock(3 * HOUR);
+    await enqueue(entry(0));
+    setClock(-3 * HOUR);
+    fetchMock.mockImplementation(() => Promise.reject(new TypeError('offline')));
+    expect(await flush(send, ME)).toMatchObject({ sent: 0, failed: true });
+    expect(await pending()).toHaveLength(1);
+  });
+
+  it('hands over only what the manager’s list takes', async () => {
+    await enqueue(entry(0));
+    fetchMock.mockImplementation(() => json(200, { ok: true }));
+    await handOver(send, ME);
+    expect(posted()[0].events[0]).not.toHaveProperty('page');
+    expect(posted()[0].events[0]).not.toHaveProperty('clockDiff');
+  });
+});

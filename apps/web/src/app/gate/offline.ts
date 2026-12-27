@@ -30,7 +30,16 @@ export interface QueuedEvent {
   passId?: string;
   /** The photo this plate was read from. */
   plateReadId?: string;
+  /** The page load that saved it, and `clockDiff` then. Added here; neither is sent. */
+  page?: string;
+  clockDiff?: number;
 }
+
+const PAGE = Math.random().toString(36).slice(2);
+/** The phone's clock minus the page's own steady one: it moves when the clock is set. */
+const clockDiff = () => Date.now() - (performance.timeOrigin + performance.now());
+/** The server, too, ignores a minute or less. */
+const CLOCK_SLACK_MS = 60_000;
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -64,7 +73,8 @@ async function run<T>(
   });
 }
 
-export const enqueue = (e: QueuedEvent) => run(EVENTS, 'readwrite', (s) => s.add(e));
+export const enqueue = (e: QueuedEvent) =>
+  run(EVENTS, 'readwrite', (s) => s.add({ ...e, page: PAGE, clockDiff: clockDiff() }));
 export const pending = () => run<QueuedEvent[]>(EVENTS, 'readonly', (s) => s.getAll());
 export const remove = (seq: number) => run(EVENTS, 'readwrite', (s) => s.delete(seq));
 
@@ -130,6 +140,27 @@ async function ask(send: Send, path: string, body: unknown) {
 }
 
 /**
+ * What to say about the clock an entry was saved with, beyond `sentAt`, which corrects a clock that was as wrong then
+ * as now. `ahead` is our server's time minus the phone's.
+ */
+async function clockOf(
+  e: { page?: string | undefined; clockDiff?: number | undefined },
+  ahead: () => Promise<number>,
+) {
+  // Another page load has another steady clock: nothing to compare with.
+  if (e.page !== PAGE) return { clockUncertain: true };
+  const moved = clockDiff() - e.clockDiff!;
+  if (Math.abs(moved) <= CLOCK_SLACK_MS) return {};
+  const shift = Math.round((await ahead()) + moved);
+  // The clock was right when the entry was saved, and was set wrong afterwards.
+  if (Math.abs(shift) <= CLOCK_SLACK_MS) return { clockShiftMs: 0 };
+  // In many browsers the steady clock stops while the phone sleeps, which looks the same as a clock set forward. Only
+  // a move back is certainly the clock.
+  if (moved > 0) return {};
+  return Number.isNaN(shift) ? { clockUncertain: true } : { clockShiftMs: shift };
+}
+
+/**
  * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
  * retry after a lost answer is safe. Each event's own result is read: an event the server refuses for good is taken
  * out of the queue and reported, so one bad event never blocks the ones behind it. A 401 or 403 stops the run and
@@ -149,18 +180,28 @@ export async function flush(send: Send, owner: string): Promise<SendResult> {
     }
     return r;
   };
+  // Asked for only when an entry needs it, and then once: the Date header of any answer of our server.
+  let asked: Promise<number> | undefined;
+  const ahead = () =>
+    (asked ??= send('/api/health', { method: 'GET' }).then(
+      (res) => Date.parse(res.headers.get('date') ?? '') - Date.now(),
+    ));
+  const sentAt = () => new Date(Date.now()).toISOString();
   try {
     // Entries before this position are sent one at a time, to find the one that made the server refuse a whole batch.
     let singleUntil = 0;
     for (let i = 0; i < all.length;) {
       const e = all[i]!;
       if (e.kind === 'refusal') {
+        const { clockShiftMs } = await clockOf(e, ahead);
         const r = await post('/api/gate/refusals', {
           clientEventId: e.clientEventId,
           gateId: e.gateId,
           plate: e.plate,
           occurredAt: e.occurredAt,
           replay: true,
+          sentAt: sentAt(),
+          ...(clockShiftMs === undefined ? {} : { clockShiftMs }),
           ...(e.plateReadId ? { plateReadId: e.plateReadId } : {}),
         });
         await remove(e.seq!);
@@ -174,9 +215,13 @@ export async function flush(send: Send, owner: string): Promise<SendResult> {
       const max = i < singleUntil ? 1 : BATCH;
       while (i < all.length && all[i]!.kind === 'event' && chunk.length < max)
         chunk.push(all[i++]!);
-      const r = await post('/api/gate/batch', {
-        events: chunk.map(({ seq: _s, kind: _k, owner: _o, ...rest }) => rest),
-      });
+      const events = await Promise.all(
+        chunk.map(async ({ seq: _s, kind: _k, owner: _o, page, clockDiff, ...rest }) => ({
+          ...rest,
+          ...(await clockOf({ page, clockDiff }, ahead)),
+        })),
+      );
+      const r = await post('/api/gate/batch', { sentAt: sentAt(), events });
       if (!r.ok && chunk.length > 1) {
         singleUntil = i;
         i = start;
@@ -217,7 +262,7 @@ export async function handOver(
     for (let i = 0; i < all.length;) {
       const chunk = all.slice(i, i + size);
       const r = await ask(send, '/api/gate/revoked', {
-        events: chunk.map(({ owner: _o, ...rest }) => rest),
+        events: chunk.map(({ owner: _o, page: _p, clockDiff: _d, ...rest }) => rest),
       });
       if (r.ok) {
         for (const e of chunk) await remove(e.seq!);
