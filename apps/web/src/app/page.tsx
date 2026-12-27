@@ -15,6 +15,6 @@ export default async function Home() {
         ? '/requests'
         : auth.role === 'guard'
           ? '/gate'
-          : '/account',
+          : '/platform',
   );
 }

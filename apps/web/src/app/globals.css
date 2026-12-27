@@ -204,6 +204,10 @@ nav .sep {
   background: rgba(255, 255, 255, 0.07);
   color: var(--rail-t-on);
 }
+/* the accent is too dark to see on the dark rail */
+.rail :focus-visible {
+  outline-color: #fff;
+}
 .collapse:focus-visible {
   outline-color: #fff;
 }
@@ -402,12 +406,15 @@ h2 {
   color: var(--t3);
   font-size: 13px;
 }
-.sh a.link {
+.sh a.link,
+td a.link {
   color: var(--accent);
+  font-family: var(--sans);
   font-size: 13px;
   font-weight: 500;
 }
-.sh a.link:hover {
+.sh a.link:hover,
+td a.link:hover {
   text-decoration: underline;
 }
 
@@ -508,7 +515,7 @@ h2 {
 }
 .bay {
   display: grid;
-  grid-template-columns: 128px 80px minmax(0, 1fr);
+  grid-template-columns: 128px 80px minmax(0, 1fr) 24px;
   align-items: center;
   gap: 12px;
   height: 40px;
@@ -553,6 +560,10 @@ h2 {
 }
 .bay.full .t.on {
   background: var(--deny);
+}
+.bay .over {
+  color: var(--deny);
+  font: 500 13px var(--mono);
 }
 .bay.warn .count b {
   color: var(--ask);
@@ -765,6 +776,10 @@ td:last-child {
   }
   .grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* one column: what needs an answer comes before the figures */
+  .attn {
+    order: -1;
   }
   .kpis {
     grid-template-columns: repeat(2, 1fr);
@@ -1125,6 +1140,12 @@ details.add .body {
   color: var(--t2);
   font-size: 13px;
 }
+.gphoto {
+  display: block;
+  width: auto;
+  max-width: min(100%, 640px);
+  height: auto;
+}
 .kv {
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr);
@@ -1290,11 +1311,12 @@ details.add .body {
 }
 .ghint.empty {
   margin: 0;
+  padding: 0; /* .empty, the general empty state, would keep it 48px tall */
   height: 0;
   overflow: hidden;
 }
 .ghint {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 13px;
   line-height: 20px;
   color: var(--ask);
@@ -1606,9 +1628,6 @@ dl.docs dd {
     background: none;
     color: var(--rail-t-on);
   }
-  .rail :focus-visible {
-    outline-color: #fff;
-  }
   .rail nav,
   .rail .railfoot {
     display: none;
@@ -1748,13 +1767,20 @@ dl.docs dd {
   main details.add > summary,
   main .searchbar label.check,
   main .pager a,
-  main .sh a.link {
+  main .sh a.link,
+  main td a.link {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
   }
   main details.add > summary {
     display: flex;
+  }
+  /* 44 px to press, without making the row taller */
+  main td a.link {
+    justify-content: center;
+    min-width: 44px;
+    margin: -12px 0;
   }
   main .searchbar .field {
     flex: 1 1 128px;
@@ -1774,4 +1800,24 @@ dl.docs dd {
     min-width: 0;
     overflow-wrap: anywhere;
   }
+}
+
+/* ---- demo start page, messages sent, and the answered approval page ---- */
+.btn.start {
+  width: 100%;
+}
+.hint.after {
+  margin: 12px 0 0;
+}
+.stepsh {
+  margin: 20px 0 8px;
+  font-size: 15px;
+}
+.btn.open {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+}
+.plate {
+  margin: 8px 0 0;
 }

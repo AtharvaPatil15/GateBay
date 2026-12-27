@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { EncryptedFileStore } from '@gatebay/db';
 import { AppError } from '@gatebay/shared';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PlateService } from '../src/server/plates';
 import {
   HttpPlateReader,
@@ -221,6 +221,26 @@ describe('the reader client', () => {
       { text: 'MH12AB1234', confidence: 0.9 },
       { text: 'KA01AB1234', confidence: 1 },
     ]);
+  });
+
+  it('sends the shared secret when there is one, and a refusal is said in the log without the secret', async () => {
+    const seen: (string | null)[] = [];
+    const spy = (status: number) =>
+      (async (_u: string, init: RequestInit) => {
+        seen.push(new Headers(init.headers).get('x-reader-secret'));
+        return Response.json({ candidates: [] }, { status });
+      }) as unknown as typeof fetch;
+    await new HttpPlateReader('http://r', 500, spy(200), 'shared-secret').read(img);
+    await new HttpPlateReader('http://r', 500, spy(200)).read(img);
+    expect(seen).toEqual(['shared-secret', null]);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(
+      new HttpPlateReader('http://r', 500, spy(401), 'shared-secret').read(img),
+    ).rejects.toMatchObject({ why: 'down' });
+    expect(log).toHaveBeenCalledOnce();
+    expect(String(log.mock.calls[0])).toContain('READER_SECRET');
+    expect(String(log.mock.calls[0])).not.toContain('shared-secret');
+    log.mockRestore();
   });
 
   it('maps a dead service, a timeout and a bad answer to ReaderUnavailable', async () => {

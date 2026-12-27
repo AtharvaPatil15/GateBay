@@ -1,3 +1,4 @@
+import { MIN_SECRET, previousSecrets } from '@gatebay/shared';
 import { z } from 'zod';
 
 const DEV_SECRET = 'dev-only-secret-change-me-0123456789abcdef';
@@ -8,6 +9,19 @@ const blankIsUnset = (v: unknown) => (typeof v === 'string' && v.trim() === '' ?
 const schema = z.object({
   DATABASE_URL_APP: z.string().min(1),
   APP_SECRET: z.string().min(32, 'APP_SECRET must be at least 32 characters'),
+  // After APP_SECRET changes: the older ones, separated by commas. They open stored photos and recognise gate phones
+  // registered before the change; nothing new is made with them.
+  APP_SECRET_PREVIOUS: z
+    .string()
+    .optional()
+    .transform((v, ctx) => {
+      try {
+        return previousSecrets(v);
+      } catch (e) {
+        ctx.addIssue({ code: 'custom', message: (e as Error).message });
+        return z.NEVER;
+      }
+    }),
   APP_URL: z.string().url().default('http://localhost:3000'),
   NOTIFY_MODE: z.literal('fake').default('fake'),
   // Set to 'true' only when a proxy you control sits in front and overwrites X-Forwarded-For.
@@ -36,6 +50,15 @@ const schema = z.object({
   // Plate photos: encrypted files in this folder, and the optional reader service (ADR-007, FR-26 to FR-28).
   IMAGE_DIR: z.string().default('.local/images'),
   READER_URL: z.string().url().default('http://127.0.0.1:8090'),
+  // Sent to the reader with every photo. The reader requires it unless it listens on this computer only.
+  READER_SECRET: z.preprocess(
+    blankIsUnset,
+    z
+      .string()
+      .min(MIN_SECRET, `must be at least ${MIN_SECRET} characters`)
+      .regex(/^[\x21-\x7e]+$/, 'must be plain characters without spaces')
+      .optional(),
+  ),
   READER_TIMEOUT_MS: z.coerce.number().int().min(200).max(30000).default(6000),
   // Demo mode: anyone may get a private sandbox (doc 01 section 6). Off unless set. Real providers stay off either way.
   DEMO_MODE: z.enum(['true', 'false']).default('false'),

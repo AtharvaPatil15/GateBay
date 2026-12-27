@@ -259,6 +259,7 @@ describe('definer functions (paths with no tenant context)', () => {
  */
 const DEFINER_FUNCTIONS = [
   'accept_invitation',
+  'app_is_platform_admin',
   'app_manages_user',
   'approval_public',
   'auth_lookup_user',
@@ -284,6 +285,10 @@ const DEFINER_FUNCTIONS = [
   'pass_public',
   'pass_resolve_code',
   'pass_revoke',
+  'platform_admin_create',
+  'platform_building_create',
+  'platform_buildings',
+  'platform_manager_invite',
   'rate_limit_clear',
   'rate_limit_refund',
   'rate_limit_sweep',

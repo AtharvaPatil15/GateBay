@@ -22,9 +22,21 @@ export default async function Demo({
   return (
     <Gate
       title="Try GateBay"
-      lead="You get a private building with invented companies, cars and people. Nothing you do reaches anyone else, and it is deleted when you stop using it (after 2 hours if you leave at once, up to 24 hours after use)."
+      lead="Gate and parking access for office buildings with many companies. A guard checks a number plate, the company approves the visitor, and the manager sees who is inside."
     >
-      <ul className="steps">
+      {paused ? (
+        <p className="msg err" role="status">
+          The demo is paused for now. Please try again later.
+        </p>
+      ) : (
+        <StartDemo {...(q.invite ? { invite: q.invite } : {})} />
+      )}
+      <p className="hint after">
+        You get a private building with invented companies, cars and people. It is deleted after you
+        leave: within 2 hours if you leave at once, or 24 hours after your last use.
+      </p>
+      <h2 className="stepsh">What to try</h2>
+      <ol className="steps">
         <li>
           You start as the guard. Type a number plate the building does not know, such as
           MH01ZZ4821, and press Check. Choose a company and press Ask the company.
@@ -34,14 +46,7 @@ export default async function Demo({
           Requests and approve the car.
         </li>
         <li>Press Guard, check the same plate again and let the car in.</li>
-      </ul>
-      {paused ? (
-        <p className="msg err" role="status">
-          The demo is paused for now. Please try again later.
-        </p>
-      ) : (
-        <StartDemo {...(q.invite ? { invite: q.invite } : {})} />
-      )}
+      </ol>
       <div className="links">
         <Link href="/demo/docs">Architecture and docs</Link>
         <Link href="/login">Sign in</Link>

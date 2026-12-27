@@ -8,7 +8,8 @@ export const PUB_LANG_NAME: Record<PubLang, string> = { en: 'English', hi: 'ह�
 
 const en = {
   approveTitle: 'A vehicle is at the gate',
-  approveLead: '{company} at {building}. Opening this page changes nothing.',
+  linkTitle: 'Approval link',
+  approveLead: '{company} at {building}. The guard is waiting for your answer.',
   plate: 'Vehicle plate',
   purpose: 'Purpose',
   noPurpose: 'None given',
@@ -46,7 +47,8 @@ type Cat = Record<PubKey, string>;
 
 const hi: Cat = {
   approveTitle: 'गेट पर एक वाहन है',
-  approveLead: '{building} में {company}। यह पेज खोलने से कुछ नहीं बदलता।',
+  linkTitle: 'मंज़ूरी का लिंक',
+  approveLead: '{building} में {company}। गार्ड आपके जवाब का इंतज़ार कर रहा है।',
   plate: 'वाहन नंबर',
   purpose: 'उद्देश्य',
   noPurpose: 'नहीं बताया गया',
@@ -82,7 +84,8 @@ const hi: Cat = {
 
 const mr: Cat = {
   approveTitle: 'गेटवर एक वाहन आहे',
-  approveLead: '{building} मधील {company}. हे पान उघडल्याने काहीही बदलत नाही.',
+  linkTitle: 'मंजुरीची लिंक',
+  approveLead: '{building} मधील {company}. गार्ड तुमच्या उत्तराची वाट पाहत आहे.',
   plate: 'वाहन क्रमांक',
   purpose: 'उद्देश',
   noPurpose: 'सांगितलेला नाही',

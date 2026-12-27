@@ -178,7 +178,10 @@ export class AuthService {
     let deviceId: string | null = null;
     let deviceBuilding: string | null = null;
     if (input.deviceKey) {
-      const dev = await this.d.db.anonymous.resolveDevice(this.deviceKeyHash(input.deviceKey));
+      let dev = await this.d.db.anonymous.resolveDevice(this.deviceKeyHash(input.deviceKey));
+      // A phone registered before APP_SECRET changed. The key itself still has to be right.
+      for (const old of this.d.config.APP_SECRET_PREVIOUS)
+        dev ??= await this.d.db.anonymous.resolveDevice(deviceKeyHmac(old, input.deviceKey));
       const isGuardThere =
         dev && user.memberships.some((m) => m.role === 'guard' && m.building_id === dev.buildingId);
       // A device is for guards only. Someone who also holds a manager or admin role signs in the normal way, with a code.

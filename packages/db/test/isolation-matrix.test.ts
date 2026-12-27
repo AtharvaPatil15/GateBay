@@ -78,7 +78,7 @@ const EXPECT: Record<string, Partial<Record<CtxName, string[]>>> = {
     adminA1: ['adminA1'],
     adminA2: ['adminA2'],
     mgrB: ['mgrB'],
-    pa: ['mgrA', 'guardA', 'adminA1', 'adminA2', 'mgrB', 'pa'],
+    pa: ['pa'],
   },
   membership: {
     mgrA: ['mgrA', 'guardA', 'adminA1', 'adminA2'],
@@ -86,7 +86,7 @@ const EXPECT: Record<string, Partial<Record<CtxName, string[]>>> = {
     adminA1: ['adminA1'],
     adminA2: ['adminA2'],
     mgrB: ['mgrB'],
-    pa: ['mgrA', 'guardA', 'adminA1', 'adminA2', 'mgrB', 'pa'],
+    pa: ['pa'],
   },
   guard_device: { mgrA: ['A'], mgrB: ['B'] },
   session: {
@@ -105,7 +105,7 @@ const EXPECT: Record<string, Partial<Record<CtxName, string[]>>> = {
     mgrB: ['mgrB'],
     pa: ['pa'],
   },
-  auth_token: { mgrA: ['A'], mgrB: ['B'], pa: ['A', 'B'] },
+  auth_token: { mgrA: ['A'], mgrB: ['B'] },
   vehicle: {
     mgrA: ['A1', 'A2'],
     guardA: ['A1', 'A2'],

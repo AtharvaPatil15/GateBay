@@ -1,5 +1,6 @@
 'use server';
 import { cookies } from 'next/headers';
+import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { AppError, forbidden, invalid, notFound } from '@gatebay/shared';
 import { z } from 'zod';
@@ -346,6 +347,55 @@ export async function revokeDeviceAction(f: FormData): Promise<void> {
     await services().auth.revokeDevice(auth, idOf(f, 'id'));
     return 'revoked';
   });
+}
+
+// ------------------------------------------------------------ platform admin
+
+export interface PlatformState {
+  error?: string;
+  /** The invitation link, returned once to the person who made it, and whom it is for. */
+  link?: string;
+  email?: string;
+  /** What was typed into a refused form. */
+  values?: Record<string, string>;
+}
+
+async function platformForm(
+  f: FormData,
+  keys: string[],
+  run: (auth: Awaited<ReturnType<typeof signedIn>>) => Promise<{ link: string }>,
+): Promise<PlatformState> {
+  const auth = await signedIn(f, ['platform_admin']);
+  try {
+    const { link } = await run(auth);
+    revalidatePath('/platform');
+    return { link, email: str(f, 'email').trim() };
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    return { error: problemCode(e), values: typed(f, '', ...keys).values };
+  }
+}
+
+export async function createBuildingAction(_: PlatformState, f: FormData): Promise<PlatformState> {
+  const keys = ['organisation', 'building', 'gate', 'managerName', 'email'];
+  return platformForm(f, keys, (auth) =>
+    services().platform.createBuilding(auth, {
+      organisation: str(f, 'organisation'),
+      building: str(f, 'building'),
+      gate: str(f, 'gate'),
+      managerName: str(f, 'managerName'),
+      email: str(f, 'email'),
+    }),
+  );
+}
+
+export async function inviteManagerAction(_: PlatformState, f: FormData): Promise<PlatformState> {
+  return platformForm(f, ['buildingId', 'managerName', 'email'], (auth) =>
+    services().platform.inviteManager(auth, idOf(f, 'buildingId'), {
+      managerName: str(f, 'managerName'),
+      email: str(f, 'email'),
+    }),
+  );
 }
 
 // ------------------------------------------------------------ building: settings, gates, blocklist, sync issues
