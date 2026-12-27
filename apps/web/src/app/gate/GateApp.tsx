@@ -178,6 +178,8 @@ export function GateApp(props: {
     const down = () => setOnline(false);
     window.addEventListener('online', up);
     window.addEventListener('offline', down);
+    // A page that opens with no network never hears an 'offline' event, so it looks for itself.
+    if (!navigator.onLine) down();
     return () => {
       clearInterval(iv);
       window.removeEventListener('online', up);

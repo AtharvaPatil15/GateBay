@@ -321,7 +321,7 @@ describe('gate log', () => {
       const { csv, truncated } = await building.exportLog(mgr, { result: 'TURNED_AWAY' });
       expect(truncated).toBe(false);
       const lines = csv.trim().split('\r\n');
-      expect(lines[0]).toBe('time,direction,plate,company,result,reason,flagged,gate');
+      expect(lines[0]).toBe('time,direction,plate,company,result,reason,flagged,gate,sent_later');
       const row = lines.find((l) => l.includes('MH12CS0001'))!;
       expect(row).toContain(`"'=HYPERLINK(""x"")"`);
       expect(await exports()).toBe(before + 1);
@@ -331,6 +331,38 @@ describe('gate log', () => {
     } finally {
       await f.admin.query(`UPDATE gate SET name = 'Main gate A' WHERE id = $1`, [ID.gateA]);
     }
+  });
+});
+
+describe('an entry that was sent long after it happened', () => {
+  it('says how much later, in the log and in the file; one that came at once says nothing', async () => {
+    const MIN = 60_000;
+    const late = ['MH12SL0001', 'MH12SL0002', 'MH12SL0003'] as const;
+    const minutes = [185, 40, 14];
+    const online = 'MH12SL0004';
+    await gate.batch(
+      guard,
+      late.map((plate, i) => ({
+        clientEventId: randomUUID(),
+        gateId: ID.gateA,
+        direction: 'OUT' as const,
+        plate,
+        occurredAt: new Date(Date.now() - minutes[i]! * MIN),
+      })),
+    );
+    await gate.record(guard, {
+      clientEventId: randomUUID(),
+      gateId: ID.gateA,
+      direction: 'OUT',
+      plate: online,
+    });
+    const rows = (await building.log(mgr, { flaggedOnly: true })).rows;
+    const of = (plate: string) => rows.find((r) => r.plate === plate)!.sentLater;
+    expect([...late, online].map(of)).toEqual(['sent 3 h later', 'sent 40 min later', null, null]); // prettier-ignore
+    const { csv } = await building.exportLog(mgr, {});
+    const line = (plate: string) => csv.split('\r\n').find((l) => l.includes(plate))!;
+    expect(line(late[0])).toMatch(/,sent 3 h later$/);
+    expect(line(online)).toMatch(/,$/);
   });
 });
 

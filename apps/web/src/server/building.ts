@@ -1,7 +1,7 @@
 import { appendAudit, dbErrorCode, type Db, type Tx } from '@gatebay/db';
 import { conflict, csvRow, forbidden, invalid, normalisePlate, notFound } from '@gatebay/shared';
 import { z } from 'zod';
-import { isoLocal, zoneOffsetMs } from '../lib/time';
+import { isoLocal, laterText, zoneOffsetMs } from '../lib/time';
 import { toTenant, type AuthContext } from './auth/types';
 
 /** A vehicle inside for longer than this is shown as an overstay on the overview. */
@@ -475,7 +475,17 @@ export class BuildingService {
       // The same clock as the screen and the date filter, with the offset written out.
       const when = (at: Date) => isoLocal(at, b?.timezone ?? 'Asia/Kolkata');
       const lines = [
-        csvRow(['time', 'direction', 'plate', 'company', 'result', 'reason', 'flagged', 'gate']),
+        csvRow([
+          'time',
+          'direction',
+          'plate',
+          'company',
+          'result',
+          'reason',
+          'flagged',
+          'gate',
+          'sent_later',
+        ]),
       ];
       for (const r of rows.slice(0, EXPORT_MAX))
         lines.push(
@@ -488,6 +498,7 @@ export class BuildingService {
             r.reason,
             r.flagged,
             r.gate,
+            r.sentLater,
           ]),
         );
       await appendAudit(tx, {
@@ -555,6 +566,7 @@ export class BuildingService {
         reason_code: true,
         flagged: true,
         occurred_at: true,
+        created_at: true,
         company: { select: { name: true } },
         gate: { select: { name: true } },
       },
@@ -571,6 +583,7 @@ export class BuildingService {
       flagged: r.flagged,
       company: r.company?.name ?? null,
       gate: r.gate.name,
+      sentLater: laterText(r.occurred_at, r.created_at),
     }));
   }
 
