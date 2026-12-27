@@ -180,6 +180,25 @@ export async function dispatchDue(
   return out;
 }
 
+/**
+ * A message that failed or was cancelled keeps its text while the request is open, and with it a working answer link.
+ * Once the request is closed nobody needs either, so the text goes. A demo sandbox keeps it: its outbox is where the
+ * messages are read, and it is deleted as a whole within days.
+ */
+export async function clearClosedMessages(db: Db): Promise<{ cleared: number }> {
+  const cleared = await db.withContext(
+    { role: 'worker' },
+    (tx) => tx.$executeRaw`
+      UPDATE notification n SET body_rendered = NULL
+        FROM access_request r, building b, organisation o
+       WHERE r.id = n.access_request_id AND r.building_id = n.building_id
+         AND b.id = n.building_id AND o.id = b.organisation_id
+         AND n.status IN ('FAILED', 'CANCELLED') AND n.body_rendered IS NOT NULL
+         AND r.status NOT IN ('PENDING', 'ESCALATED') AND o.sandbox_id IS NULL`,
+  );
+  return { cleared };
+}
+
 async function recordResult(tx: Tx, n: Due, r: SendResult, at: Date): Promise<void> {
   if (r.ok) {
     // A message that really went out holds a working answer link that nobody needs here any more, so the text goes in

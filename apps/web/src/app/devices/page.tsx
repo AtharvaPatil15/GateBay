@@ -2,6 +2,7 @@ import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { revokeDeviceAction } from '../actions';
+import { Confirm } from '../_ui/Confirm';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
 import { dateText, q1 } from '../_ui/format';
@@ -24,6 +25,12 @@ export default async function Devices({
     <Shell auth={auth} current="devices" title="Devices" sub="Gate tablets that guards sign in on">
       <Flash notice={notice} />
       <div className="page">
+        <section aria-label="Register a device">
+          <div className="sh">
+            <h2>Register a device</h2>
+          </div>
+          <RegisterDevice csrf={auth.csrf} />
+        </section>
         <section aria-label="Registered devices">
           {devices.length === 0 ? (
             <p className="empty">No devices yet.</p>
@@ -58,13 +65,13 @@ export default async function Devices({
                       </td>
                       <td>
                         {d.revokedAt ? null : (
-                          <form action={revokeDeviceAction}>
-                            <input type="hidden" name="csrf" value={auth.csrf} />
-                            <input type="hidden" name="id" value={d.id} />
-                            <button className="btn danger" type="submit">
-                              Revoke
-                            </button>
-                          </form>
+                          <Confirm
+                            label="Revoke"
+                            confirm={`Confirm revoking ${d.label}`}
+                            action={revokeDeviceAction}
+                            fields={{ csrf: auth.csrf, id: d.id }}
+                            danger
+                          />
                         )}
                       </td>
                     </tr>
@@ -73,12 +80,6 @@ export default async function Devices({
               </table>
             </div>
           )}
-        </section>
-        <section aria-label="Register a device">
-          <div className="sh">
-            <h2>Register a device</h2>
-          </div>
-          <RegisterDevice csrf={auth.csrf} />
         </section>
       </div>
     </Shell>

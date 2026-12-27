@@ -330,6 +330,7 @@ model notification {
   visitor_pass      visitor_pass?        @relation(fields: [visitor_pass_id, building_id], references: [id, building_id], onDelete: Cascade, onUpdate: NoAction)
 
   @@index([send_after], map: "notification_due_idx", where: raw("(status = 'QUEUED'::notification_status)"))
+  @@index([access_request_id], map: "notification_unsent_text_idx", where: raw("((status = ANY (ARRAY['FAILED'::notification_status, 'CANCELLED'::notification_status])) AND (body_rendered IS NOT NULL))"))
   @@index([access_request_id], map: "notification_request_idx", where: raw("(access_request_id IS NOT NULL)"))
   @@index([visitor_pass_id], map: "notification_pass_idx", where: raw("(visitor_pass_id IS NOT NULL)"))
   @@index([user_id], map: "notification_user_idx", where: raw("(user_id IS NOT NULL)"))

@@ -81,19 +81,21 @@ export default async function Overview() {
                     >
                       <b>{c.inside}</b> of {c.bayLimit}
                     </span>
-                    <span
-                      className="ticks"
-                      role="img"
-                      aria-label={`${c.inside} of ${c.bayLimit} bays occupied`}
-                      style={{ ['--cap' as string]: Math.round((c.bayLimit / largest) * 100) }}
-                    >
-                      {Array.from({ length: Math.min(c.bayLimit, 200) }, (_, i) => (
-                        <i key={i} className={`t${i < c.inside ? ' on' : ''}`} />
-                      ))}
+                    <span className="line">
+                      <span
+                        className="ticks"
+                        role="img"
+                        aria-label={`${c.inside} of ${c.bayLimit} bays occupied`}
+                        style={{ ['--cap' as string]: Math.round((c.bayLimit / largest) * 100) }}
+                      >
+                        {Array.from({ length: Math.min(c.bayLimit, 200) }, (_, i) => (
+                          <i key={i} className={`t${i < c.inside ? ' on' : ''}`} />
+                        ))}
+                      </span>
+                      {c.inside > c.bayLimit ? (
+                        <span className="over">+{c.inside - c.bayLimit}</span>
+                      ) : null}
                     </span>
-                    {c.inside > c.bayLimit ? (
-                      <span className="over">+{c.inside - c.bayLimit}</span>
-                    ) : null}
                   </div>
                 );
               })}
@@ -233,7 +235,7 @@ export default async function Overview() {
             <p className="empty">No gate activity yet.</p>
           ) : (
             <div className="tw">
-              <table>
+              <table className="two events">
                 <colgroup>
                   <col style={{ width: 104 }} />
                   <col style={{ width: 144 }} />
@@ -256,7 +258,7 @@ export default async function Overview() {
                     return (
                       <tr key={e.id}>
                         <td className="mono mut">{timeText(e.at, timeZone)}</td>
-                        <td className="mono">{showPlate(e.plate)}</td>
+                        <td className="mono first">{showPlate(e.plate)}</td>
                         <td className="mut">{e.direction === 'IN' ? 'In' : 'Out'}</td>
                         <td className="mut">
                           <span className="c">{REASON_TEXT[e.reason] ?? e.reason}</span>

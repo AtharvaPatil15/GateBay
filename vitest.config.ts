@@ -18,6 +18,8 @@ for (const key of Object.keys(process.env)) {
 }
 
 export default defineConfig({
+  // Next compiles the screens itself and leaves JSX alone in tsconfig; a test that opens one needs it compiled here.
+  oxc: { jsx: { runtime: 'automatic' } },
   test: {
     include: ['{apps,packages,services}/**/*.test.ts', 'tools/**/*.test.ts'],
     environment: 'node',

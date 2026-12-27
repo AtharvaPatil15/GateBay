@@ -1,5 +1,5 @@
 import { AppError } from '@gatebay/shared';
-import { queuePassMessage, type Db, type Limit, type LimitUse } from '@gatebay/db';
+import { dbErrorCode, queuePassMessage, type Db, type Limit, type LimitUse } from '@gatebay/db';
 import {
   conflict,
   forbidden,
@@ -24,6 +24,7 @@ const DAY = 24 * 3600_000;
 const START_GRACE_MS = 5 * 60_000;
 /** A window of 31 days by the calendar has an hour more in it when the clocks go back. */
 const CLOCK_CHANGE_MS = 3600_000;
+export const PASS_PAGE = 50;
 
 const input = z.object({
   companyId: z.string().uuid().optional(),
@@ -251,13 +252,70 @@ export class PassService {
     };
   }
 
-  async list(auth: AuthContext): Promise<PassView[]> {
+  /**
+   * One page of passes: those that still open the gate first, then the rest, newest first in each part. An old active
+   * pass can so always be found and revoked. A page past the end is the last page.
+   */
+  async list(
+    auth: AuthContext,
+    q: { search?: string; page?: number } = {},
+  ): Promise<{ rows: PassView[]; total: number; page: number; pageSize: number }> {
     if (!auth.buildingId || (auth.role !== 'company_admin' && auth.role !== 'building_manager'))
       throw forbidden();
-    const rows = await this.db.withContext(toTenant(auth), (tx) =>
-      tx.visitor_pass.findMany({ select: this.select, orderBy: { created_at: 'desc' }, take: 100 }),
+    // The database refuses a NUL character; replaced, the search simply matches nothing.
+    const search = (q.search ?? '').replaceAll('\u0000', '\uFFFD').trim().slice(0, 60);
+    const plate = search.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const match = search
+      ? {
+          OR: [
+            // % and _ are typed letters here, not wildcards
+            {
+              visitor_name: {
+                contains: search.replace(/[\\%_]/g, '\\$&'),
+                mode: 'insensitive' as const,
+              },
+            },
+            ...(plate ? [{ plate_norm: { contains: plate } }] : []),
+          ],
+        }
+      : {};
+    const active = { status: 'ACTIVE' as const, valid_to: { gt: this.now() } };
+    const parts = [{ AND: [match, active] }, { AND: [match, { NOT: active }] }];
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const live = await tx.visitor_pass.count({ where: parts[0]! });
+      const total = live + (await tx.visitor_pass.count({ where: parts[1]! }));
+      const page = Math.min(Math.max(q.page ?? 1, 1), Math.max(Math.ceil(total / PASS_PAGE), 1));
+      const from = (page - 1) * PASS_PAGE;
+      const read = (where: (typeof parts)[number], skip: number, take: number) =>
+        take <= 0
+          ? []
+          : tx.visitor_pass.findMany({
+              where,
+              select: this.select,
+              orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+              skip,
+              take,
+            });
+      const first = await read(parts[0]!, from, Math.min(live - from, PASS_PAGE));
+      const rest = await read(parts[1]!, Math.max(from - live, 0), PASS_PAGE - first.length);
+      return {
+        rows: [...first, ...rest].map((r) => this.view(r)),
+        total,
+        page,
+        pageSize: PASS_PAGE,
+      };
+    });
+  }
+
+  /** One pass the caller may see; null for anything else. */
+  async get(auth: AuthContext, id: string): Promise<PassView | null> {
+    if (!auth.buildingId || (auth.role !== 'company_admin' && auth.role !== 'building_manager'))
+      throw forbidden();
+    if (!uuid.safeParse(id).success) return null;
+    const r = await this.db.withContext(toTenant(auth), (tx) =>
+      tx.visitor_pass.findFirst({ where: { id }, select: this.select }),
     );
-    return rows.map((r) => this.view(r));
+    return r ? this.view(r) : null;
   }
 
   async revoke(auth: AuthContext, id: string): Promise<boolean> {
@@ -269,9 +327,10 @@ export class PassService {
         const r = await tx.$queryRaw<{ ok: boolean }[]>`SELECT pass_revoke(${id}::uuid) AS ok`;
         return r[0]!.ok;
       });
-    } catch {
-      // A pass of another company, or one that does not exist, looks the same.
-      throw notFound();
+    } catch (e) {
+      // A pass of another company, or one that does not exist, looks the same. Any other failure is a real one.
+      if (dbErrorCode(e) === '42501') throw notFound();
+      throw e;
     }
   }
 

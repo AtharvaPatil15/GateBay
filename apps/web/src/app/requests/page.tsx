@@ -3,6 +3,7 @@ import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { decideRequestAction, revokeRequestAction } from '../actions';
+import { Confirm } from '../_ui/Confirm';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
 import { dateTimeText, q1, showPlate, sinceText } from '../_ui/format';
@@ -211,11 +212,13 @@ export default async function Requests({
                       {manager ? (
                         <td className="c">
                           {r.status === 'APPROVED' && !r.used ? (
-                            <form action={revokeRequestAction} className="inl">
-                              <input type="hidden" name="csrf" value={auth.csrf} />
-                              <input type="hidden" name="id" value={r.id} />
-                              <button className="btn danger">Revoke</button>
-                            </form>
+                            <Confirm
+                              label="Revoke"
+                              confirm={`Confirm revoking the approval for ${showPlate(r.plate)}`}
+                              action={revokeRequestAction}
+                              fields={{ csrf: auth.csrf, id: r.id }}
+                              danger
+                            />
                           ) : null}
                         </td>
                       ) : null}

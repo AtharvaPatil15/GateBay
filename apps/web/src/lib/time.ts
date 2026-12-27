@@ -77,6 +77,21 @@ export function zoneOffsetMs(tz: string, atMs: number): number {
   );
 }
 
+/** A moment for a file: the building's wall clock with its offset, so an hour that happens twice stays two hours. */
+export function isoLocal(d: Date, timeZone: string): string {
+  let zone = timeZone;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    zone = 'Asia/Kolkata';
+  }
+  const offset = zoneOffsetMs(zone, d.getTime()) / 60_000;
+  const two = (n: number) => String(Math.trunc(n)).padStart(2, '0');
+  const sign = offset < 0 ? '-' : '+';
+  const abs = Math.abs(offset);
+  return `${dateText(d, zone)}T${timeText(d, zone)}${sign}${two(abs / 60)}:${two(abs % 60)}`;
+}
+
 /**
  * The instant a date and time on the wall names in a time zone, or null when it is not a real date and time.
  * When the clocks go back, an hour happens twice and `pick` says which one is meant. When they go forward, a time that

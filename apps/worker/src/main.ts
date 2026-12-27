@@ -1,5 +1,6 @@
 import {
   autoCloseStale,
+  clearClosedMessages,
   createDb,
   dispatchDue,
   escalateAndExpire,
@@ -116,7 +117,10 @@ await nightly();
 if (!stopping) {
   every(30_000, () => db.worker.beat().catch(() => undefined));
   every(TIMEOUTS_EVERY_MS, () => jobs.run('timeouts', () => escalateAndExpire(db, appUrl)));
-  every(DISPATCH_EVERY_MS, () => jobs.run('messages', () => dispatchDue(db)));
+  every(DISPATCH_EVERY_MS, async () => {
+    await jobs.run('messages', () => dispatchDue(db));
+    await jobs.run('unsent-texts', () => clearClosedMessages(db));
+  });
   every(AUTO_CLOSE_EVERY_MS, () => jobs.run('auto-close', () => autoCloseStale(db)));
   every(IMAGES_EVERY_MS, () => jobs.run('photos', () => retentionImages(db, images)));
   every(SANDBOX_EVERY_MS, () => jobs.run('sandboxes', sandboxes));

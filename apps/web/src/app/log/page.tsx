@@ -34,7 +34,7 @@ export default async function Log({
   ]);
 
   const keep = new URLSearchParams();
-  for (const k of ['from', 'to', 'company', 'result', 'flagged'] as const) {
+  for (const k of ['plate', 'from', 'to', 'company', 'result', 'flagged'] as const) {
     const v = flat[k];
     if (v) keep.set(k, v);
   }
@@ -51,6 +51,16 @@ export default async function Log({
       sub="Every entry, exit and refusal, newest first"
     >
       <form className="searchbar" action="/log" role="search">
+        <label className="field whole" style={{ margin: 0 }}>
+          <span className="hint">Plate</span>
+          <input
+            className="in mono"
+            name="plate"
+            defaultValue={flat.plate ?? ''}
+            maxLength={20}
+            autoComplete="off"
+          />
+        </label>
         <label className="field" style={{ margin: 0 }}>
           <span className="hint">From</span>
           <input className="in" type="date" name="from" defaultValue={flat.from ?? ''} />
@@ -107,15 +117,15 @@ export default async function Log({
             <p className="empty">No events match.</p>
           ) : (
             <div className="tw">
-              <table>
+              <table className="two events roomy">
                 <colgroup>
-                  <col style={{ width: 152 }} />
-                  <col style={{ width: auth.role === 'building_manager' ? 176 : 144 }} />
-                  <col style={{ width: 64 }} />
-                  <col style={{ width: 160 }} />
-                  <col />
-                  <col style={{ width: 112 }} />
                   <col style={{ width: 144 }} />
+                  <col style={{ width: auth.role === 'building_manager' ? 168 : 144 }} />
+                  <col style={{ width: 48 }} />
+                  <col className="co" />
+                  <col />
+                  <col className="gt" />
+                  <col style={{ width: 128 }} />
                 </colgroup>
                 <thead>
                   <tr>
@@ -134,7 +144,7 @@ export default async function Log({
                     return (
                       <tr key={r.id}>
                         <td className="mono mut">{dateTimeText(r.at, timeZone)}</td>
-                        <td className="mono">
+                        <td className="mono first">
                           {showPlate(r.plate)}
                           {r.photo ? (
                             <>
@@ -151,14 +161,15 @@ export default async function Log({
                           ) : null}
                         </td>
                         <td className="mut">{r.direction === 'IN' ? 'In' : 'Out'}</td>
-                        <td className="mut">
-                          <span className="c">{r.company ?? 'Visitor'}</span>
+                        {/* No company says nothing about who it was: a visitor, or a car on the blocklist. */}
+                        <td className={r.company ? 'mut' : 'mut none'}>
+                          <span className="c">{r.company ?? '\u2014'}</span>
                         </td>
                         <td className="mut">
                           <span className="c">{REASON_TEXT[r.reason] ?? r.reason}</span>
                           {r.sentLater ? <span className="c">{r.sentLater}</span> : null}
                         </td>
-                        <td className="mut">
+                        <td className="mut gatecol">
                           <span className="c">{r.gate}</span>
                         </td>
                         <td>

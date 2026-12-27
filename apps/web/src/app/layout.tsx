@@ -7,6 +7,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import '@fontsource/noto-sans-devanagari/400.css';
 import '@fontsource/noto-sans-devanagari/500.css';
+import { services } from '../server/container';
 import './globals.css';
 
 const DESCRIPTION =
@@ -46,13 +47,16 @@ const RAIL_SCRIPT = `try{if(localStorage.getItem('gb-rail')==='1')document.docum
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const nonce = (await headers()).get('x-nonce') ?? undefined;
+  const demo = services().demo.enabled;
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" data-demo={demo ? '' : undefined} suppressHydrationWarning>
       <head>
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: RAIL_SCRIPT }} />
       </head>
       <body>
-        <div className="demo">Demo with synthetic data. Do not enter real personal data.</div>
+        {demo ? (
+          <div className="demo">Demo with synthetic data. Do not enter real personal data.</div>
+        ) : null}
         {children}
       </body>
     </html>
