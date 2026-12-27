@@ -31,7 +31,6 @@ export function GateApp(props: {
   companies: { id: string; name: string }[];
   /** The counter as the server saw it when it made the page, so the first screen is already right. */
   start: { inside: number; bays: number };
-  logout: (f: FormData) => Promise<void>;
   /** Demo only: the synthetic photos offered in place of a camera. */
   samples?: { file: string; known: boolean }[];
 }) {
@@ -473,14 +472,41 @@ export function GateApp(props: {
     else setMsg({ key: 'scanNeedPlate', kind: 'ok' });
   }
 
-  const logoutForm = useRef<HTMLFormElement>(null);
-  const wiped = useRef(false);
+  /** Why sign-out waits: entries that are not sent, or no answer from the server. `n` is the number of entries. */
+  const [leaving, setLeaving] = useState<{ why: 'unsent' | 'offline'; n: number } | null>(null);
 
-  async function leave() {
+  /**
+   * Waiting entries get one more try first. The phone is wiped only once the server has confirmed the sign-out: without
+   * a connection the guard stays signed in, with the saved list still there to work with.
+   */
+  async function signOut(anyway = false) {
+    setBusy(true);
+    setMsg(null);
+    await sync();
+    const n = (await store.waiting(owner)).mine.length;
+    if (n > 0 && !anyway && navigator.onLine) {
+      setLeaving({ why: 'unsent', n });
+      return setBusy(false);
+    }
+    try {
+      await call(send, '/api/gate/signout', {});
+    } catch (e) {
+      const { status, message } = e as { status?: number; message: string };
+      // "You are not signed in" confirms it as well. A revoked phone shows its own screen instead.
+      if (status !== 401 || message === 'device_revoked') {
+        if (isRefusal(e)) failed(e);
+        else {
+          setOnline(false);
+          setLeaving({ why: 'offline', n });
+        }
+        return setBusy(false);
+      }
+    }
     // Nothing readable stays on the phone after sign-out.
     await store.wipeCache();
     localStorage.removeItem('gb-req');
     if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
+    location.assign('/login');
   }
 
   if (revoked) return <RevokedPhone csrf={csrf} owner={owner} />;
@@ -504,24 +530,14 @@ export function GateApp(props: {
               </option>
             ))}
           </select>
-          <form
-            ref={logoutForm}
-            action={props.logout}
-            onSubmit={(e) => {
-              if (wiped.current) return;
-              // Clear the phone first, then send the form, so the redirect cannot cut the wipe short.
-              e.preventDefault();
-              void leave().then(() => {
-                wiped.current = true;
-                logoutForm.current?.requestSubmit();
-              });
-            }}
+          <button
+            type="button"
+            className="btn quiet"
+            disabled={busy}
+            onClick={() => void signOut()}
           >
-            <input type="hidden" name="csrf" value={csrf} />
-            <button type="submit" className="btn quiet">
-              {L('signOut')}
-            </button>
-          </form>
+            {L('signOut')}
+          </button>
         </div>
       </header>
 
@@ -539,6 +555,27 @@ export function GateApp(props: {
         <div className="gbanner" role="status">
           {L('othersWaiting', { n: others })}
         </div>
+      ) : null}
+
+      {leaving ? (
+        <section className="gresult ask gleave" aria-live="assertive">
+          <div className="gh">{L('signOut')}</div>
+          {leaving.why === 'offline' ? <p className="gwhy">{L('leaveOffline')}</p> : null}
+          {leaving.n > 0 ? <p className="gwhy">{L('leaveUnsent', { n: leaving.n })}</p> : null}
+          <div className="grow">
+            <button
+              type="button"
+              className="btn big"
+              disabled={busy}
+              onClick={() => void signOut(leaving.why === 'unsent')}
+            >
+              {L(leaving.why === 'unsent' ? 'signOutAnyway' : 'tryAgain')}
+            </button>
+            <button type="button" className="btn primary big" onClick={() => setLeaving(null)}>
+              {L('staySignedIn')}
+            </button>
+          </div>
+        </section>
       ) : null}
 
       <section className="gcount" aria-live="polite">
