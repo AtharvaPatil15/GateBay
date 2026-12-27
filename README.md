@@ -10,7 +10,7 @@ This is a portfolio project. **All data is synthetic**: invented companies and p
 
 ## Try it
 
-Run it locally (below) and open http://localhost:3000: in demo mode it goes straight to the demo page. You get a private building with invented data, start as the guard, and switch between the guard, a company admin and the building manager. The "Messages sent" page shows every email and text the building would have sent, with its link. There is no hosted demo yet (see [Known limits](#known-limits)).
+Run it locally (below) and open http://localhost:3000: in demo mode it goes straight to the demo page. You get a private building with invented data, start as the guard, and switch between the guard, a company admin and the building manager. The "Messages sent" page shows every email and text the building would have sent, with its link. There is no hosted demo yet; you can put one online for free with [the free hosting guide](docs/free-hosting.md).
 
 | Guard checks a known car | Guard checks an unknown car |
 | --- | --- |
@@ -104,7 +104,7 @@ erDiagram
 
 | What | Count or result |
 | --- | --- |
-| Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 744 in 29 files |
+| Unit and database tests (decision engine, tenant isolation matrix, approvals, auth, demo, retention) | 1090 in 49 files |
 | Browser tests (guard offline run, approvals, demo scenario, attack probes, accessibility with axe) | 28 tests |
 | Load test, one machine | 409 requests per second, p95 55 ms at 20 concurrent (target: under 300 ms) |
 | Restore drill | counts, 110 policies and 37 definer functions identical after restore |
@@ -137,9 +137,9 @@ flowchart LR
 
 ## Known limits
 
-- **Not hosted.** The public demo waits on a hosting budget. The setup for one server is written: HTTPS, backup, restore and restore drill ([deployment guide](docs/deployment.md)). Still missing: a real server, disk encryption, off-server backups, alerts and an outside security scan. The list is in [docs/security-review.md](docs/security-review.md).
+- **Not hosted yet.** The [free hosting guide](docs/free-hosting.md) gets the demo online on Render and Neon. A real building also needs a real email sender and the setup for one server: HTTPS, backup, restore and restore drill ([deployment guide](docs/deployment.md)). Still missing: a real server, disk encryption, off-server backups, alerts and an outside security scan. The list is in [docs/security-review.md](docs/security-review.md).
 - **Hard photos are read poorly** (40 percent), so the guard screen always lets a person type or correct the plate.
-- **Limits live in memory** of one process, which is fine for one container and not for several.
+- **One container was tested.** Sign-in and other limits are counted in the database, but running several web processes has not been tried.
 - **Hindi and Marathi text has not been reviewed by a speaker.** Treat it as a draft, including the plate-format hint on the guard screen.
 - **Not tested with real guards or real traffic.** Both the unit and the browser suites run in continuous integration, against synthetic data only.
 - All numbered known issues are in [docs/known-issues.md](docs/known-issues.md).

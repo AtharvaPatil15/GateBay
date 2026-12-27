@@ -53,7 +53,7 @@ It ends with "The database is ready". It also writes the four values you need ne
 | Name | Value |
 |---|---|
 | `DATABASE_URL_APP`, `DATABASE_URL_WORKER`, `DATABASE_URL_AUDIT_RETENTION`, `APP_SECRET` | From `.env.free` |
-| `APP_URL` | The app's address, such as `https://gatebay.onrender.com`, with no `/` at the end |
+| `APP_URL` | The app's address, such as `https://gatebay.onrender.com`, with no `/` at the end and no path (only the site's address; anything else makes visitor pass messages fail) |
 | `DEMO_CONTACT` | How visitors can reach you |
 | `DEMO_REPO_URL` | The address of this repository |
 
@@ -79,4 +79,4 @@ Oracle's free server (2 Arm processors, 12 GB) runs the full setup from [deploym
 
 ## How this was tested
 
-On a local computer with the free plan's limits (512 MB of memory, a tenth of a processor) and a PostgreSQL 17 whose owner is not a superuser, as on Neon: ready in 6 to 17 seconds, about 280 MB used, and five visitors, three of them at once, completed the story with no step over 4 seconds. The visitor's address header was checked against Render itself: Cloudflare stands in front, and refuses a request that brings its own `CF-Connecting-IP`. The app has not been run on Render or Neon themselves.
+On a local computer with the free plan's limits (512 MB of memory, a tenth of a processor) and a PostgreSQL 17 whose owner is not a superuser, as on Neon: ready in 6 to 17 seconds, about 290 MB used, and five visitors, three of them at once, completed the story with no step over 4 seconds. The visitor's address header was checked against Render itself: Cloudflare stands in front, and refuses a request that brings its own `CF-Connecting-IP`. The app has not been run on Render or Neon themselves.

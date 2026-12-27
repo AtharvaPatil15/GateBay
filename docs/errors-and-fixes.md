@@ -259,3 +259,12 @@ This was the last round of work before hosting. Several helpers worked at the sa
 | Test database backups landed in a folder git would have picked up | The new backup script did not protect its own folder | The script now writes a `.gitignore` inside `backups/` |
 | The reader got 5 of the demo's 12 sample photos wrong | They were made before the "last character cut off" bug in the image generator was fixed, and were never made again. Nothing tested them with the real reader | Made again with the same plates: 12 of 12 are read. CI now runs this check |
 | An automatic update to Python 3.15 passed every check but would have broken the plate reader | CI never built the reader image, and two of its packages do not exist for Python 3.15 | CI builds the image and reads photos with it when the reader changes. Dependabot no longer proposes that kind of update |
+
+## Errors from the review rounds (27 December)
+
+| Error | Why it happened | How it was fixed |
+|---|---|---|
+| A browser test failed now and then on the approval page | It left the page before the answer was saved, which cancelled it | Wait for the saved answer, not for a word on the screen |
+| A late exit from an offline phone removed a car that had returned | Events were applied in the order they arrived, not the order they happened | The latest movement by its own time decides |
+| A sign-in already under way survived a password reset | Code steps and sessions were not checked again against the current password | One database function creates sessions and checks the password is still current |
+| The automatic update to the plate reader's Python version would have broken it while every check stayed green | The reader image was never built by the checks | The checks now build it and read photos with it |
