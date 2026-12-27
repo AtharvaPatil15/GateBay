@@ -118,13 +118,14 @@ export function GateApp(props: {
   }, []);
 
   useEffect(() => {
+    setStale(false); // a new token means the server has just made this page anew
     whenSessionLost((why) => void dropSavedData(why));
     whenStale(() => setStale(true));
     return () => {
       whenSessionLost(null);
       whenStale(null);
     };
-  }, [dropSavedData]);
+  }, [csrf, dropSavedData]);
 
   const refreshInside = useCallback(async () => {
     try {
@@ -142,7 +143,6 @@ export function GateApp(props: {
   }, [send]);
 
   const sync = useCallback(async () => {
-    const dropped = await store.dropExpired(owner);
     const r = await store.flush(send, owner);
     await refreshQueue();
     if (r.stale) return setStale(true);
@@ -151,7 +151,7 @@ export function GateApp(props: {
       await dropSavedData(r.why);
       return;
     }
-    const lost = dropped + r.rejected.length;
+    const lost = r.rejected.length;
     if (lost > 0) {
       const plates = r.rejected.map((x) => x.plate).join(', ');
       setMsg({ key: 'lostEvents', vars: { n: lost, plates }, kind: 'err' });

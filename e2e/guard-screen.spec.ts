@@ -69,6 +69,22 @@ const onPhone = (page: Page) =>
         };
       }),
   );
+/** Whose phone this is, as the screen marked it: user and building. */
+const markedFor = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<string>((ok) => {
+        const r = indexedDB.open('gatebay-gate', 1);
+        r.onsuccess = () => {
+          const tx = r.result.transaction('kv');
+          const owner = tx.objectStore('kv').get('owner');
+          tx.oncomplete = () => {
+            r.result.close();
+            ok(owner.result as string);
+          };
+        };
+      }),
+  );
 const reconnect = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('online')));
 const busy = (r: Route) => r.fulfill({ status: 503, body: 'busy' });
 /** The same person signs in again in another tab of this browser. */
@@ -158,6 +174,12 @@ test('entries of another person are kept, counted, and sent when that person is 
   page,
 }) => {
   await startDemo(page);
+  // A demo building has two guards, and "Guard" may sign in either. Here the one who comes back has to be the first.
+  const [user, building] = (await markedFor(page)).split(':');
+  await db.query(
+    "DELETE FROM membership WHERE role = 'guard' AND building_id = $1 AND user_id <> $2",
+    [building, user],
+  );
   const car = plate('MH01GP');
   await page.route('**/api/gate/refusals', busy);
   await check(page, car);
@@ -313,4 +335,25 @@ test('an old tab that only reads says so too', async ({ page }) => {
   await button(page, 'Refresh').click();
   await expect(page.locator('.gstale')).toContainText('signed in again in another tab');
   expect((await onPhone(page)).list).toBe(true);
+});
+
+test('an entry is not thrown away because the clock of the phone jumped forward', async ({
+  page,
+}) => {
+  await startDemo(page);
+  const car = plate('MH01GJ');
+  await page.route('**/api/gate/refusals', busy);
+  await check(page, car);
+  await button(page, 'Turn away').click();
+  await expect(page.locator('.gbanner.warn')).toContainText('1 not synced');
+  // A slow clock is put right: by the phone's own reckoning the entry is now four days old.
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 96 * 3600_000;
+  });
+  await page.unrouteAll();
+  await reconnect(page);
+  // What happens to it is for the server to say.
+  await expect.poll(() => results(car)).toEqual(['TURNED_AWAY']);
+  await expect(page.locator('.gbanner.warn')).toHaveCount(0);
 });

@@ -14,8 +14,6 @@ const DB = 'gatebay-gate';
 const EVENTS = 'events';
 const KV = 'kv';
 
-export const MAX_AGE_MS = 72 * 3600 * 1000;
-
 export interface QueuedEvent {
   seq?: number;
   /** Who recorded it, at which building. Only that person sends it. Missing on entries saved before this was kept. */
@@ -75,22 +73,6 @@ export async function waiting(owner: string): Promise<{ mine: QueuedEvent[]; oth
   return { mine, others: all.length - mine.length };
 }
 
-/**
- * This person's events too old to send are dropped locally and counted, so the guard is told rather than left waiting.
- * Another person's stay: only their owner is told what became of them.
- */
-export async function dropExpired(owner: string, now = Date.now()): Promise<number> {
-  const all = (await waiting(owner)).mine;
-  let n = 0;
-  for (const e of all) {
-    if (now - Date.parse(e.occurredAt) > MAX_AGE_MS && e.seq !== undefined) {
-      await remove(e.seq);
-      n++;
-    }
-  }
-  return n;
-}
-
 export interface Rejected {
   plate: string;
   status: string;
@@ -145,7 +127,8 @@ export const flush = (send: Send, owner: string): Promise<SendResult> =>
   oneAtATime(() => sendQueue(send, owner));
 
 /**
- * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
+ * Sends the queue in order, however old: the phone's clock may be wrong, so the server alone says what is too old, and
+ * lists it for the manager. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
  * retry after a lost answer is safe. Each event's own result is read: an event the server refuses for good is taken
  * out of the queue and reported, so one bad event never blocks the ones behind it. A 401 or 403 stops the run and
  * keeps everything. Turn-aways go one by one.

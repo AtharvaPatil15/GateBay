@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   claim,
-  dropExpired,
   enqueue,
   flush,
   handOver,
@@ -151,6 +150,16 @@ describe('entries saved on the phone while offline', () => {
     expect(await pending()).toHaveLength(1);
   });
 
+  it('are sent however old they look, and the server says which are too old', async () => {
+    await enqueue({ ...entry(0), occurredAt: new Date(Date.now() - 96 * 3600_000).toISOString() });
+    fetchMock.mockImplementation(() => json(200, { results: [{ status: 'rejected_old' }] }));
+    expect(await flush(send, ME)).toMatchObject({
+      rejected: [{ plate: entry(0).plate, status: 'rejected_old' }],
+    });
+    expect(sentIds(fetchMock.mock.calls[0]![1])).toEqual(['id-0']);
+    expect(await pending()).toHaveLength(0);
+  });
+
   it('are removed and reported when our server refuses them', async () => {
     await enqueue(entry(0));
     await enqueue(entry(1, 'refusal'));
@@ -254,13 +263,6 @@ describe('a phone that two people use', () => {
     await claim(ME);
     expect(await waiting(ME)).toMatchObject({ others: 1, mine: [] });
     expect(await waiting(OTHER)).toMatchObject({ others: 0 });
-  });
-
-  it('never drops the old entries of another person, only counts one’s own', async () => {
-    await enqueue({ ...entry(0), owner: OTHER });
-    await enqueue({ ...entry(1), owner: ME });
-    expect(await dropExpired(ME, Date.parse(entry(1).occurredAt) + 73 * 3600_000)).toBe(1);
-    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-0']);
   });
 
   it('hands over only the entries of the person whose session it was', async () => {
