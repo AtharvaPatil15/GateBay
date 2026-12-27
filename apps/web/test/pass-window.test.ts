@@ -181,7 +181,7 @@ describe('passes with a later start', () => {
       });
       if (r.existing) throw new Error('unexpected');
 
-      const listed = (await passes.list(ca1)).find((p) => p.id === r.id)!;
+      const listed = (await passes.list(ca1)).rows.find((p) => p.id === r.id)!;
       expect(listed).toMatchObject({ status: 'ACTIVE', upcoming: true });
       const words = `${day(5)} 09:00 to ${day(8)} 18:00`;
       expect(rangeText(listed.validFrom, listed.validTo, timeZone)).toBe(words);

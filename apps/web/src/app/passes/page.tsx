@@ -1,7 +1,9 @@
+import Link from 'next/link';
 import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { createPassAction, revokePassAction } from '../actions';
+import { Confirm } from '../_ui/Confirm';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
 import { q1, rangeText, showPlate } from '../_ui/format';
@@ -32,12 +34,18 @@ export default async function Passes({
   const notice = await readNotice(q1(q.m));
   const typed = notice?.form === 'pass' ? notice.values : undefined;
   const { passes, fleet } = services();
-  const [list, companies] = await Promise.all([
-    passes.list(auth),
+  const search = (q1(q.q) ?? '').replaceAll('\u0000', '\uFFFD');
+  const wanted = Math.min(Math.max(Math.trunc(Number(q1(q.page))) || 1, 1), 100_000);
+  // The pass a message is about may be on another page of the list, so it is read by itself.
+  const [list, featured, companies] = await Promise.all([
+    passes.list(auth, { search, page: wanted }),
+    notice?.ref ? passes.get(auth, notice.ref) : null,
     auth.role === 'building_manager' ? fleet.listCompanies(auth) : Promise.resolve([]),
   ]);
   const { hours, entries, timeZone } = await passes.formDefaults(auth);
-  const featured = list.find((p) => p.id === notice?.ref);
+  const pages = Math.max(Math.ceil(list.total / list.pageSize), 1);
+  const at = (page: number) =>
+    new URLSearchParams({ ...(search ? { q: search } : {}), page: String(page) }).toString();
   const existing = notice?.ok === 'existing';
 
   return (
@@ -47,7 +55,7 @@ export default async function Passes({
       title="Visitor passes"
       sub="A pass admits one visitor vehicle through the gate with a link, a QR and a six-digit code"
     >
-      {notice?.ref ? null : <Flash notice={notice} />}
+      {featured ? null : <Flash notice={notice} />}
       <div className="page">
         {featured ? (
           <section aria-label="Pass details" className="msg ok">
@@ -76,7 +84,7 @@ export default async function Passes({
         ) : null}
 
         <section aria-label="New pass">
-          <details className="add" open={list.length === 0 || typed !== undefined}>
+          <details className="add" open={(list.total === 0 && !search) || typed !== undefined}>
             <summary>New pass</summary>
             <form className="body" action={createPassAction} key={typed ? notice!.nonce : 'blank'}>
               <input type="hidden" name="csrf" value={auth.csrf} />
@@ -221,9 +229,25 @@ export default async function Passes({
         <section aria-label="Passes">
           <div className="sh">
             <h2>Passes</h2>
+            <span className="meta">{list.total} in total, active first</span>
           </div>
-          {list.length === 0 ? (
-            <p className="empty">No passes yet.</p>
+          {list.total > 0 || search ? (
+            <form className="searchbar inpage" action="/passes" role="search">
+              <input
+                className="in"
+                name="q"
+                defaultValue={search}
+                placeholder="Visitor or plate"
+                aria-label="Search by visitor or plate"
+                maxLength={60}
+              />
+              <button className="btn" type="submit">
+                Search
+              </button>
+            </form>
+          ) : null}
+          {list.total === 0 ? (
+            <p className="empty">{search ? 'No passes match.' : 'No passes yet.'}</p>
           ) : (
             <div className="tw">
               <table className="roomy">
@@ -248,7 +272,7 @@ export default async function Passes({
                   </tr>
                 </thead>
                 <tbody>
-                  {list.map((p) => (
+                  {list.rows.map((p) => (
                     <tr key={p.id}>
                       <td>
                         {p.visitorName}
@@ -273,16 +297,18 @@ export default async function Passes({
                       </td>
                       <td className="c">
                         {p.status === 'ACTIVE' ? (
-                          <>
+                          <div className="do">
                             <a className="btn quiet" href={p.link}>
                               Open
                             </a>
-                            <form action={revokePassAction} className="inl">
-                              <input type="hidden" name="csrf" value={auth.csrf} />
-                              <input type="hidden" name="id" value={p.id} />
-                              <button className="btn danger">Revoke</button>
-                            </form>
-                          </>
+                            <Confirm
+                              label="Revoke"
+                              confirm={`Confirm revoking the pass for ${p.visitorName}`}
+                              action={revokePassAction}
+                              fields={{ csrf: auth.csrf, id: p.id, list: at(list.page) }}
+                              danger
+                            />
+                          </div>
                         ) : null}
                       </td>
                     </tr>
@@ -291,6 +317,15 @@ export default async function Passes({
               </table>
             </div>
           )}
+          {pages > 1 ? (
+            <nav className="pager" aria-label="Pages">
+              {list.page > 1 ? <Link href={`/passes?${at(list.page - 1)}`}>Previous</Link> : null}
+              <span>
+                Page {list.page} of {pages}
+              </span>
+              {list.page < pages ? <Link href={`/passes?${at(list.page + 1)}`}>Next</Link> : null}
+            </nav>
+          ) : null}
         </section>
       </div>
     </Shell>

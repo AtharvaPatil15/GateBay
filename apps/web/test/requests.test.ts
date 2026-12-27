@@ -342,11 +342,11 @@ describe('visitor passes', () => {
   it('a company admin sees and revokes only their own passes', async () => {
     const mine = await passes.create(ca1, { visitorName: 'Own Pass', ...win() });
     if (mine.existing) throw new Error('unexpected');
-    expect((await passes.list(ca1)).some((x) => x.id === mine.id)).toBe(true);
-    expect((await passes.list(ca2)).some((x) => x.id === mine.id)).toBe(false);
+    expect((await passes.list(ca1)).rows.some((x) => x.id === mine.id)).toBe(true);
+    expect((await passes.list(ca2)).rows.some((x) => x.id === mine.id)).toBe(false);
     await rejects(passes.revoke(ca2, mine.id), 'not_found');
     expect(await passes.revoke(ca1, mine.id)).toBe(true);
-    expect((await passes.list(ca1)).find((x) => x.id === mine.id)!.status).toBe('REVOKED');
+    expect((await passes.list(ca1)).rows.find((x) => x.id === mine.id)!.status).toBe('REVOKED');
     await rejects(passes.create(guard, { visitorName: 'X', ...win() }), 'forbidden');
   });
 
@@ -375,7 +375,7 @@ describe('visitor passes', () => {
     });
     expect(entry.status).toMatch(/^accepted/);
     expect(await passes.resolve(guard, { code: r.code })).toBeNull();
-    const v = (await passes.list(ca2)).find((x) => x.id === r.id)!;
+    const v = (await passes.list(ca2)).rows.find((x) => x.id === r.id)!;
     expect(v).toMatchObject({ plate: p, entriesUsed: 1, status: 'USED' });
   });
 
