@@ -1227,15 +1227,22 @@ details.add .body {
 .gbanner.warn {
   color: var(--ask);
 }
+.gout {
+  scroll-margin-top: 8px;
+}
+.gout:not(:empty) {
+  margin-bottom: 12px;
+}
 .gcount {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  padding: 8px 0 16px;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
 }
 .gcount .gv {
   font:
-    500 32px/1 'IBM Plex Mono',
+    500 20px/24px 'IBM Plex Mono',
     monospace;
   font-variant-numeric: tabular-nums;
 }
@@ -1317,8 +1324,8 @@ details.add .body {
   border-left-color: var(--deny);
 }
 .gresult .gh {
-  font-size: 20px;
-  line-height: 28px;
+  font-size: 28px;
+  line-height: 36px;
   font-weight: 500;
 }
 .gresult .gp {
@@ -1350,6 +1357,14 @@ details.add .body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+}
+.gl-t {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  min-width: 0;
 }
 .gl-h h2 {
   font-size: 16px;

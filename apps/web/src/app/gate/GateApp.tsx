@@ -74,6 +74,14 @@ export function GateApp(props: {
   const cache = useRef<Map<string, string> | null>(null);
   const L = say(lang);
   const demo = (props.samples?.length ?? 0) > 0;
+  // The answer sits above the form. After an action it is scrolled into view, clear of the keyboard.
+  const answerRef = useRef<HTMLDivElement>(null);
+  const [answered, setAnswered] = useState(0);
+  const reveal = () => setAnswered((n) => n + 1);
+  useEffect(() => {
+    if (answered > 0) answerRef.current?.scrollIntoView({ block: 'start' });
+  }, [answered]);
+  const unfocus = () => (document.activeElement as HTMLElement | null)?.blur();
 
   const refreshQueue = useCallback(async () => {
     const w = await store.waiting(owner);
@@ -206,10 +214,14 @@ export function GateApp(props: {
 
   async function check(e: React.FormEvent) {
     e.preventDefault();
+    unfocus();
     setMsg(null);
     setShown(null);
     const p = plate.trim();
-    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    if (!p) {
+      reveal();
+      return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    }
     if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
@@ -245,6 +257,7 @@ export function GateApp(props: {
     } finally {
       setPhotoId(null);
       setBusy(false);
+      reveal();
     }
   }
 
@@ -284,6 +297,7 @@ export function GateApp(props: {
     } finally {
       if (fileInput.current) fileInput.current.value = '';
       setBusy(false);
+      reveal();
     }
   }
 
@@ -322,6 +336,7 @@ export function GateApp(props: {
           r.status !== 'duplicate'
         ) {
           setMsg({ key: errKey(r.status), kind: 'err' });
+          reveal();
           acting.current = false;
           setBusy(false);
           return;
@@ -336,6 +351,7 @@ export function GateApp(props: {
     } catch (err) {
       if (isRefusal(err)) {
         failed(err);
+        reveal();
         acting.current = false;
         setBusy(false);
         return;
@@ -413,10 +429,14 @@ export function GateApp(props: {
   async function checkPass(
     pass: PassEntry = passToken ? { token: passToken } : { code: passCode },
   ) {
+    unfocus();
     setMsg(null);
     setShown(null);
     const p = plate.trim();
-    if (!p) return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    if (!p) {
+      reveal();
+      return setMsg({ key: 'err_plate_empty', kind: 'err' });
+    }
     if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
@@ -440,6 +460,7 @@ export function GateApp(props: {
       }
     }
     setBusy(false);
+    reveal();
   }
 
   /**
@@ -469,7 +490,10 @@ export function GateApp(props: {
       setPassCode('');
     } else setPassCode(pass.code);
     if (plate.trim()) void checkPass(pass);
-    else setMsg({ key: 'scanNeedPlate', kind: 'ok' });
+    else {
+      setMsg({ key: 'scanNeedPlate', kind: 'ok' });
+      reveal();
+    }
   }
 
   /** Why sign-out waits: entries that are not sent, or no answer from the server. `n` is the number of entries. */
@@ -508,6 +532,12 @@ export function GateApp(props: {
     if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
     location.assign('/login');
   }
+
+  /** The same from a result or request card: the confirmation is brought into view. */
+  const actOnCard: typeof act = async (...args) => {
+    await act(...args);
+    reveal();
+  };
 
   if (revoked) return <RevokedPhone csrf={csrf} owner={owner} />;
 
@@ -578,13 +608,49 @@ export function GateApp(props: {
         </section>
       ) : null}
 
-      <section className="gcount" aria-live="polite">
-        <span className="gv">{count.inside}</span>
-        <span className="gc">
-          {L('inside')}
-          {count.bays > 0 ? ` · ${L('ofBays', { n: count.bays })}` : ''}
-        </span>
-      </section>
+      <div className="gout" ref={answerRef}>
+        {msg ? (
+          <p className={`gmsg ${msg.kind}`} role={msg.kind === 'err' ? 'alert' : 'status'}>
+            {L(msg.key, msg.vars)}
+          </p>
+        ) : null}
+
+        {shown ? (
+          <ResultCard
+            shown={shown}
+            lang={lang}
+            timeZone={props.timeZone}
+            busy={busy}
+            companies={companies}
+            demo={demo}
+            askCompany={askCompany}
+            setAskCompany={setAskCompany}
+            purpose={purpose}
+            setPurpose={setPurpose}
+            act={actOnCard}
+            ask={(look) => void askCompanyNow(look)}
+            done={() => {
+              setShown(null);
+              setPlate('');
+            }}
+          />
+        ) : null}
+
+        {reqs
+          // A car just checked is answered by its result, which is newer than the card.
+          .filter((r) => !shown || plateKey(r.plate) !== plateKey(shown.look.plate))
+          .map((r) => (
+            <RequestCard
+              key={r.id}
+              req={r}
+              lang={lang}
+              busy={busy}
+              act={actOnCard}
+              cancel={() => void cancelRequest(r.id)}
+              close={() => setReqs((cur) => cur.filter((x) => x.id !== r.id))}
+            />
+          ))}
+      </div>
 
       <form className="gform" onSubmit={check}>
         <label className="glabel" htmlFor="gate-pick">
@@ -704,48 +770,6 @@ export function GateApp(props: {
         ) : null}
       </form>
 
-      {msg ? (
-        <p className={`gmsg ${msg.kind}`} role={msg.kind === 'err' ? 'alert' : 'status'}>
-          {L(msg.key, msg.vars)}
-        </p>
-      ) : null}
-
-      {shown ? (
-        <ResultCard
-          shown={shown}
-          lang={lang}
-          timeZone={props.timeZone}
-          busy={busy}
-          companies={companies}
-          demo={demo}
-          askCompany={askCompany}
-          setAskCompany={setAskCompany}
-          purpose={purpose}
-          setPurpose={setPurpose}
-          act={act}
-          ask={(look) => void askCompanyNow(look)}
-          done={() => {
-            setShown(null);
-            setPlate('');
-          }}
-        />
-      ) : null}
-
-      {reqs
-        // A car just checked is answered by its result, which is newer than the card.
-        .filter((r) => !shown || plateKey(r.plate) !== plateKey(shown.look.plate))
-        .map((r) => (
-          <RequestCard
-            key={r.id}
-            req={r}
-            lang={lang}
-            busy={busy}
-            act={act}
-            cancel={() => void cancelRequest(r.id)}
-            close={() => setReqs((cur) => cur.filter((x) => x.id !== r.id))}
-          />
-        ))}
-
       <PassForm
         lang={lang}
         busy={busy}
@@ -762,7 +786,10 @@ export function GateApp(props: {
         found={passFound}
         closeScan={(why) => {
           setScanning(false);
-          if (why) setMsg({ key: why, kind: 'err' });
+          if (why) {
+            setMsg({ key: why, kind: 'err' });
+            reveal();
+          }
         }}
       />
 
@@ -772,6 +799,7 @@ export function GateApp(props: {
         busy={busy}
         inside={inside}
         count={count.inside}
+        bays={count.bays}
         refresh={() => void refreshInside()}
         act={act}
       />

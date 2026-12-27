@@ -9,15 +9,25 @@ export function InsideList(props: {
   inside: Inside[];
   /** Cars inside by the server's count. */
   count: number;
+  bays: number;
   refresh: () => void;
   act: Act;
 }) {
-  const { lang, timeZone, busy, inside, count, refresh, act } = props;
+  const { lang, timeZone, busy, inside, count, bays, refresh, act } = props;
   const L = say(lang);
   return (
     <section className="glist">
       <div className="gl-h">
-        <h2>{L('insideList')}</h2>
+        <div className="gl-t">
+          <h2>{L('insideList')}</h2>
+          <p className="gcount" aria-live="polite">
+            <span className="gv">{count}</span>
+            <span className="gc">
+              {L('inside')}
+              {bays > 0 ? ` · ${L('ofBays', { n: bays })}` : ''}
+            </span>
+          </p>
+        </div>
         <button className="btn quiet" onClick={() => refresh()}>
           {L('refresh')}
         </button>
