@@ -149,6 +149,7 @@ test('a waiting request is on the overview with a way to answer, and its message
   const plate = randomPlate('MH06OV');
   await page.fill('#gate-plate', plate);
   await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await page.selectOption('#ask-company', { index: 1 });
   await page.getByRole('button', { name: 'Ask the company' }).click();
   await expect(page.locator('.gresult .gh')).toContainText('Waiting');
   await become(page, 'Building manager');

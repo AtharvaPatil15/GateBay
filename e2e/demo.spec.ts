@@ -26,6 +26,10 @@ test('a new visitor gets a sandbox and completes the unknown-car scenario', asyn
   await page.fill('#gate-plate', plate);
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await expect(page.locator('.gresult .gh')).toHaveText('Not allowed in yet');
+  // No company is chosen for the guard: the request cannot go to the first of the list by accident.
+  await expect(page.locator('#ask-company')).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Ask the company' })).toBeDisabled();
+  await page.selectOption('#ask-company', { index: 1 });
   await page.selectOption('#ask-purpose', 'Delivery');
   await page.getByRole('button', { name: 'Ask the company' }).click();
   await expect(page.getByText(/waiting|Waiting/).first()).toBeVisible();

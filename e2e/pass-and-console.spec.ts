@@ -60,6 +60,7 @@ test('a building manager answers a request from the console and the car is let i
   await page.fill('#gate-plate', plate);
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await expect(page.locator('.gresult .gh')).toHaveText('Not allowed in yet');
+  await page.selectOption('#ask-company', { index: 1 });
   await page.selectOption('#ask-purpose', 'Delivery');
   await page.getByRole('button', { name: 'Ask the company' }).click();
   await expect(page.getByText(/waiting|Waiting/).first()).toBeVisible();
@@ -96,6 +97,7 @@ test('requests from the gate appear by themselves on an open page', async ({ pag
   await gate.goto('/gate');
   await gate.fill('#gate-plate', plate);
   await gate.getByRole('button', { name: 'Check', exact: true }).click();
+  await gate.selectOption('#ask-company', { index: 1 });
   await gate.getByRole('button', { name: 'Ask the company' }).click();
   await expect(gate.locator('.gresult .gh')).toContainText('Waiting');
   await gate.close();

@@ -91,6 +91,7 @@ export function ResultCard(props: {
               value={askCompany}
               onChange={(e) => setAskCompany(e.target.value)}
             >
+              <option value="">{L('chooseCompany')}</option>
               {companies.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}

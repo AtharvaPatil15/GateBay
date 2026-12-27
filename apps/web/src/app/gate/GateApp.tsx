@@ -75,7 +75,7 @@ export function GateApp(props: {
   const photos = useRef(new Map<string, string>());
   const [samplesOpen, setSamplesOpen] = useState(false);
   const [reqs, setReqs, refreshRequest] = useRequests(send, setOnline);
-  const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
+  const [askCompany, setAskCompany] = useState('');
   const [purpose, setPurpose] = useState('');
   const [passCode, setPassCode] = useState('');
   /** The token of a scanned pass that waits for the plate. */
@@ -228,6 +228,7 @@ export function GateApp(props: {
     unfocus();
     setMsg(null);
     setShown(null);
+    setAskCompany('');
     const p = plate.trim();
     if (!p) {
       reveal();
@@ -447,6 +448,7 @@ export function GateApp(props: {
     unfocus();
     setMsg(null);
     setShown(null);
+    setAskCompany('');
     const p = plate.trim();
     if (!p) {
       reveal();
