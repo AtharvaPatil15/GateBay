@@ -56,7 +56,8 @@ async function guardWithPhone(page: Page) {
     db.close();
   });
 }
-const CLEAN = { kept: ['owner'], unsent: ['MH12SO0001'], page: false, request: [] };
+// 'proof' is this browser's signing key: it cannot be exported and opens nothing without a session, so it stays.
+const CLEAN = { kept: ['owner', 'proof'], unsent: ['MH12SO0001'], page: false, request: [] };
 
 test('signing out from the account page clears the phone and keeps unsent entries', async ({
   page,
