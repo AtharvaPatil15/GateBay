@@ -151,3 +151,117 @@ BEGIN
           jsonb_build_object('sessions_ended', v_n));
   RETURN v_user;
 END $$;
+
+-- 3. A pass can be made for any address, so with the text given by the caller a bug in the web app could send a message of
+-- its choosing. The text is now written here, from the pass. The caller gives only the visitor's link, because the
+-- database keeps no more than the hash of its token and does not know the address of the site.
+--
+-- What a person typed goes in with care: from the name only the first word, without the marks that would make a mail
+-- program show it as a link; line breaks in any name become spaces, so the first line stays the subject; and a time zone
+-- that is not a plain zone name (Postgres accepts more) falls back to India, as on the screens.
+DROP FUNCTION queue_pass_message(uuid, text, text);
+CREATE FUNCTION queue_pass_message(p_pass uuid, p_link text)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  p visitor_pass%ROWTYPE; v_n integer := 0;
+  v_first text; v_company text; v_building text; v_zone text; v_from text; v_to text; v_subject text;
+BEGIN
+  SELECT * INTO p FROM visitor_pass WHERE id = p_pass FOR UPDATE;
+  IF p.id IS NULL OR app_building() IS DISTINCT FROM p.building_id
+     OR NOT coalesce(app_role() = 'building_manager'
+                     OR (app_role() = 'company_admin' AND app_company() = p.company_id), false) THEN
+    RAISE EXCEPTION 'not allowed' USING ERRCODE = '42501';
+  END IF;
+  IF (length(p_link) <= 300 AND p_link ~ '^https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?/p/[A-Za-z0-9_-]+$'
+      AND encode(sha256(convert_to(substring(p_link FROM '[^/]+$'), 'UTF8')), 'hex') = p.token_hash) IS NOT TRUE THEN
+    RAISE EXCEPTION 'invalid link' USING ERRCODE = 'check_violation';
+  END IF;
+  IF p.status <> 'ACTIVE'
+     OR EXISTS (SELECT 1 FROM notification WHERE visitor_pass_id = p.id AND template = 'pass.created') THEN
+    RETURN 0;
+  END IF;
+
+  SELECT regexp_replace(c.name, '[[:cntrl:]]+', ' ', 'g'), regexp_replace(b.name, '[[:cntrl:]]+', ' ', 'g'), b.timezone
+    INTO v_company, v_building, v_zone
+    FROM company c JOIN building b ON b.id = c.building_id WHERE c.id = p.company_id AND b.id = p.building_id;
+  v_first := coalesce(nullif(regexp_replace(substring(p.visitor_name FROM '\S+'), '[[:cntrl:]./:@\\]+', '', 'g'), ''),
+                      'visitor');
+  BEGIN
+    IF v_zone !~ '^[A-Za-z0-9]+([/_+-][A-Za-z0-9]+)*$' THEN v_zone := 'Asia/Kolkata'; END IF;
+    v_from := to_char(p.valid_from AT TIME ZONE v_zone, 'YYYY-MM-DD HH24:MI');
+  EXCEPTION WHEN invalid_parameter_value THEN
+    v_zone := 'Asia/Kolkata';
+    v_from := to_char(p.valid_from AT TIME ZONE v_zone, 'YYYY-MM-DD HH24:MI');
+  END;
+  v_to := to_char(p.valid_to AT TIME ZONE v_zone, 'YYYY-MM-DD HH24:MI');
+  v_subject := 'Your visitor pass for ' || v_building;
+
+  IF p.visitor_email IS NOT NULL THEN
+    INSERT INTO notification (building_id, visitor_pass_id, channel, recipient_address, template, body_rendered)
+    VALUES (p.building_id, p.id, 'EMAIL', p.visitor_email, 'pass.created',
+            v_subject || E'\n\nHello ' || v_first || ', ' || v_company || ' has made you a visitor pass for ' || v_building
+            || ', valid ' || v_from || ' (' || v_zone || ') to ' || v_to || ' (' || v_zone
+            || E').\nShow this page at the gate: ' || p_link);
+    v_n := v_n + 1;
+  END IF;
+  IF p.visitor_phone IS NOT NULL THEN
+    INSERT INTO notification (building_id, visitor_pass_id, channel, recipient_address, template, body_rendered)
+    VALUES (p.building_id, p.id, 'SMS', p.visitor_phone, 'pass.created',
+            -- the second day only when there is one
+            v_subject || ', ' || v_from || ' to '
+            || CASE WHEN left(v_from, 10) = left(v_to, 10) THEN right(v_to, 5) ELSE v_to END || '. ' || p_link);
+    v_n := v_n + 1;
+  END IF;
+  RETURN v_n;
+END $$;
+
+-- Each pass can send two messages, so making them is limited too: 60 an hour for a person, 300 for a building. Counted
+-- from the passes themselves, which the web role cannot delete, and one at a time for each building, so parallel calls
+-- cannot all slip under the limit.
+CREATE INDEX visitor_pass_building_created_idx ON visitor_pass (building_id, created_at);
+CREATE OR REPLACE FUNCTION pass_create(p_id uuid, p_company uuid, p_name text, p_phone text, p_email text, p_plate text,
+                                       p_from timestamptz, p_to timestamptz, p_max integer, p_code_hmac text,
+                                       p_token_hash text)
+RETURNS TABLE (out_status text, out_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_id uuid; v_building integer; v_person integer;
+BEGIN
+  IF app_building() IS NULL OR NOT (app_role() = 'building_manager' OR (app_role() = 'company_admin' AND app_company() = p_company)) THEN
+    RAISE EXCEPTION 'not allowed' USING ERRCODE = '42501';
+  END IF;
+  IF p_from IS NULL OR p_to IS NULL
+     OR length(trim(coalesce(p_name, ''))) NOT BETWEEN 1 AND 80 OR p_to <= p_from
+     OR p_to > p_from + interval '31 days 1 hour'
+     OR p_from < now() - interval '10 minutes' OR p_from > now() + interval '90 days 10 minutes'
+     OR p_to <= now() OR p_max NOT BETWEEN 1 AND 50
+     OR (p_plate IS NOT NULL AND p_plate !~ '^[A-Z0-9]{2,20}$') THEN
+    out_status := 'invalid'; RETURN NEXT; RETURN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM company WHERE id = p_company AND building_id = app_building() AND status = 'ACTIVE') THEN
+    out_status := 'company_unavailable'; RETURN NEXT; RETURN;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('pass_create:' || app_building(), 0));
+  SELECT count(*), count(*) FILTER (WHERE created_by = app_user()) INTO v_building, v_person
+    FROM visitor_pass WHERE building_id = app_building() AND created_at > now() - interval '1 hour';
+  IF v_building >= 300 OR v_person >= 60 THEN
+    out_status := 'too_many'; RETURN NEXT; RETURN;
+  END IF;
+  BEGIN
+    INSERT INTO visitor_pass (id, building_id, company_id, created_by, visitor_name, visitor_phone, visitor_email, plate_norm,
+                              code_hmac, token_hash, valid_from, valid_to, max_entries)
+    VALUES (p_id, app_building(), p_company, app_user(), trim(p_name), nullif(p_phone, ''), nullif(p_email, ''), p_plate,
+            p_code_hmac, p_token_hash, p_from, p_to, p_max)
+    RETURNING id INTO v_id;
+  EXCEPTION WHEN unique_violation THEN
+    out_status := 'code_taken'; RETURN NEXT; RETURN;
+  END;
+  INSERT INTO audit_log (building_id, actor_kind, actor_id, action, subject_type, subject_id, detail)
+  VALUES (app_building(), 'USER', app_user(), 'pass.created', 'visitor_pass', v_id, jsonb_build_object('company', p_company));
+  out_status := 'created'; out_id := v_id; RETURN NEXT;
+END $$;
+
+GRANT CREATE ON SCHEMA public TO app_definer;
+ALTER FUNCTION queue_pass_message(uuid, text) OWNER TO app_definer;
+REVOKE CREATE ON SCHEMA public FROM app_definer;
+REVOKE ALL ON FUNCTION queue_pass_message(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION queue_pass_message(uuid, text) TO app_rw;
