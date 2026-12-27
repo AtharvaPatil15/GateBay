@@ -53,7 +53,7 @@ It ends with "The database is ready". It also writes the four values you need ne
 | Name | Value |
 |---|---|
 | `DATABASE_URL_APP`, `DATABASE_URL_WORKER`, `DATABASE_URL_AUDIT_RETENTION`, `APP_SECRET` | From `.env.free` |
-| `APP_URL` | The app's address, such as `https://gatebay.onrender.com`, with no `/` at the end |
+| `APP_URL` | The app's address, such as `https://gatebay.onrender.com`, with no `/` at the end and no path (only the site's address; anything else makes visitor pass messages fail) |
 | `DEMO_CONTACT` | How visitors can reach you |
 | `DEMO_REPO_URL` | The address of this repository |
 
