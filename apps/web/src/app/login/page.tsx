@@ -6,6 +6,7 @@ import { loginAction } from '../actions';
 import { readNotice } from '../../server/flash';
 import { Flash } from '../_ui/Flash';
 import { Gate } from '../_ui/Gate';
+import { WipeOnLoad } from '../_ui/SignOut';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Sign in' };
@@ -16,6 +17,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
   const notice = await readNotice(q.m);
   return (
     <Gate title="Sign in" lead="Gate and parking access for office buildings">
+      <WipeOnLoad />
       <Flash notice={notice} />
       <form action={loginAction}>
         <div className="field">
