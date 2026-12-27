@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError, hashToken } from '@gatebay/shared';
 import { GateService } from '../src/server/gate';
+import { errorText } from '../src/server/messages';
 import { PassService, codeFor } from '../src/server/passes';
 import { RequestService } from '../src/server/requests';
 import { createDb, escalateAndExpire } from '@gatebay/db';
@@ -343,6 +344,32 @@ describe('visitor passes', () => {
     expect(await passes.page('x'.repeat(43))).toBeNull();
   });
 
+  it('says so when somebody makes passes faster than a person would, also in parallel', async () => {
+    await f.admin.query(
+      `INSERT INTO visitor_pass (building_id, company_id, created_by, visitor_name, code_hmac, token_hash, valid_from, valid_to)
+       SELECT $1, $2, $3, 'Many Passes', gen_random_uuid()::text, gen_random_uuid()::text, now(), now() + interval '1 hour'
+         FROM generate_series(1, 57 - (SELECT count(*)::int FROM visitor_pass WHERE created_by = $3))`,
+      [ID.buildingA, ID.companyA1, ID.adminA1],
+    );
+    try {
+      const out = await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          passes.create(ca1, { visitorName: `Burst ${i}`, ...win() }).then(
+            () => 'created',
+            (e: AppError) => e.code,
+          ),
+        ),
+      );
+      expect(out.filter((x) => x === 'created')).toHaveLength(3);
+      expect(out.filter((x) => x === 'too_many_passes')).toHaveLength(5);
+      expect(errorText('too_many_passes')).not.toBe(errorText('something_unknown'));
+    } finally {
+      await f.admin.query(
+        `DELETE FROM visitor_pass WHERE visitor_name = 'Many Passes' OR visitor_name LIKE 'Burst %'`,
+      );
+    }
+  });
+
   it('offers the existing pass for the same visitor and day; forceNew makes another', async () => {
     const first = await passes.create(ca1, { visitorName: 'Ravi Repeat', ...win() });
     const second = await passes.create(ca1, { visitorName: 'ravi repeat', ...win() });
@@ -392,6 +419,7 @@ describe('visitor passes', () => {
     });
     expect(entry.status).toMatch(/^accepted/);
     expect(await passes.resolve(guard, { code: r.code })).toBeNull();
+    expect(await passes.resolve(guard, { token: r.link.split('/p/')[1]! })).toBeNull();
     const v = (await passes.list(ca2)).find((x) => x.id === r.id)!;
     expect(v).toMatchObject({ plate: p, entriesUsed: 1, status: 'USED' });
   });

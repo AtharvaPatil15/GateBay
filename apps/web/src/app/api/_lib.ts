@@ -1,9 +1,11 @@
 import 'server-only';
-import { AppError } from '@gatebay/shared';
+import { AppError, forbidden, invalid } from '@gatebay/shared';
+import type { RevokedPhone } from '../../server/auth/service';
 import type { AuthContext, Role } from '../../server/auth/types';
 import { readBody } from '../../server/body';
 import { services } from '../../server/container';
-import { currentAuth } from '../../server/session';
+import { openProof } from '../../server/proof';
+import { currentAuth, revokedPhone } from '../../server/session';
 
 const MAX_BODY = 200_000; // bytes
 
@@ -21,43 +23,9 @@ function sameSite(req: Request): boolean {
   }
 }
 
-/**
- * The shared front of every JSON endpoint: a signed-in caller with the right role, a request from this site
- * (Origin must match the host), the per-session token for anything that changes data, a bounded JSON body,
- * and a typed error answer that never carries internals.
- */
-export async function api(
-  req: Request,
-  opts: { roles: Role[]; write: boolean; binary?: number },
-  fn: (auth: AuthContext, body: unknown) => Promise<unknown>,
-): Promise<Response> {
+async function answer(work: () => Promise<unknown>): Promise<Response> {
   try {
-    const auth = await currentAuth();
-    if (!auth) return json({ error: { code: 'unauthenticated' } }, 401);
-    if (!opts.roles.includes(auth.role)) return json({ error: { code: 'forbidden' } }, 403);
-    let body: unknown = null;
-    if (opts.write) {
-      if (!sameSite(req)) return json({ error: { code: 'forbidden' } }, 403);
-      services().auth.checkCsrf(auth, req.headers.get('x-csrf'));
-      if (opts.binary) {
-        // An image upload: the raw bytes, with a hard size limit.
-        if (!(req.headers.get('content-type') ?? '').startsWith('image/'))
-          return json({ error: { code: 'invalid_image_type' } }, 415);
-        const bytes = await readBody(req, opts.binary);
-        if (!bytes) return json({ error: { code: 'image_too_large' } }, 413);
-        return json(await fn(auth, bytes));
-      }
-      if (!(req.headers.get('content-type') ?? '').startsWith('application/json'))
-        return json({ error: { code: 'invalid' } }, 415);
-      const bytes = await readBody(req, MAX_BODY);
-      if (!bytes) return json({ error: { code: 'too_large' } }, 413);
-      try {
-        body = JSON.parse(bytes.toString('utf8'));
-      } catch {
-        return json({ error: { code: 'invalid' } }, 400);
-      }
-    }
-    return json(await fn(auth, body));
+    return json(await work());
   } catch (e) {
     if (e instanceof AppError) return json({ error: { code: e.code } }, e.status);
     console.error(
@@ -67,6 +35,74 @@ export async function api(
     return json({ error: { code: 'internal' } }, 500);
   }
 }
+
+/** Everything a request must carry besides the cookie, then its body. */
+async function receive(
+  req: Request,
+  who: Pick<AuthContext, 'csrf' | 'proofKey'>,
+  opts: { write: boolean; signed: boolean; binary?: number },
+): Promise<unknown> {
+  if (opts.write) {
+    if (!sameSite(req)) throw forbidden();
+    services().auth.checkCsrf(who, req.headers.get('x-csrf'));
+  }
+  const checkProof = opts.signed ? openProof(req, who) : null;
+  if (!opts.write) {
+    checkProof?.(new Uint8Array());
+    return null;
+  }
+  const type = req.headers.get('content-type') ?? '';
+  if (opts.binary) {
+    // An image upload: the raw bytes, with a hard size limit.
+    if (!type.startsWith('image/')) throw new AppError('invalid_image_type', 415);
+    const bytes = await readBody(req, opts.binary);
+    if (!bytes) throw new AppError('image_too_large', 413);
+    checkProof?.(bytes);
+    return bytes;
+  }
+  if (!type.startsWith('application/json')) throw new AppError('invalid', 415);
+  const bytes = await readBody(req, MAX_BODY);
+  if (!bytes) throw new AppError('too_large', 413);
+  checkProof?.(bytes);
+  try {
+    return JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw invalid('invalid');
+  }
+}
+
+/**
+ * The shared front of every JSON endpoint: a signed-in caller with the right role, a request from this site
+ * (Origin must match the host), the per-session token for anything that changes data, a bounded JSON body,
+ * and a typed error answer that never carries internals.
+ *
+ * A session on a gate phone also signs every call, reads included, with the key of the browser it was started in
+ * (known issue 17), so its cookie alone gets no answer. `unsigned` is for the one call that registers that key.
+ */
+export const api = (
+  req: Request,
+  opts: { roles: Role[]; write: boolean; binary?: number; unsigned?: true },
+  fn: (auth: AuthContext, body: unknown) => Promise<unknown>,
+): Promise<Response> =>
+  answer(async () => {
+    const auth = await currentAuth();
+    if (!auth)
+      throw new AppError((await revokedPhone()) ? 'device_revoked' : 'unauthenticated', 401);
+    if (!opts.roles.includes(auth.role)) throw forbidden();
+    const signed = auth.deviceId !== null && !opts.unsigned;
+    return fn(auth, await receive(req, auth, { ...opts, signed }));
+  });
+
+/** For a phone whose session ended because its device was revoked. The same checks, but there is no signed-in caller. */
+export const revokedApi = (
+  req: Request,
+  fn: (phone: RevokedPhone, body: unknown) => Promise<unknown>,
+): Promise<Response> =>
+  answer(async () => {
+    const phone = await revokedPhone();
+    if (!phone) throw new AppError('unauthenticated', 401);
+    return fn(phone, await receive(req, phone, { write: true, signed: phone.proofKey !== null }));
+  });
 
 export const GUARD_ROLES: Role[] = ['guard', 'building_manager'];
 export const asObj = (b: unknown): Record<string, unknown> =>

@@ -1,7 +1,7 @@
-import type { Db, Limit, Tx } from '@gatebay/db';
+import type { Db, Limit, RevokedEvent, Tx } from '@gatebay/db';
 import { dbErrorCode } from '@gatebay/db';
 import { decide, type Basis, type Facts, type Result } from '@gatebay/decision';
-import { AppError, forbidden, invalid, normalisePlate } from '@gatebay/shared';
+import { AppError, conflict, forbidden, invalid, normalisePlate } from '@gatebay/shared';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
 
@@ -98,6 +98,15 @@ const refusalInput = z.object({
   plate: plateText,
   occurredAt: z.coerce.date().optional(),
   ...clockInput,
+});
+
+/** An entry as the phone keeps it (offline.ts). The gate, request and pass it names mean nothing for a revoked device. */
+const savedEntry = z.object({
+  clientEventId: uuid,
+  plate: plateText,
+  direction: z.enum(['IN', 'OUT']),
+  kind: z.enum(['event', 'refusal']),
+  occurredAt: z.coerce.date(),
 });
 
 type FactsJson = Omit<Facts, 'now' | 'request' | 'pass'> & {
@@ -381,6 +390,30 @@ export class GateService {
       }
     }
     return out;
+  }
+
+  /**
+   * What a phone still held when its device was revoked (PRD FR-3): listed for the manager, never put in the gate log.
+   * The caller is not signed in any more; the database checks that the session ended together with its device.
+   */
+  async quarantine(tokenHash: string, entries: unknown): Promise<void> {
+    if (!Array.isArray(entries) || entries.length > BATCH_MAX) throw invalid('batch_too_large');
+    const events: RevokedEvent[] = [];
+    for (const raw of entries) {
+      const e = savedEntry.safeParse(raw);
+      const p = e.success ? normalisePlate(e.data.plate) : null;
+      // The phone saves only entries it has checked, so anything else did not come from it.
+      if (!e.success || !p?.ok) throw invalid('invalid_event');
+      events.push({
+        id: e.data.clientEventId,
+        plate: p.plate,
+        direction: e.data.kind === 'refusal' ? null : e.data.direction,
+        at: e.data.occurredAt,
+      });
+    }
+    const r = await this.db.anonymous.quarantine(tokenHash, events);
+    if (r === 'refused') throw new AppError('unauthenticated', 401);
+    if (r === 'full') throw conflict('revoked_full');
   }
 
   /** Vehicles inside now, longest first. */

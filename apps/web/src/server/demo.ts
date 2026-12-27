@@ -6,7 +6,7 @@ import { AppError, forbidden, hashToken, hmac, safeEqual } from '@gatebay/shared
 import { addDemoStory, generateTestWorld, type DemoStory, type TestWorld } from '@gatebay/seed';
 import type { AuthService } from './auth/service';
 import type { Config } from './config';
-import { networkOf } from './network';
+import { limitAddress, networkOf } from './network';
 import { codeFor, tokenFor } from './passes';
 import { RequestService } from './requests';
 import samples from '../../public/demo-plates/labels.json';
@@ -24,6 +24,13 @@ export const POW_BITS = 16;
 const POW_TTL_MS = 10 * 60_000;
 /** One use per challenge, remembered for twice as long as a challenge lasts, so a clock that is off changes nothing. */
 const POW_USE: Limit = { name: 'demo-pow', max: 1, seconds: (2 * POW_TTL_MS) / 1000 };
+/**
+ * Solved challenges for each address, counted before they are remembered. Solving one takes a script a few
+ * milliseconds, and each leaves a counter behind. The cap on sandboxes comes too late for that. Without an address the
+ * ceiling is shared, as at sign-in.
+ */
+const TRIES: Limit = { name: 'demo-tries', max: 30, seconds: 15 * 60 };
+const TRIES_UNTRUSTED: Limit = { name: 'demo-tries-untrusted', max: 600, seconds: 15 * 60 };
 const SAMPLE_PLATES = 4; // the first four sample photos belong to registered cars; the rest are unknown cars
 
 function bitsOk(hash: Buffer, bits: number): boolean {
@@ -69,7 +76,11 @@ export class DemoService {
     const sig = hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`);
     return { challenge: `${exp}.${rand}.${sig}`, bits: POW_BITS };
   }
-  private async verifyWork(challenge: string, nonce: string): Promise<void> {
+  private async verifyWork(
+    challenge: string,
+    nonce: string,
+    ip: string | undefined,
+  ): Promise<void> {
     const parts = challenge.split('.');
     const [exp, rand, sig] = parts;
     const now = Date.now();
@@ -79,6 +90,8 @@ export class DemoService {
       throw new AppError('demo_check_failed', 400);
     const h = createHash('sha256').update(`${challenge}:${nonce}`).digest();
     if (!bitsOk(h, POW_BITS)) throw new AppError('demo_check_failed', 400);
+    if (!(await this.db.limits.take(ip ? [TRIES, limitAddress(ip)] : [TRIES_UNTRUSTED, '*'])))
+      throw new AppError('demo_limit', 429, 'Too many attempts. Try again later.');
     // Kept in the database, so a solved challenge works once however many web processes there are (known issue 42).
     if (!(await this.db.limits.take([POW_USE, challenge])))
       throw new AppError('demo_check_failed', 400);
@@ -139,7 +152,7 @@ export class DemoService {
       );
       if (!ok) throw new AppError('invite_used_up', 403);
     }
-    if (!invited) await this.verifyWork(input.challenge ?? '', input.nonce ?? '');
+    if (!invited) await this.verifyWork(input.challenge ?? '', input.nonce ?? '', input.ip);
     const bucket = this.bucketOf(input.ip);
     const caps = this.caps();
     // Without a trustworthy address no per-client limit is possible; the global cap is then the backstop.

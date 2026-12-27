@@ -19,6 +19,17 @@ export interface SessionRow {
   mfaPassed: boolean;
   /** When the session was last used (recorded at most every five minutes). */
   lastSeenAt: Date;
+  /** The public key of the browser this device session belongs to, once it is registered (known issue 17). */
+  proofKey: string | null;
+  /** The session ended because its device was revoked, in the last 72 hours (known issue 21). */
+  revokedWithDevice: boolean;
+}
+/** An entry handed over by a phone whose device was revoked. No direction: the vehicle was turned away. */
+export interface RevokedEvent {
+  id: string;
+  plate: string;
+  direction: 'IN' | 'OUT' | null;
+  at: Date;
 }
 export interface LoginRow {
   id: string;
@@ -79,6 +90,8 @@ export interface AnonymousApi {
   resolveSession(tokenHash: string): Promise<SessionRow | null>;
   /** Records that the session is in use (the database ignores calls more often than every five minutes). */
   touchSession(sessionId: string): Promise<void>;
+  /** Lists what a revoked phone still held as sync issues. 'full': the device reached its limit, some were left out. */
+  quarantine(tokenHash: string, events: RevokedEvent[]): Promise<'ok' | 'full' | 'refused'>;
   resolveDevice(keyHmac: string): Promise<DeviceRow | null>;
   resolvePassToken(tokenHash: string): Promise<{ passId: string; buildingId: string } | null>;
   resolveApprovalToken(tokenHash: string): Promise<ApprovalTokenRow | null>;
@@ -95,10 +108,11 @@ export interface AnonymousApi {
     tokenHash: string,
     kind: 'INVITATION' | 'PASSWORD_RESET',
   ): Promise<{ email: string } | null>;
+  /** After a right code, `passwordHash` is the one the code step was opened with. */
   otpAttempt(
     challengeId: string,
     codeHash: string,
-  ): Promise<{ userId: string | null; outcome: OtpOutcome }>;
+  ): Promise<{ userId: string | null; outcome: OtpOutcome; passwordHash: string | null }>;
 }
 
 export function anonymousApi(db: PrismaClient): AnonymousApi {
@@ -141,6 +155,8 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
           is_platform_admin: boolean;
           mfa_passed: boolean;
           last_seen_at: Date;
+          proof_key: string | null;
+          revoked_with_device: boolean;
         }[]
       >`SELECT * FROM resolve_session(${tokenHash})`;
       const r = rows[0];
@@ -158,11 +174,18 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
             isPlatformAdmin: r.is_platform_admin,
             mfaPassed: r.mfa_passed,
             lastSeenAt: r.last_seen_at,
+            proofKey: r.proof_key,
+            revokedWithDevice: r.revoked_with_device,
           }
         : null;
     },
     async touchSession(sessionId) {
       await db.$executeRaw`SELECT session_touch(${sessionId}::uuid)`;
+    },
+    async quarantine(tokenHash, events) {
+      const rows = await db.$queryRaw<{ r: 'ok' | 'full' | 'refused' }[]>`
+        SELECT gate_quarantine(${tokenHash}, ${JSON.stringify(events)}::jsonb) AS r`;
+      return rows[0]!.r;
     },
     async resolveDevice(keyHmac) {
       const rows = await db.$queryRaw<
@@ -314,10 +337,15 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
       return own[0] ? { email: own[0].email } : null;
     },
     async otpAttempt(challengeId, codeHash) {
-      const rows = await db.$queryRaw<{ out_user_id: string | null; out_outcome: OtpOutcome }[]>`
-        SELECT * FROM otp_attempt(${challengeId}::uuid, ${codeHash})`;
+      const rows = await db.$queryRaw<
+        { out_user_id: string | null; out_outcome: OtpOutcome; out_password_hash: string | null }[]
+      >`SELECT * FROM otp_attempt(${challengeId}::uuid, ${codeHash})`;
       const r = rows[0];
-      return { userId: r?.out_user_id ?? null, outcome: r?.out_outcome ?? 'unknown' };
+      return {
+        userId: r?.out_user_id ?? null,
+        outcome: r?.out_outcome ?? 'unknown',
+        passwordHash: r?.out_password_hash ?? null,
+      };
     },
   };
 }

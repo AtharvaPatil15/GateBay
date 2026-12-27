@@ -4,6 +4,7 @@
  * Usage: node tools/load.mjs [baseUrl] [requests] [concurrency]   (the app must run with DEMO_MODE=true)
  * Run it against a production build (`next build`, `next start`), not `next dev`.
  */
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { chromium } from '@playwright/test';
 
 const base = process.argv[2] ?? 'http://127.0.0.1:3000';
@@ -13,6 +14,8 @@ const conc = Number(process.argv[4] ?? 20);
 const br = await chromium.launch();
 const ctx = await br.newContext();
 const page = await ctx.newPage();
+// The session belongs to whoever registers a key first (known issue 17). This script signs the calls, so the page must not.
+await page.route('**/api/gate/key', (r) => r.abort());
 await page.goto(`${base}/demo`);
 await page.getByRole('button', { name: 'Start the demo' }).click();
 await page.waitForURL(/\/gate/);
@@ -26,7 +29,29 @@ const headers = {
   cookie: cookies,
   'x-csrf': csrf,
 };
-const board = await (await fetch(`${base}/api/gate/board`, { headers })).json();
+const key = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const registered = await fetch(`${base}/api/gate/key`, {
+  method: 'POST',
+  headers,
+  body: JSON.stringify({
+    publicKey: key.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+  }),
+});
+if (!registered.ok) throw new Error(`the key was not registered: ${await registered.text()}`);
+/** The same text as apps/web/src/lib/proof.ts, which plain Node cannot import. */
+function signed(method, path, body = '') {
+  const at = Date.now();
+  const hash = createHash('sha256').update(body).digest('hex');
+  const text = ['gatebay-proof-1', csrf, method, path, String(at), hash].join('\n');
+  const sig = sign('sha256', Buffer.from(text), {
+    key: key.privateKey,
+    dsaEncoding: 'ieee-p1363',
+  });
+  return { ...headers, 'x-proof': `${at}.${sig.toString('base64url')}` };
+}
+const board = await (
+  await fetch(`${base}/api/gate/board`, { headers: signed('GET', '/api/gate/board') })
+).json();
 const gateId = board.gates[0].id;
 // A mix: plates the building knows, plates it does not, near-misses.
 const plates = [
@@ -46,10 +71,11 @@ async function worker() {
   while (next < total) {
     const i = next++;
     const t = performance.now();
+    const body = JSON.stringify({ gateId, plate: plates[i % plates.length] });
     const r = await fetch(`${base}/api/gate/lookup`, {
       method: 'POST',
-      headers,
-      body: JSON.stringify({ gateId, plate: plates[i % plates.length] }),
+      headers: signed('POST', '/api/gate/lookup', body),
+      body,
     }).catch(() => null);
     const ms = performance.now() - t;
     if (!r || !r.ok) {

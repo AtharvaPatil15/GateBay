@@ -4,6 +4,9 @@ import {
   changeMembership,
   dbErrorCode,
   inviteUser,
+  openCodeStep,
+  openSession,
+  registerSessionKey,
   revokeDevice,
   setUserStatus,
   type Db,
@@ -33,6 +36,7 @@ import { z } from 'zod';
 import type { Config } from '../config';
 import type { Mailer } from '../mail';
 import { limitAddress } from '../network';
+import { readPublicKey } from '../proof';
 import { KnownDevices, type KnownDeviceCookie } from './known-device';
 import { toTenant, type AuthContext, type Role } from './types';
 
@@ -55,6 +59,8 @@ const BY_DEVICE: Limit = { name: 'login-device', max: 5, seconds: QUARTER }; // 
 const CODES: Limit = { name: 'codes', max: 5, seconds: QUARTER }; // one-time codes sent, per email
 const CODES_DEVICE: Limit = { name: 'codes-device', max: 5, seconds: QUARTER }; // the same, for a known device
 const RESETS: Limit = { name: 'reset', max: 5, seconds: QUARTER }; // per email and client
+const RESETS_BY_IP: Limit = { name: 'reset-ip', max: 30, seconds: QUARTER }; // per client, whatever the emails
+const RESETS_UNTRUSTED: Limit = { name: 'reset-untrusted', max: 300, seconds: QUARTER }; // as BY_UNTRUSTED
 const UNKNOWN: Limit = { name: 'unknown', max: 1, seconds: 1 }; // stops nobody: see requestPasswordReset
 const RESETS_BY_EMAIL: Limit = { name: 'reset-email', max: 10, seconds: QUARTER }; // per email alone
 
@@ -74,12 +80,25 @@ export interface Client {
   knownDevice?: string;
 }
 
+/** A gate phone whose session ended because its device was revoked in the last 72 hours. */
+export interface RevokedPhone {
+  tokenHash: string;
+  csrf: string;
+  /** Whose saved entries the phone may hand over: the same mark the page keeps them under. */
+  userId: string;
+  buildingId: string;
+  proofKey: string | null;
+}
+
 export interface AuthDeps {
   db: Db;
   config: Config;
   mailer: Mailer;
   now?: () => Date;
 }
+
+const linkInvalid = () =>
+  new AppError('link_invalid', 400, 'This link has expired or was already used');
 
 const PRIVILEGED = new Set(['platform_admin', 'building_manager', 'company_admin']);
 const RANK: Record<string, number> = {
@@ -127,8 +146,16 @@ export class AuthService {
   // ---------------------------------------------------------------- sign in
 
   async login(
-    input: { email: string; password: string; deviceKey?: string } & Client,
+    input: {
+      email: string;
+      password: string;
+      deviceKey?: string;
+      /** Of the browser that signs in on a device: the session belongs to it from its first moment (known issue 17). */
+      publicKey?: string;
+    } & Client,
   ): Promise<LoginResult> {
+    const proofKey = readPublicKey(input.publicKey);
+    if (input.publicKey !== undefined && !proofKey) throw invalid('browser_key_missing');
     const parsed = emailSchema.safeParse(input.email);
     const email = parsed.success ? parsed.data : '';
     const { limits, anonymous } = this.d.db;
@@ -172,6 +199,11 @@ export class AuthService {
       await this.auditAuth(user, 'auth.login_failed', { reason: 'bad_password' });
       return bad();
     }
+    // The password was right, but a reset, or somebody disabling the person, came in between.
+    const changed = async (): Promise<never> => {
+      await this.auditAuth(user, 'auth.login_failed', { reason: 'account_changed' });
+      return bad();
+    };
 
     const roles = user.memberships.map((m) => m.role);
     // The second step follows the person's current roles, not a stored flag, so a role change cannot skip it.
@@ -213,17 +245,16 @@ export class AuthService {
         throw new AppError('too_many_attempts', 429);
       const challengeId = randomUUID();
       const code = newOtpCode();
-      await this.d.db.withContext({ userId: user.id }, (tx) =>
-        tx.otp_challenge.create({
-          data: {
-            id: challengeId,
-            user_id: user.id,
-            code_hash: this.codeHash(challengeId, code),
-            expires_at: this.plus(OTP_MINUTES * 60_000),
-          },
-          select: { id: true },
+      const { passwordHash } = user;
+      const open = await this.d.db.withContext({ userId: user.id }, (tx) =>
+        openCodeStep(tx, {
+          id: challengeId,
+          passwordHash,
+          codeHash: this.codeHash(challengeId, code),
+          expiresAt: this.plus(OTP_MINUTES * 60_000),
         }),
       );
+      if (!open) return changed();
       // Waited for, unlike a reset message: only somebody with the right password gets here, and has to know if it failed.
       await this.d.mailer.send({
         to: email,
@@ -236,9 +267,11 @@ export class AuthService {
         challengeId: device ? `${challengeId}.${this.challengeMark(challengeId)}` : challengeId,
       };
     }
+    const session = await this.startSession(user, deviceId, deviceBuilding, false, proofKey);
+    if (!session) return changed();
     await succeeded();
     return {
-      ...(await this.startSession(user, deviceId, deviceBuilding, false)),
+      ...session,
       knownDevice: this.known.add(input.knownDevice, email, user.passwordHash, this.now()),
     };
   }
@@ -266,21 +299,29 @@ export class AuthService {
     }
     const email = await this.emailOfId(r.userId);
     const user = await this.d.db.anonymous.authLookupUser(email);
-    if (!user || !user.passwordHash || user.status !== 'ACTIVE')
+    if (!user || !r.passwordHash || user.status !== 'ACTIVE')
       throw new AppError('invalid_code', 401);
     await this.d.db.limits.refund(...uses);
+    // With the password this code step was opened with, not the one of the lookup: a reset may have come in between.
+    // Someone who became a guard meanwhile signs in again, on a tablet.
+    const session = user.memberships.some((m) => PRIVILEGED.has(m.role))
+      ? await this.startSession({ ...user, passwordHash: r.passwordHash }, null, null, true)
+      : null;
+    if (!session) throw new AppError('code_expired', 401);
     return {
-      ...(await this.startSession(user, null, null, true)),
-      knownDevice: this.known.add(input.knownDevice, email, user.passwordHash, this.now()),
+      ...session,
+      knownDevice: this.known.add(input.knownDevice, email, r.passwordHash, this.now()),
     };
   }
 
+  /** Null when the account changed after `user` was looked up: nothing was opened then. */
   private async startSession(
     user: LoginRow,
     deviceId: string | null,
     deviceBuilding: string | null,
     mfaPassed: boolean,
-  ): Promise<NewSession> {
+    proofKey: string | null = null,
+  ): Promise<NewSession | null> {
     const sorted = [...user.memberships].sort((a, b) => (RANK[a.role] ?? 9) - (RANK[b.role] ?? 9));
     const active = deviceBuilding ?? sorted.find((m) => m.building_id)?.building_id ?? null;
     const role = (sorted.find((m) => m.building_id === active)?.role ?? sorted[0]?.role) as
@@ -289,7 +330,7 @@ export class AuthService {
     const token = newToken();
     const expiresAt = this.plus(SESSION_HOURS * 3_600_000);
     const company = sorted.find((m) => m.building_id === active)?.company_id ?? undefined;
-    await this.d.db.withContext(
+    const opened = await this.d.db.withContext(
       {
         userId: user.id,
         ...(active ? { buildingId: active } : {}),
@@ -297,17 +338,17 @@ export class AuthService {
         role,
       },
       async (tx) => {
-        await tx.session.create({
-          data: {
-            user_id: user.id,
-            device_id: deviceId,
-            active_building_id: active,
-            token_hash: hashToken(token),
-            mfa_passed: mfaPassed,
-            expires_at: expiresAt,
-          },
-          select: { id: true },
+        const ok = await openSession(tx, {
+          passwordHash: user.passwordHash,
+          role,
+          buildingId: active,
+          deviceId,
+          mfaPassed,
+          tokenHash: hashToken(token),
+          expiresAt,
+          proofKey: deviceId ? proofKey : null,
         });
+        if (!ok) return false;
         await appendAudit(tx, {
           actorKind: deviceId ? 'DEVICE' : 'USER',
           actorId: user.id,
@@ -317,9 +358,10 @@ export class AuthService {
           subjectId: user.id,
           detail: { device: deviceId !== null },
         });
+        return true;
       },
     );
-    return { step: 'done', token, expiresAt, role };
+    return opened ? { step: 'done', token, expiresAt, role } : null;
   }
 
   // ---------------------------------------------------------------- the session cookie
@@ -351,7 +393,48 @@ export class AuthService {
       role,
       csrf: this.csrfFor(s.sessionId),
       mfaPassed: s.mfaPassed,
+      ...(s.deviceId ? { proofKey: s.proofKey } : {}),
     };
+  }
+
+  /** For a cookie that no longer signs anyone in: whether that is because the manager revoked the device. */
+  async revokedPhone(token: string | undefined): Promise<RevokedPhone | null> {
+    if (!token || token.length < 20 || token.length > 200) return null;
+    const tokenHash = hashToken(token);
+    const s = await this.d.db.anonymous.resolveSession(tokenHash);
+    if (!s?.revokedWithDevice || !s.activeBuildingId) return null;
+    return {
+      tokenHash,
+      csrf: this.csrfFor(s.sessionId),
+      userId: s.userId,
+      buildingId: s.activeBuildingId,
+      proofKey: s.proofKey,
+    };
+  }
+
+  /**
+   * Ties a gate phone's session to the browser it was started in: from then on every gate call must be signed by the
+   * key only that browser holds, so a copied cookie is no use elsewhere (known issue 17).
+   */
+  async registerSessionKey(auth: AuthContext, input: unknown): Promise<void> {
+    if (!auth.deviceId) throw forbidden();
+    const key = readPublicKey(input);
+    if (!key) throw invalid('invalid_key');
+    const r = await this.d.db.withContext(toTenant(auth), async (tx) => {
+      const r = await registerSessionKey(tx, auth.sessionId, key);
+      if (r === 'registered')
+        await appendAudit(tx, {
+          actorKind: 'DEVICE',
+          actorId: auth.userId,
+          buildingId: auth.buildingId,
+          action: 'auth.session_key_registered',
+          subjectType: 'session',
+          subjectId: auth.sessionId,
+        });
+      return r;
+    });
+    // Another browser has this session, or this one lost its key. Either way only a new sign-in helps.
+    if (r === 'taken') throw new AppError('proof_key_taken', 401);
   }
 
   /** Asked at most once a minute per session; the answer also keeps a live sandbox from expiring while it is used. */
@@ -381,6 +464,7 @@ export class AuthService {
     const user = await this.d.db.anonymous.authLookupUser(email);
     if (!user || !user.isSandbox || user.status !== 'ACTIVE') throw forbidden('forbidden');
     const r = await this.startSession(user, deviceId, deviceId ? buildingId : null, false);
+    if (!r) throw forbidden('forbidden');
     return { token: r.token, expiresAt: r.expiresAt, role: r.role };
   }
 
@@ -412,7 +496,7 @@ export class AuthService {
     return next;
   }
 
-  checkCsrf(auth: AuthContext, header: string | null | undefined): void {
+  checkCsrf(auth: Pick<AuthContext, 'csrf'>, header: string | null | undefined): void {
     if (!header || !safeEqual(header, auth.csrf)) throw forbidden('csrf');
   }
 
@@ -550,25 +634,24 @@ export class AuthService {
     const email = await this.checkNewPassword(token, 'INVITATION', password);
     const passwordHash = await hashPassword(password);
     const ok = await this.d.db.anonymous.acceptInvitation(hashToken(token), passwordHash);
-    if (!ok || !email)
-      throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    if (!ok) throw linkInvalid();
     return this.known.add(client.knownDevice, email, passwordHash, this.now());
   }
 
   /**
-   * The password rules, with the email of the account the link belongs to. For a link that is not valid the email rule
-   * is simply not checked: the caller goes on and gets the same "link_invalid" as before, whatever the password is.
-   * Returns that email.
+   * The password rules, with the email of the account the link belongs to. Returns that email. A link that is not valid
+   * ends here, before the slow hashing: nobody needs a link to call this, so it must cost little.
    */
   private async checkNewPassword(
     token: string,
     kind: 'INVITATION' | 'PASSWORD_RESET',
     password: string,
-  ): Promise<string | null> {
+  ): Promise<string> {
     const account = await this.d.db.anonymous.authTokenAccount(hashToken(token), kind);
     const check = checkPassword(password, account?.email ?? '');
     if (!check.ok) throw invalid(`password_${check.reason}`);
-    return account?.email ?? null;
+    if (!account) throw linkInvalid();
+    return account.email;
   }
 
   /**
@@ -581,6 +664,7 @@ export class AuthService {
     const allowed = await this.d.db.limits.take(
       [RESETS, `${parsed.data}|${ip ? limitAddress(ip) : ''}`],
       [RESETS_BY_EMAIL, parsed.data],
+      ip ? [RESETS_BY_IP, limitAddress(ip)] : [RESETS_UNTRUSTED, '*'],
     );
     if (!allowed) return;
     const token = newToken();
@@ -623,8 +707,7 @@ export class AuthService {
     const email = await this.checkNewPassword(token, 'PASSWORD_RESET', password);
     const passwordHash = await hashPassword(password);
     const id = await this.d.db.anonymous.resetPassword(hashToken(token), passwordHash);
-    if (!id || !email)
-      throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    if (!id) throw linkInvalid();
     await this.d.db.limits.clear(
       this.emailUse(email, client.ip),
       [BY_EMAIL_ANYWHERE, email],
