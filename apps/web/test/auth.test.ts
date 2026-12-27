@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@gatebay/shared';
+import { AuthService } from '../src/server/auth/service';
 import { errorText } from '../src/server/messages';
 import { ID, PASSWORD, setup, signIn, type Fixture } from './helpers';
 
@@ -188,6 +189,27 @@ describe('guard devices', () => {
     await rejects(f.auth.registerDevice(adminCtx.ctx, 'nope'), 'forbidden');
   });
 
+  it('a phone registered before APP_SECRET changed still signs in while the old secret is listed', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const { key, deviceId } = await f.auth.registerDevice(mgr.ctx, 'Phone from before');
+    const after = (previous: string[]) =>
+      new AuthService({
+        db: f.db,
+        mailer: f.mailer,
+        config: { ...f.config, APP_SECRET: 'n'.repeat(40), APP_SECRET_PREVIOUS: previous },
+      });
+    const input = { email: 'guard.a@example.com', password: PASSWORD, deviceKey: key };
+    await rejects(after([]).login(input), 'invalid_credentials');
+    const auth = after(['o'.repeat(40), f.config.APP_SECRET]);
+    await rejects(auth.login({ ...input, deviceKey: `${key}x` }), 'invalid_credentials');
+    const r = await auth.login(input);
+    if (r.step !== 'done') throw new Error('expected a session');
+    expect((await auth.authenticate(r.token))?.deviceId).toBe(deviceId);
+    // Revoked stays revoked, whichever secret recognises the phone.
+    await f.auth.revokeDevice(mgr.ctx, deviceId);
+    await rejects(auth.login(input), 'invalid_credentials');
+  });
+
   it('revoking a device ends its sessions and blocks new sign-ins; a guard of another building cannot use it', async () => {
     const mgr = await signIn(f, 'mgr.a@example.com');
     const { key, deviceId } = await f.auth.registerDevice(mgr.ctx, 'Gate phone 2');
@@ -286,6 +308,50 @@ describe('invitations and password reset', () => {
     expect((await f.fresh().login({ email, password: 'a different long phrase 77' })).step).toBe(
       'code',
     );
+  });
+
+  it('a disabled person whose company was deleted can be invited again; one with a place elsewhere cannot', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const email = 'left.behind@example.com';
+    const link = () => /token=([\w-]+)/.exec(f.mailer.last(email)!.text)![1]!;
+    const { rows } = await f.admin.query(
+      `INSERT INTO company (building_id, name, bay_limit) VALUES ($1, 'Short Lived', 1) RETURNING id`,
+      [ID.buildingA],
+    );
+    const companyId = (rows[0] as { id: string }).id;
+    await f.auth.invite(mgr.ctx, { email, displayName: 'Left', role: 'company_admin', companyId });
+    await f.auth.acceptInvitation(link(), PASSWORD);
+    const user = async () =>
+      (
+        await f.admin.query(
+          `SELECT u.id, u.status, m.role::text, m.building_id FROM "user" u LEFT JOIN membership m ON m.user_id = u.id WHERE u.email = $1`,
+          [email],
+        )
+      ).rows as { id: string; status: string; role: string | null; building_id: string | null }[];
+    const [before] = await user();
+    await f.auth.setStatus(mgr.ctx, before!.id, 'DISABLED');
+    await f.admin.query('DELETE FROM company WHERE id = $1', [companyId]); // takes the membership with it
+    expect((await user())[0]!.role).toBeNull();
+
+    const again = () => f.auth.invite(mgr.ctx, { email, displayName: 'Back', role: 'guard' });
+    await again();
+    expect(await user()).toEqual([
+      { id: before!.id, status: 'INVITED', role: 'guard', building_id: ID.buildingA },
+    ]);
+    await rejects(f.fresh().login({ email, password: PASSWORD }), 'invalid_credentials');
+    await f.auth.acceptInvitation(link(), 'a different long phrase 77');
+
+    // Disabled, but still somebody of another building: that building's account is not taken over.
+    await f.admin.query(`UPDATE "user" SET status = 'DISABLED' WHERE id = $1`, [before!.id]);
+    await f.admin.query(`UPDATE membership SET building_id = $2 WHERE user_id = $1`, [
+      before!.id,
+      ID.buildingB,
+    ]);
+    await rejects(again(), 'email_unavailable');
+    // And an account without a place that is still in use is not reset by an invitation.
+    await f.admin.query(`DELETE FROM membership WHERE user_id = $1`, [before!.id]);
+    await f.admin.query(`UPDATE "user" SET status = 'ACTIVE' WHERE id = $1`, [before!.id]);
+    await rejects(again(), 'email_unavailable');
   });
 
   it('refuses the account’s own email as the password, and says nothing about a link that is not valid', async () => {

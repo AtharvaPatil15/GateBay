@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createCipheriv, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { previousSecrets } from '@gatebay/shared';
 import { EncryptedFileStore, createDb, imageKey, retentionImages } from '../src/index';
 import { env } from './helpers';
 import { ID, buildWorld, wipeWorld } from './world';
@@ -81,6 +82,74 @@ describe('encrypted file store', () => {
     await store.put(k, Buffer.from('x'));
     await writeFile(join(dir, ...k.split('/')), Buffer.alloc(10));
     await expect(store.get(k)).rejects.toThrow('image_file_truncated');
+  });
+
+  /** A file as it was written before the header with the key id existed. */
+  async function putOldFormat(k: string, bytes: Buffer, secret: string) {
+    const key = Buffer.from(hkdfSync('sha256', secret, 'gatebay', 'image-store-v1', 32));
+    const iv = randomBytes(12);
+    const c = createCipheriv('aes-256-gcm', key, iv);
+    c.setAAD(Buffer.from(k));
+    const body = Buffer.concat([c.update(bytes), c.final()]);
+    const path = join(dir, ...k.split('/'));
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, Buffer.concat([iv, c.getAuthTag(), body]));
+  }
+  const NEXT = 'another-secret-0123456789abcdef012345';
+
+  it('after the secret changes, photos open with the old one listed as previous, and not without it', async () => {
+    const k = newKey();
+    await store.put(k, Buffer.from('taken before the change'));
+    const rotated = new EncryptedFileStore(dir, NEXT, ['x'.repeat(32), SECRET]);
+    expect((await rotated.get(k)).toString()).toBe('taken before the change');
+    await expect(new EncryptedFileStore(dir, NEXT).get(k)).rejects.toThrow('image_key_unknown');
+    // New photos are written with the new secret only.
+    const k2 = newKey();
+    await rotated.put(k2, Buffer.from('taken after'));
+    expect((await new EncryptedFileStore(dir, NEXT).get(k2)).toString()).toBe('taken after');
+    await expect(store.get(k2)).rejects.toThrow('image_key_unknown');
+  });
+
+  it('reads files from before the key id, with the current or a previous secret', async () => {
+    const k = newKey();
+    await putOldFormat(k, Buffer.from('an old photo'), SECRET);
+    expect((await store.get(k)).toString()).toBe('an old photo');
+    expect((await new EncryptedFileStore(dir, NEXT, [SECRET]).get(k)).toString()).toBe(
+      'an old photo',
+    );
+    await expect(new EncryptedFileStore(dir, NEXT).get(k)).rejects.toThrow();
+  });
+
+  it('refuses a file whose header was changed or cut off', async () => {
+    const k = newKey();
+    const path = join(dir, ...k.split('/'));
+    await store.put(k, Buffer.from('picture'));
+    const raw = await readFile(path);
+    // Another known key id in the header: the key is wrong for the content.
+    const both = new EncryptedFileStore(dir, SECRET, [NEXT]);
+    const other = newKey();
+    await new EncryptedFileStore(dir, NEXT).put(other, Buffer.from('x'));
+    const otherId = (await readFile(join(dir, ...other.split('/')))).subarray(0, 13);
+    await writeFile(path, Buffer.concat([otherId, raw.subarray(13)]));
+    await expect(both.get(k)).rejects.toThrow();
+    // Another version, and no header at all (passed off as an old file): the header is part of what is authenticated.
+    const version = Buffer.from(raw);
+    version[4] = 2;
+    await writeFile(path, version);
+    await expect(both.get(k)).rejects.toThrow();
+    await writeFile(path, raw.subarray(13));
+    await expect(both.get(k)).rejects.toThrow();
+    await writeFile(path, raw);
+    expect((await both.get(k)).toString()).toBe('picture');
+  });
+
+  it('a previous secret must be as long as the current one has to be', () => {
+    const a = 'a'.repeat(32);
+    const b = 'b'.repeat(40);
+    expect(previousSecrets(undefined)).toEqual([]);
+    expect(previousSecrets(' ')).toEqual([]);
+    expect(previousSecrets(`${a}, ${b},`)).toEqual([a, b]);
+    expect(() => previousSecrets(`${a},short`)).toThrow('at least 32');
   });
 
   it('a relative folder means the same place for every process started from one npm run', async () => {

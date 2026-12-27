@@ -19,3 +19,16 @@ export function safeEqual(a: string, b: string): boolean {
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
 }
+
+export const MIN_SECRET = 32;
+
+/** APP_SECRET_PREVIOUS: older secrets, separated by commas, that may still open what they protected. */
+export function previousSecrets(raw: string | undefined): string[] {
+  const list = (raw ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (list.some((s) => s.length < MIN_SECRET))
+    throw new Error(`each secret in APP_SECRET_PREVIOUS must be at least ${MIN_SECRET} characters`);
+  return list;
+}

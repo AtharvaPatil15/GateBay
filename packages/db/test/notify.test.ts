@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hashToken, newToken } from '@gatebay/shared';
 import { createDb, dispatchDue, escalateAndExpire, queueRequestMessages } from '../src/index';
 import { env } from './helpers';
@@ -29,11 +29,16 @@ const notes = async (id: string) =>
     )
   ).rows;
 
+/** The addresses come from the person's own row, never from the caller. */
 async function queue(requestId: string, o: { phone?: string | null; email?: string } = {}) {
   const token = newToken();
+  await admin.query(`UPDATE "user" SET email = $2, phone_e164 = $3 WHERE id = $1`, [
+    ID.adminA1,
+    o.email ?? 'a1@example.com',
+    o.phone === undefined ? '+910000000001' : o.phone,
+  ]);
   await db.withContext({ role: 'worker' }, (tx) =>
     queueRequestMessages(tx, {
-      buildingId: ID.buildingA,
       requestId,
       plate: 'MH12NT0001',
       company: 'Fixture Co',
@@ -41,15 +46,7 @@ async function queue(requestId: string, o: { phone?: string | null; email?: stri
       purpose: 'delivery',
       appUrl: 'http://localhost:3000',
       kind: 'new',
-      smsDelayMinutes: 2,
-      recipients: [
-        {
-          userId: ID.adminA1,
-          email: o.email ?? 'a1@example.com',
-          phone: o.phone === undefined ? '+910000000001' : o.phone,
-          token,
-        },
-      ],
+      recipients: [{ userId: ID.adminA1, token }],
     }),
   );
   return token;
@@ -130,6 +127,54 @@ describe('delivery', () => {
     expect((await notes(id)).filter((x) => x.channel === 'SMS')[0].status).toBe('SUPPRESSED_DEMO');
   });
 
+  it('a message that was really sent keeps no text, and so no answer link (known issue 28)', async () => {
+    const id = await newRequest('MH12NT0014');
+    const token = await queue(id);
+    const real = { send: async () => ({ ok: true, providerId: 'p-1' }) };
+    await dispatchDue(db, real, new Date(Date.now() + 3 * MIN));
+    const n = await notes(id);
+    for (const channel of ['EMAIL', 'SMS'])
+      expect(n.find((x) => x.channel === channel)).toMatchObject({
+        status: 'SENT',
+        body_rendered: null,
+      });
+    // The inbox entry is what the person reads in the console. It never held the link.
+    const inbox = n.find((x) => x.channel === 'INBOX').body_rendered as string;
+    expect(inbox).toContain('MH12NT0001');
+    expect(inbox).not.toContain(token);
+  });
+
+  it('a demo message keeps its text for the outbox', async () => {
+    const id = await newRequest('MH12NT0015');
+    const token = await queue(id);
+    await dispatchDue(db);
+    const email = (await notes(id)).find((x) => x.channel === 'EMAIL');
+    expect(email.status).toBe('SUPPRESSED_DEMO');
+    expect(email.body_rendered).toContain(token);
+  });
+
+  it('a failed or cancelled message records when', async () => {
+    const failed = await newRequest('MH12NT0016');
+    await queue(failed, { email: 'bounce@example.com' });
+    const answered = await newRequest('MH12NT0017');
+    await queue(answered);
+    await admin.query(`UPDATE access_request SET status='APPROVED' WHERE id=$1`, [answered]);
+    await dispatchDue(db, undefined, new Date(Date.now() + 3 * MIN));
+    const closed = async (id: string) =>
+      (
+        await admin.query(
+          `SELECT channel, status FROM notification
+            WHERE access_request_id=$1 AND closed_at IS NOT NULL ORDER BY channel::text`,
+          [id],
+        )
+      ).rows;
+    expect(await closed(failed)).toEqual([{ channel: 'EMAIL', status: 'FAILED' }]);
+    expect(await closed(answered)).toEqual([
+      { channel: 'EMAIL', status: 'CANCELLED' },
+      { channel: 'SMS', status: 'CANCELLED' },
+    ]);
+  });
+
   it('two workers do not send the same message twice', async () => {
     const id = await newRequest('MH12NT0013');
     await queue(id);
@@ -187,6 +232,46 @@ describe('a slow provider (no transaction is open while it is called)', () => {
     expect(calls).toHaveLength(COUNT);
     expect(new Set(calls).size).toBe(COUNT);
     expect(await statuses('pair')).toEqual([{ status: 'SENT', n: COUNT }]);
+  });
+
+  it('a provider that never answers is given 20 seconds, then counts as failed, and the rest still goes out', async () => {
+    await admin.query(`UPDATE notification SET status = 'CANCELLED' WHERE status = 'QUEUED'`);
+    const stuck = await newRequest('MH12NT0030');
+    await queue(stuck, { email: 'hangs@example.com' });
+    const fine = await newRequest('MH12NT0031');
+    await queue(fine);
+    // The send limit is the only 20 second timer; here it runs out at once, and every other timer is left alone.
+    const real = globalThis.setTimeout;
+    const limit = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) =>
+        (real as unknown as (...a: unknown[]) => unknown)(
+          fn,
+          ms === 20_000 ? 0 : ms,
+          ...rest,
+        )) as never);
+    let answer: (r: { ok: boolean }) => void = () => undefined;
+    try {
+      const r = await dispatchDue(db, {
+        send: (m) =>
+          m.to.startsWith('hangs')
+            ? new Promise((resolve) => (answer = resolve))
+            : Promise.resolve({ ok: true }),
+      });
+      // The other person's email, and the SMS that takes over from the one that hung.
+      expect(r).toEqual({ sent: 2, failed: 1, cancelled: 0 });
+    } finally {
+      limit.mockRestore();
+    }
+    const of = async (id: string, channel: string) =>
+      (await notes(id)).find((x) => x.channel === channel)?.status;
+    expect(await of(stuck, 'EMAIL')).toBe('FAILED');
+    expect(await of(fine, 'EMAIL')).toBe('SENT');
+    expect(await of(stuck, 'SMS')).toBe('SENT');
+    // An answer that comes after all changes nothing.
+    answer({ ok: true });
+    await dispatchDue(db);
+    expect(await of(stuck, 'EMAIL')).toBe('FAILED');
   });
 
   it('a message claimed by a worker that died waits for the claim to end, then is sent', async () => {

@@ -61,7 +61,7 @@ export function StartDemo({ invite }: { invite?: string }) {
   return (
     <>
       <button
-        className="btn primary wide"
+        className="btn primary big start"
         type="button"
         onClick={() => void start()}
         disabled={busy}

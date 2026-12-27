@@ -1,10 +1,12 @@
 'use server';
 import { cookies } from 'next/headers';
+import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { AppError, forbidden, invalid, notFound } from '@gatebay/shared';
 import { z } from 'zod';
 import { plainInSandbox } from '../server/demo-text';
 import { problemCode } from '../server/messages';
+import { passWindow } from '../server/passes';
 import { CSV_MAX_BYTES } from '../server/fleet';
 import { services } from '../server/container';
 import {
@@ -12,7 +14,9 @@ import {
   SESSION_COOKIE,
   clientIp,
   requireAuth,
+  setKnownDeviceCookie,
   setSessionCookie,
+  signInClient,
 } from '../server/session';
 import { flash, redirectWith } from '../server/flash';
 
@@ -58,7 +62,6 @@ async function signedIn(f: FormData, roles?: Parameters<typeof requireAuth>[0]) 
 
 export async function loginAction(f: FormData): Promise<void> {
   const { auth } = services();
-  const ip = await clientIp();
   let next = '/';
   try {
     const r = await auth.login({
@@ -68,7 +71,7 @@ export async function loginAction(f: FormData): Promise<void> {
       ...(str(f, 'deviceKey')
         ? { deviceKey: str(f, 'deviceKey').trim(), publicKey: str(f, 'publicKey') }
         : {}),
-      ...(ip ? { ip } : {}),
+      ...(await signInClient()),
     });
     const c = await cookies();
     if (r.step === 'code') {
@@ -82,6 +85,7 @@ export async function loginAction(f: FormData): Promise<void> {
       next = '/login/code';
     } else {
       await setSessionCookie(r.token, r.expiresAt, str(f, 'deviceKey') !== '');
+      await setKnownDeviceCookie(r.knownDevice);
     }
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
@@ -93,16 +97,16 @@ export async function loginAction(f: FormData): Promise<void> {
 export async function codeAction(f: FormData): Promise<void> {
   const c = await cookies();
   const challenge = c.get(CHALLENGE_COOKIE)?.value ?? '';
-  const ip = await clientIp();
   try {
     const r = await services().auth.verifyCode({
       challengeId: challenge,
       code: str(f, 'code').replace(/\s/g, ''),
-      ...(ip ? { ip } : {}),
+      ...(await signInClient()),
     });
     if (r.step !== 'done') throw invalid('invalid_code');
     c.delete(CHALLENGE_COOKIE);
     await setSessionCookie(r.token, r.expiresAt);
+    await setKnownDeviceCookie(r.knownDevice);
   } catch (e) {
     if (!(e instanceof AppError)) throw e;
     await redirectWith('/login/code', { e: e.code });
@@ -120,7 +124,9 @@ export async function resetAction(f: FormData): Promise<void> {
   const back = `/reset?token=${encodeURIComponent(token)}`;
   if (str(f, 'password') !== str(f, 'again')) await redirectWith(back, { e: 'password_mismatch' });
   await flash(back, async () => {
-    await services().auth.resetPassword(token, str(f, 'password'));
+    await setKnownDeviceCookie(
+      await services().auth.resetPassword(token, str(f, 'password'), await signInClient()),
+    );
     await redirectWith('/login', { ok: 'password_set' });
   });
 }
@@ -130,7 +136,9 @@ export async function acceptAction(f: FormData): Promise<void> {
   const back = `/accept?token=${encodeURIComponent(token)}`;
   if (str(f, 'password') !== str(f, 'again')) await redirectWith(back, { e: 'password_mismatch' });
   await flash(back, async () => {
-    await services().auth.acceptInvitation(token, str(f, 'password'));
+    await setKnownDeviceCookie(
+      await services().auth.acceptInvitation(token, str(f, 'password'), await signInClient()),
+    );
     await redirectWith('/login', { ok: 'password_set' });
   });
 }
@@ -323,6 +331,26 @@ export async function setStatusAction(f: FormData): Promise<void> {
   });
 }
 
+export async function changeMemberAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  const userId = idOf(f, 'userId');
+  let to = '/people';
+  let notice: Parameters<typeof redirectWith>[1] = { ok: 'member_changed' };
+  try {
+    await services().auth.changeMember(
+      auth,
+      userId,
+      { role: str(f, 'wasRole'), companyId: str(f, 'wasCompanyId') || null },
+      { role: str(f, 'role'), companyId: str(f, 'companyId') || null },
+    );
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    notice = { e: problemCode(e), ...typed(f, 'member', 'role', 'companyId') };
+    to = `/people?edit=${userId}`;
+  }
+  await redirectWith(to, notice);
+}
+
 export async function registerDeviceAction(
   _: { key?: string; error?: string },
   f: FormData,
@@ -345,6 +373,55 @@ export async function revokeDeviceAction(f: FormData): Promise<void> {
   });
 }
 
+// ------------------------------------------------------------ platform admin
+
+export interface PlatformState {
+  error?: string;
+  /** The invitation link, returned once to the person who made it, and whom it is for. */
+  link?: string;
+  email?: string;
+  /** What was typed into a refused form. */
+  values?: Record<string, string>;
+}
+
+async function platformForm(
+  f: FormData,
+  keys: string[],
+  run: (auth: Awaited<ReturnType<typeof signedIn>>) => Promise<{ link: string }>,
+): Promise<PlatformState> {
+  const auth = await signedIn(f, ['platform_admin']);
+  try {
+    const { link } = await run(auth);
+    revalidatePath('/platform');
+    return { link, email: str(f, 'email').trim() };
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    return { error: problemCode(e), values: typed(f, '', ...keys).values };
+  }
+}
+
+export async function createBuildingAction(_: PlatformState, f: FormData): Promise<PlatformState> {
+  const keys = ['organisation', 'building', 'gate', 'managerName', 'email'];
+  return platformForm(f, keys, (auth) =>
+    services().platform.createBuilding(auth, {
+      organisation: str(f, 'organisation'),
+      building: str(f, 'building'),
+      gate: str(f, 'gate'),
+      managerName: str(f, 'managerName'),
+      email: str(f, 'email'),
+    }),
+  );
+}
+
+export async function inviteManagerAction(_: PlatformState, f: FormData): Promise<PlatformState> {
+  return platformForm(f, ['buildingId', 'managerName', 'email'], (auth) =>
+    services().platform.inviteManager(auth, idOf(f, 'buildingId'), {
+      managerName: str(f, 'managerName'),
+      email: str(f, 'email'),
+    }),
+  );
+}
+
 // ------------------------------------------------------------ building: settings, gates, blocklist, sync issues
 
 export async function saveSettingsAction(f: FormData): Promise<void> {
@@ -362,6 +439,10 @@ export async function saveSettingsAction(f: FormData): Promise<void> {
         hardTimeoutMinutes: n('hardTimeoutMinutes'),
         autoCloseHours: n('autoCloseHours'),
         approvalWindowMinutes: n('approvalWindowMinutes'),
+        passDefaultHours: n('passDefaultHours'),
+        passDefaultEntries: n('passDefaultEntries'),
+        photoRetentionDays: n('photoRetentionDays'),
+        eventRetentionMonths: n('eventRetentionMonths'),
       });
       return 'saved';
     },
@@ -376,6 +457,10 @@ export async function saveSettingsAction(f: FormData): Promise<void> {
       'hardTimeoutMinutes',
       'autoCloseHours',
       'approvalWindowMinutes',
+      'passDefaultHours',
+      'passDefaultEntries',
+      'photoRetentionDays',
+      'eventRetentionMonths',
     ),
   );
 }
@@ -479,20 +564,22 @@ export async function answerLinkAction(f: FormData): Promise<void> {
 export async function createPassAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['company_admin', 'building_manager']);
   const companyId = str(f, 'companyId');
-  const hours = Number(str(f, 'hours')) || 4;
-  const days = Number(str(f, 'days')) || 0;
-  const validTo = new Date(Date.now() + hours * 3600_000 + days * 86400_000);
   let notice: Parameters<typeof redirectWith>[1];
   try {
     // In a demo sandbox a visitor name is plain text, so the link page cannot carry a link or a message (DEMO-9).
     plainInSandbox(auth.sandbox, str(f, 'visitorName'), 'plain_name_only');
+    const { timeZone } = await services().passes.formDefaults(auth);
     const r = await services().passes.create(auth, {
+      ...passWindow(
+        { starts: str(f, 'starts'), hours: str(f, 'hours'), ends: str(f, 'ends') },
+        timeZone,
+        new Date(),
+      ),
       visitorName: str(f, 'visitorName'),
       phone: str(f, 'phone'),
       email: str(f, 'email'),
       plate: str(f, 'plate'),
-      validTo,
-      maxEntries: Number(str(f, 'maxEntries')) || 1,
+      maxEntries: Number(str(f, 'maxEntries')),
       forceNew: str(f, 'forceNew') === '1',
       ...(companyId ? { companyId } : {}),
     });
@@ -509,7 +596,9 @@ export async function createPassAction(f: FormData): Promise<void> {
         'plate',
         'email',
         'phone',
+        'starts',
         'hours',
+        'ends',
         'maxEntries',
         'forceNew',
       ),

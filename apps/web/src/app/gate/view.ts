@@ -13,6 +13,8 @@ export interface Lookup {
   alreadyInside: boolean;
   company: { id: string; name: string } | null;
   usage: { buildingInside: number; totalBays: number };
+  /** The time window of the visitor pass that was checked, if one was. `when` is where now falls, by the server's clock. */
+  pass?: { validFrom: string; validTo: string; when: 'before' | 'during' | 'after' } | null;
 }
 
 export type Tone = 'ok' | 'flag' | 'ask' | 'deny';
@@ -52,6 +54,12 @@ export function resultHeadline(look: Lookup, offline: boolean): Key {
   return look.outcome === 'ASK' ? 'notYet' : 'refused';
 }
 
+/** What the guard is told about the time window of a pass: the reason when it is the wrong time, else the window. */
+export function passNote(look: Lookup): Key | null {
+  if (!look.pass) return null;
+  return { before: 'passStarts', during: 'passWindow', after: 'passEnded' }[look.pass.when] as Key;
+}
+
 /** The lines shown under an offline result, in order. */
 export function offlineNotes(look: Lookup): Key[] {
   const notes: Key[] = [look.company ? 'offlineRegistered' : 'offlineUnknown', 'offlineNoChecks'];
@@ -60,21 +68,27 @@ export function offlineNotes(look: Lookup): Key[] {
   return notes;
 }
 
-/**
- * A time on the guard screen, in the building's time zone rather than the phone's (AC-ALL-8). A zone the browser
- * does not know falls back to India, as the console does.
- */
-export function clock(iso: string, lang: Lang, timeZone: string): string {
+/** A moment in the reader's language and a time zone. A zone the browser does not know falls back to India. */
+function inZone(
+  at: string | Date,
+  lang: Lang,
+  timeZone: string,
+  parts: Intl.DateTimeFormatOptions,
+): string {
   const locale = lang === 'en' ? 'en-IN' : `${lang}-IN`;
   const format = (zone: string) =>
-    new Date(iso).toLocaleTimeString(locale, {
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZone: zone,
-    });
+    new Date(at).toLocaleString(locale, { ...parts, timeZone: zone });
   try {
     return format(timeZone);
   } catch {
     return format('Asia/Kolkata');
   }
 }
+
+/** A time on the guard screen, in the building's time zone rather than the phone's (AC-ALL-8). */
+export const clock = (iso: string, lang: Lang, timeZone: string): string =>
+  inZone(iso, lang, timeZone, { hour: '2-digit', minute: '2-digit' });
+
+/** A day and a time, for a pass that can start or end on another day. */
+export const dayClock = (at: string | Date, lang: Lang, timeZone: string): string =>
+  inZone(at, lang, timeZone, { dateStyle: 'medium', timeStyle: 'short' });

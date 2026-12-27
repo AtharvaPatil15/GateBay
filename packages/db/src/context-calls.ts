@@ -52,6 +52,22 @@ export async function setUserStatus(
   return rows[0]!.ok;
 }
 
+type EditableRole = 'company_admin' | 'guard';
+/** Changes one membership from what the caller saw to something else. 'stale' means it was changed in between. */
+export async function changeMembership(
+  tx: Tx,
+  a: {
+    userId: string;
+    from: { role: EditableRole; companyId: string | null };
+    to: { role: EditableRole; companyId: string | null };
+  },
+): Promise<'changed' | 'unchanged' | 'stale'> {
+  const rows = await tx.$queryRaw<{ r: 'changed' | 'unchanged' | 'stale' }[]>`
+    SELECT change_membership(${a.userId}::uuid, ${a.from.role}::membership_role, ${a.from.companyId}::uuid,
+                             ${a.to.role}::membership_role, ${a.to.companyId}::uuid) AS r`;
+  return rows[0]!.r;
+}
+
 export async function revokeDevice(tx: Tx, deviceId: string): Promise<boolean> {
   const rows = await tx.$queryRaw<{ ok: boolean }[]>`SELECT revoke_device(${deviceId}::uuid) AS ok`;
   return rows[0]!.ok;
@@ -86,4 +102,12 @@ export function dbErrorCode(err: unknown): string | undefined {
   if (e?.meta?.code && /^[0-9A-Z]{5}$/.test(e.meta.code)) return e.meta.code;
   const m = e?.message?.match(/\b(23505|42501|23503|23514|P0001)\b/);
   return m?.[1];
+}
+
+/** The unique index or constraint a database error names, if it names one. */
+export function dbErrorConstraint(err: unknown): string | undefined {
+  const e = err as {
+    meta?: { driverAdapterError?: { cause?: { constraint?: { index?: string } } } };
+  };
+  return e?.meta?.driverAdapterError?.cause?.constraint?.index;
 }

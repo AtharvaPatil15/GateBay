@@ -15,10 +15,11 @@ clean() {
 trap clean EXIT
 
 # In production the reader is on an internal network, so a model that is only fetched at start would fail there too.
-docker run -d --init --name "$name" --network none "$image" >/dev/null
+# It listens on every address in its container, so it does not start without a secret.
+docker run -d --init --name "$name" --network none -e READER_SECRET="smoke-test-only-$(date +%s)-0123456789abcdef" "$image" >/dev/null
 docker cp apps/web/public/demo-plates "$name":/tmp/samples >/dev/null
 docker exec -i "$name" python - <<'PY'
-import json, sys, time, urllib.request
+import json, os, sys, time, urllib.error, urllib.request
 
 base = "http://127.0.0.1:8090"
 for _ in range(90):
@@ -30,11 +31,23 @@ for _ in range(90):
 else:
     sys.exit("the reader did not become ready")
 
+def read(photo, secret):
+    ask = urllib.request.Request(base + "/read", data=photo, headers={"X-Reader-Secret": secret})
+    return json.load(urllib.request.urlopen(ask, timeout=60))["candidates"]
+
+try:
+    read(b"x", "wrong")
+    sys.exit("the reader answered a request with the wrong secret")
+except urllib.error.HTTPError as e:
+    if e.code != 401:
+        raise
+print("a wrong secret is refused")
+
 labels = json.load(open("/tmp/samples/labels.json"))
 right = 0
 for s in labels:
     photo = open("/tmp/samples/" + s["file"], "rb").read()
-    found = json.load(urllib.request.urlopen(urllib.request.Request(base + "/read", data=photo), timeout=60))["candidates"]
+    found = read(photo, os.environ["READER_SECRET"])
     ok = bool(found) and found[0]["text"] == s["text"]
     right += ok
     print("ok  " if ok else "MISS", s["file"], s["tier"])

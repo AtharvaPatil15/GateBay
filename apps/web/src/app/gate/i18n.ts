@@ -134,6 +134,9 @@ const en = {
     '{n} saved entries were passed to the building manager to check. They are not in the gate log',
   revokedLeft:
     '{n} saved entries could not be passed on yet. Keep this page open. If this stays, tell the building manager',
+  passWindow: 'The pass is valid from {from} to {to}',
+  passStarts: 'The visitor pass is not valid yet. It starts on {from} and ends on {to}',
+  passEnded: 'The visitor pass has ended. It was valid until {to}',
   err_ask: 'Not allowed in',
   err_denied: 'This plate is refused',
   err_invalid: 'The entry was not valid. Check the plate',
@@ -266,6 +269,9 @@ const hi: Catalog = {
   revokedHanded: '{n} सहेजी प्रविष्टियाँ जाँच के लिए इमारत के प्रबंधक को दे दी गईं। वे गेट के रिकॉर्ड में नहीं हैं',
   revokedLeft:
     '{n} सहेजी प्रविष्टियाँ अभी नहीं दी जा सकीं। यह पेज खुला रखें। ऐसा ही रहे तो इमारत के प्रबंधक को बताएँ',
+  passWindow: 'पास {from} से {to} तक मान्य है',
+  passStarts: 'आगंतुक पास अभी मान्य नहीं है। यह {from} से शुरू होकर {to} तक चलेगा',
+  passEnded: 'आगंतुक पास समाप्त हो गया है। यह {to} तक मान्य था',
   err_ask: 'अंदर आने की अनुमति नहीं',
   err_denied: 'यह नंबर मना है',
   err_invalid: 'प्रविष्टि सही नहीं थी। नंबर जाँचें',
@@ -395,6 +401,9 @@ const mr: Catalog = {
     '{n} साठवलेल्या नोंदी तपासणीसाठी इमारतीच्या व्यवस्थापकाला दिल्या. त्या गेटच्या नोंदवहीत नाहीत',
   revokedLeft:
     '{n} साठवलेल्या नोंदी अजून देता आल्या नाहीत. हे पान उघडे ठेवा. असेच राहिले तर इमारतीच्या व्यवस्थापकाला सांगा',
+  passWindow: 'पास {from} ते {to} पर्यंत वैध आहे',
+  passStarts: 'पाहुण्यांचा पास अजून वैध नाही. तो {from} पासून सुरू होऊन {to} पर्यंत चालेल',
+  passEnded: 'पाहुण्यांचा पास संपला आहे. तो {to} पर्यंत वैध होता',
   err_ask: 'आत येण्याची परवानगी नाही',
   err_denied: 'हा क्रमांक नाकारला आहे',
   err_invalid: 'नोंद योग्य नव्हती. क्रमांक तपासा',

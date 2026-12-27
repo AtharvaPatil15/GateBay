@@ -36,5 +36,59 @@ export function dateTimeText(d: Date | string, timeZone: string): string {
 }
 export function sinceText(d: Date | string, now = new Date()): string {
   const mins = Math.max(Math.floor((now.getTime() - new Date(d).getTime()) / 60_000), 0);
+  if (mins < 1) return 'just now';
   return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+}
+
+/** "2027-01-10 09:00 to 18:00", or both days when the end is on another one. */
+export function rangeText(from: Date | string, to: Date | string, timeZone: string): string {
+  const end = dateTimeText(to, timeZone);
+  const sameDay = dateText(new Date(from), timeZone) === end.slice(0, 10);
+  return `${dateTimeText(from, timeZone)} to ${sameDay ? end.slice(11) : end}`;
+}
+
+/** Offset of a time zone from UTC at an instant, in milliseconds. */
+export function zoneOffsetMs(tz: string, atMs: number): number {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      second: 'numeric',
+    })
+      .formatToParts(new Date(atMs))
+      .map((x) => [x.type, Number(x.value)]),
+  ) as Record<string, number>;
+  return (
+    Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!) -
+    Math.floor(atMs / 1000) * 1000
+  );
+}
+
+/**
+ * The instant a date and time on the wall names in a time zone, or null when it is not a real date and time.
+ * When the clocks go back, an hour happens twice and `pick` says which one is meant. When they go forward, a time that
+ * is skipped is counted on from the old time: 02:30 becomes 03:30. An unknown zone falls back to India.
+ */
+export function zonedInstant(local: string, timeZone: string, pick: 'first' | 'last'): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(local)) return null;
+  const wall = Date.parse(`${local}:00Z`);
+  // Date.parse accepts 31 February and moves it into March; that is a mistake here, not a date.
+  if (Number.isNaN(wall) || new Date(wall).toISOString().slice(0, 16) !== local) return null;
+  let zone = timeZone;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    zone = 'Asia/Kolkata';
+  }
+  const DAY = 24 * 3600_000;
+  const before = wall - zoneOffsetMs(zone, wall - DAY);
+  const after = wall - zoneOffsetMs(zone, wall + DAY);
+  const real = [before, after].filter((t) => t + zoneOffsetMs(zone, t) === wall);
+  if (real.length === 0) return new Date(before);
+  return new Date(pick === 'first' ? Math.min(...real) : Math.max(...real));
 }

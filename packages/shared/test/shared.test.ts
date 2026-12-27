@@ -102,18 +102,22 @@ describe('tokens', () => {
 });
 
 describe('parseCsv', () => {
+  const cells = (text: string) => parseCsv(text).map((r) => r.cells);
+  it('gives the line each row starts on', () => {
+    expect(parseCsv('a\r\n\r\n"x\r\ny",1\nb').map((r) => r.line)).toEqual([1, 3, 5]);
+  });
   it('reads plain rows, CRLF, a BOM and blank lines', () => {
-    expect(parseCsv('\uFEFFa,b\r\n1,2\n\n3,4\n')).toEqual([
+    expect(cells('\uFEFFa,b\r\n1,2\n\n3,4\n')).toEqual([
       ['a', 'b'],
       ['1', '2'],
       ['3', '4'],
     ]);
   });
   it('reads quoted fields with commas, quotes and newlines', () => {
-    expect(parseCsv('a,"b,c","say ""hi""","x\ny"\n')).toEqual([['a', 'b,c', 'say "hi"', 'x\ny']]);
+    expect(cells('a,"b,c","say ""hi""","x\ny"\n')).toEqual([['a', 'b,c', 'say "hi"', 'x\ny']]);
   });
   it('keeps empty fields and a final row without a newline', () => {
-    expect(parseCsv('a,,c\n,,')).toEqual([
+    expect(cells('a,,c\n,,')).toEqual([
       ['a', '', 'c'],
       ['', '', ''],
     ]);

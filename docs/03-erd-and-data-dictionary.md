@@ -102,6 +102,7 @@ Holds `expires_at` (24 h after last activity), `hard_expires_at` (72 h after cre
 - `user.email` unique, lower-cased. `phone_e164` optional, required for SMS delivery. `password_hash` argon2id. `mfa_enabled` true is required for `building_manager` and `company_admin` **except users with `sandbox_id` set** (demo exemption; see doc 05 T21).
 - `membership(user_id, building_id, company_id, role)`. Check constraints: `guard` and `building_manager` → `company_id` NULL, `building_id` set; `company_admin` → both set; `platform_admin` → both NULL. Unique on (user, building, company, role).
 - `session.token_hash` stores a hash only. `device_id` is set for guard sessions; revoking a device revokes its sessions. `active_building_id` is the building the user is currently acting in; it is validated against memberships at login and on switch.
+- A manager may change a guard's or company admin's role and company through `change_membership`; their sessions end when it changes.
 - `otp_challenge` stores a hashed six-digit code, attempt counter (max 5) and expiry (10 minutes). Delivery of the code is by email (default) or SMS. TOTP authenticator support is a possible later option.
 
 ### guard_device
@@ -158,14 +159,14 @@ One row per recipient per request. `token_hash` is a hash of 256 random bits; th
 `DENIED` is written by the server automatically on a blocklist hit. `TURNED_AWAY` is written when the guard refuses entry after an ASK, a decline or by choice.
 
 ### plate_read [tenant]
-`gate_event_id` is **nullable** (a read happens before any event exists). `image_key` points to encrypted object storage under the prefix `building/{building_id}/` (sandbox buildings: `sandbox/{sandbox_id}/`). `delete_after` is set from retention. After deletion `image_key` is null and the row stays.
+`gate_event_id` is **nullable** (a read happens before any event exists). `image_key` points to encrypted object storage under the prefix `building/{building_id}/` (sandbox buildings: `sandbox/{sandbox_id}/`). `delete_after` is set from retention. After deletion `image_key` is null and the row stays. `user_id` and `device_id` say who took the photo; `gate_event_id` is filled only for the same guard or phone, the same confirmed plate, and an event within 3 hours. A stored file starts with a version and the id of the secret that can open it.
 
 ### notification [tenant]
 | Column | Rules |
 |--------|-------|
 | channel | `INBOX`,`EMAIL`,`SMS` (the enum may later gain `WHATSAPP`, `PUSH`) |
 | recipient_address | email address or E.164 phone; masked in logs |
-| body_rendered | exact text sent; used by the demo outbox viewer; for real sends kept 30 days then blanked |
+| body_rendered | exact text sent; used by the demo outbox viewer; blanked as soon as a message was really sent, otherwise after 30 days. Rows are created only by `queue_request_message` and `queue_pass_message` |
 | status | `QUEUED`,`SENT`,`DELIVERED`,`FAILED`,`SUPPRESSED_DEMO` |
 | send_after | lets the worker schedule SMS after the delay |
 | read_at | inbox read marker |
@@ -188,7 +189,9 @@ One row per recipient per request. `token_hash` is a hash of 256 random bits; th
 | `app_worker` | Worker container only | Separate credentials. Cross-tenant by design (the only role with `BYPASSRLS`). Allowed to escalate and expire requests, delete retained data, delete sandboxes, and write audit rows. Cannot read password hashes |
 | `app_definer` | Owns the SECURITY DEFINER functions | Minimal rights needed by each function |
 | `audit_retention` | A scheduled job | The only role with `DELETE` on `audit_log`, and only for rows older than the retention period |
-| `support_ro` | Platform console | Read-only views; every use writes a `SUPPORT` audit row |
+| `support_ro` | Nobody | Kept empty on purpose: the platform page uses one checked function instead (ADR-026) |
+
+`rate_limit` (hashed name, end of the window, count) belongs to no tenant. No role can read or change it; four functions can.
 
 ### 3.2 Request context
 At the start of every request the app opens a transaction and runs `set_config('app.user_id', ..., true)`, `app.building_id`, `app.company_id` (empty string for building-wide roles) and `app.role` (`building_manager`, `company_admin`, `guard`). The values come from the validated session, never from request input. For a user with several memberships the building is `session.active_building_id`.

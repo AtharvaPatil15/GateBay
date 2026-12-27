@@ -76,6 +76,7 @@ export interface PassPage {
   status: string;
   companyName: string;
   buildingName: string;
+  timeZone: string;
 }
 export interface DecisionOutcome {
   status: 'approved' | 'declined' | 'closed' | 'token_expired' | 'forbidden' | 'not_found';
@@ -285,6 +286,7 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
           status: string;
           company_name: string;
           building_name: string;
+          timezone: string;
         }[]
       >`SELECT * FROM pass_public(${tokenHash})`;
       const r = rows[0];
@@ -299,6 +301,7 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
             status: r.status,
             companyName: r.company_name,
             buildingName: r.building_name,
+            timeZone: r.timezone,
           }
         : null;
     },

@@ -64,7 +64,9 @@ test('an approval link works once; reuse and a second answer change nothing', as
   const p = await anon.newPage();
   await p.goto(link);
   await p.getByRole('button', { name: 'Approve' }).click();
-  await expect(p.getByText(/approved/i).first()).toBeVisible();
+  // The answer itself, not just the word: leaving before it is recorded would cancel it.
+  await p.waitForURL(/done=approved/);
+  await expect(p.getByText('Approved. The guard can let the vehicle in')).toBeVisible();
   // The same link again: no buttons, and a decline cannot undo the approval.
   await p.goto(link);
   await expect(p.getByRole('button', { name: 'Approve' })).toHaveCount(0);

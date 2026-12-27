@@ -25,6 +25,8 @@ export class HttpPlateReader implements PlateReader {
     private readonly url: string,
     private readonly timeoutMs: number,
     private readonly fetchFn: typeof fetch = fetch,
+    /** Shared with the reader, so nothing else on its network can use it. */
+    private readonly secret?: string,
   ) {}
 
   async read(image: Buffer): Promise<PlateCandidate[]> {
@@ -32,7 +34,10 @@ export class HttpPlateReader implements PlateReader {
     try {
       res = await this.fetchFn(`${this.url}/read`, {
         method: 'POST',
-        headers: { 'Content-Type': 'image/jpeg' },
+        headers: {
+          'Content-Type': 'image/jpeg',
+          ...(this.secret ? { 'X-Reader-Secret': this.secret } : {}),
+        },
         body: new Uint8Array(image),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
@@ -41,6 +46,8 @@ export class HttpPlateReader implements PlateReader {
         e instanceof Error && e.name === 'TimeoutError' ? 'timeout' : 'down',
       );
     }
+    // The guard only sees "type it instead", so say it where the operator looks.
+    if (res.status === 401) console.error('plate reader: READER_SECRET is missing or wrong');
     if (!res.ok) throw new ReaderUnavailable(res.status === 422 ? 'bad_answer' : 'down');
     const body = (await res.json().catch(() => null)) as { candidates?: unknown } | null;
     if (!body || !Array.isArray(body.candidates)) throw new ReaderUnavailable('bad_answer');

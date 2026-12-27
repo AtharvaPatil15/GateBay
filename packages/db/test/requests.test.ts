@@ -110,7 +110,9 @@ describe('creating a request', () => {
   it('a guard creates one with deadlines from the building settings; a repeat returns the same request', async () => {
     await scenario(async (c, as) => {
       await as(GUARD);
-      const a = await create(c, 'MH12RQ0001');
+      const a = await create(c, 'MH12RQ0001', ID.companyA1, [
+        { user_id: ID.adminA1, token_hash: 'deadline-test' },
+      ]);
       expect(a.out_status).toBe('created');
       const mins = (a.out_deadline.getTime() - Date.now()) / 60000;
       expect(mins).toBeGreaterThan(4);
@@ -118,7 +120,11 @@ describe('creating a request', () => {
       const again = await create(c, 'MH12RQ0001');
       expect(again).toMatchObject({ out_status: 'duplicate', out_id: a.out_id });
       // Another company can have its own open request for the same plate.
-      expect((await create(c, 'MH12RQ0001', ID.companyA2)).out_status).toBe('created');
+      const b = await create(c, 'MH12RQ0001', ID.companyA2);
+      expect(b.out_status).toBe('created');
+      // Nobody was asked there, so the manager's turn starts now instead of after the waiting time.
+      expect(b.out_deadline.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+      expect(b.out_hard_deadline.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
     });
   });
 
@@ -505,6 +511,53 @@ describe('visitor passes', () => {
     });
   });
 
+  it('starts at most 90 days ahead, lasts at most 31 days, and never starts in the past (AC-PASS-2)', async () => {
+    const at = (days: number) => new Date(Date.now() + days * 86400_000);
+    await scenario(async (c, as) => {
+      await as(CA1);
+      const status = async (from: number, to: number) =>
+        (await mk(c, { from: at(from), to: at(to) })).out_status;
+      expect(await status(7, 10)).toBe('created');
+      expect(await status(89.9, 120.9)).toBe('created');
+      expect(await status(0, 31.04)).toBe('created'); // an hour over, for the night the clocks go back
+      expect(await status(0, 31.1)).toBe('invalid');
+      expect(await status(90.1, 91)).toBe('invalid');
+      expect(await status(-0.01, 1)).toBe('invalid');
+      expect(await status(2, 1)).toBe('invalid');
+      expect((await mk(c, { from: null })).out_status).toBe('invalid');
+    });
+  });
+
+  it('a pass that starts later is found by its code but does not admit before its time', async () => {
+    await scenario(async (c, as) => {
+      await as(CA1);
+      const p = await mk(c, {
+        code: 'code-later',
+        from: new Date(Date.now() + 86400_000),
+        to: new Date(Date.now() + 3 * 86400_000),
+      });
+      const enter = async () =>
+        (
+          await c.query(
+            `SELECT * FROM gate_commit($1,$2,$3,'IN','MH12PS0077','PASS_VALID',false,'PASS',$4,now(),false)`,
+            [randomUUID(), ID.gateA, ID.deviceA, p.out_id],
+          )
+        ).rows[0].out_status;
+      await as(GUARD);
+      expect((await c.query(`SELECT pass_resolve_code($1) AS id`, ['code-later'])).rows[0].id).toBe(
+        p.out_id,
+      );
+      expect(await enter()).toBe('rejected_basis');
+      await c.query('RESET ROLE');
+      await c.query(
+        `UPDATE visitor_pass SET valid_from = now() - interval '1 minute' WHERE id = $1`,
+        [p.out_id],
+      );
+      await as(GUARD);
+      expect(await enter()).toBe('accepted');
+    });
+  });
+
   it('a guard finds a pass by code, enters once, binds the plate, and cannot reuse it', async () => {
     await scenario(async (c, as) => {
       await as(CA1);
@@ -550,6 +603,7 @@ describe('visitor passes', () => {
         'max_entries',
         'plate_norm',
         'status',
+        'timezone',
         'valid_from',
         'valid_to',
         'visitor_name',
