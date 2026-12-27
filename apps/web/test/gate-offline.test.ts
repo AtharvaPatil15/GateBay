@@ -183,6 +183,51 @@ describe('entries saved on the phone while offline', () => {
   });
 });
 
+describe('two syncs at once', () => {
+  const slowly = async (url: string, init: { body?: unknown }) => {
+    await new Promise((ok) => setTimeout(ok, 30));
+    return accept(url, init);
+  };
+
+  it('send each entry once, also where the browser has no locks', async () => {
+    vi.stubGlobal('navigator', {});
+    for (let n = 0; n < 2; n++) await enqueue(entry(n));
+    fetchMock.mockImplementation(slowly);
+    const [a, b] = await Promise.all([flush(send, ME), flush(send, ME)]);
+    expect(a.sent + b.sent).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('take turns across tabs with a lock of the browser', async () => {
+    const names: string[] = [];
+    let last: Promise<unknown> = Promise.resolve();
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: (name: string, work: () => Promise<unknown>) => {
+          names.push(name);
+          const next = last.then(work);
+          last = next;
+          return next;
+        },
+      },
+    });
+    await enqueue(entry(0));
+    fetchMock.mockImplementation(slowly);
+    await Promise.all([flush(send, ME), flush(send, ME)]);
+    expect(names).toEqual(['gatebay-sync', 'gatebay-sync']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a tab left open from an earlier sign-in', () => {
+  it('keeps its entries and does not take the session for ended', async () => {
+    await enqueue(entry(0));
+    fetchMock.mockImplementation(() => json(403, { error: { code: 'csrf' } }));
+    expect(await flush(send, ME)).toMatchObject({ stale: true, signedOut: false, sent: 0 });
+    expect(await pending()).toHaveLength(1);
+  });
+});
+
 describe('a phone that two people use', () => {
   it('keeps the entries of one, and does not send them as the other', async () => {
     await claim(OTHER);

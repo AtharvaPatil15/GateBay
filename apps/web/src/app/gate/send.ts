@@ -52,8 +52,9 @@ export function makeSend(o: {
       body,
       signal: limit(path),
     });
+  // A read carries the token too, so that a tab from an earlier sign-in is told rather than answered for the new one.
   const get = (path: string, extra: Record<string, string> = {}) =>
-    fetch(path, { headers: extra, signal: limit(path) });
+    fetch(path, { headers: { 'x-csrf': o.csrf, ...extra }, signal: limit(path) });
   if (!o.signed)
     return (path, c) =>
       c.method === 'GET' ? get(path) : post(path, c.body ?? '', c.type ?? 'application/json');
@@ -75,7 +76,8 @@ export function makeSend(o: {
     const publicKey = await publicKeyText(await key());
     const res = await post('/api/gate/key', JSON.stringify({ publicKey }), 'application/json');
     learnTime(res);
-    if (res.status === 401 && typeof (await codeOf(res)) === 'string') return res;
+    const code = res.status === 401 || res.status === 403 ? await codeOf(res) : undefined;
+    if ((res.status === 401 && typeof code === 'string') || code === 'csrf') return res;
     const done = res.ok && ((await res.json().catch(() => null)) as { ok?: unknown } | null)?.ok;
     // A busy server, a proxy or a Wi-Fi sign-in page: the same as no connection, so nothing saved is given up.
     if (done !== true) throw new TypeError('the key could not be registered');

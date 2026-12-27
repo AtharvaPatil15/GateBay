@@ -101,6 +101,8 @@ export interface SendResult {
   failed: boolean;
   /** The session ended: the guard must sign in again; the queue is kept. */
   signedOut: boolean;
+  /** This page is from an earlier sign-in: it has to be loaded again, and the queue is kept. */
+  stale?: true;
   /** Why the session ended, when it did. */
   why?: string;
   /** Events the server refused for good. They are removed from the queue and shown to the guard. */
@@ -129,6 +131,19 @@ async function ask(send: Send, path: string, body: unknown) {
   return { ok: res.ok, status: res.status, json };
 }
 
+let turn: Promise<unknown> = Promise.resolve();
+/** One sync at a time, across tabs where the browser can do that, so no entry is on its way twice at once. */
+function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks)
+    return navigator.locks.request('gatebay-sync', work) as Promise<T>;
+  const next = turn.then(work);
+  turn = next.catch(() => undefined);
+  return next;
+}
+
+export const flush = (send: Send, owner: string): Promise<SendResult> =>
+  oneAtATime(() => sendQueue(send, owner));
+
 /**
  * Sends the queue in order. Entries and exits go to the batch endpoint, which treats a repeat as a duplicate, so a
  * retry after a lost answer is safe. Each event's own result is read: an event the server refuses for good is taken
@@ -138,11 +153,13 @@ async function ask(send: Send, path: string, body: unknown) {
  * An entry is only ever removed on our own server's word: a JSON answer to it, or a JSON error with a code. Anything
  * else (a busy proxy, a Wi-Fi sign-in page, an answer that was cut short) keeps the queue for the next try.
  */
-export async function flush(send: Send, owner: string): Promise<SendResult> {
+async function sendQueue(send: Send, owner: string): Promise<SendResult> {
   const all = (await waiting(owner)).mine;
   const out: SendResult = { sent: 0, failed: false, signedOut: false, rejected: [] };
   const post = async (path: string, body: unknown) => {
     const r = await ask(send, path, body);
+    // Signed in again since this page was loaded: the session is fine, the page is not.
+    if (r.status === 403 && r.json.error?.code === 'csrf') throw new Error('stale');
     if (r.status === 401 || r.status === 403) {
       out.why = lostCode(r.json.error!.code as string);
       throw new Error('auth');
@@ -196,7 +213,9 @@ export async function flush(send: Send, owner: string): Promise<SendResult> {
       if (out.failed) break;
     }
   } catch (e) {
-    if ((e as Error).message === 'auth') out.signedOut = true;
+    const why = (e as Error).message;
+    if (why === 'auth') out.signedOut = true;
+    else if (why === 'stale') out.stale = true;
     else out.failed = true;
   }
   return out;
@@ -206,10 +225,9 @@ export async function flush(send: Send, owner: string): Promise<SendResult> {
  * The device was revoked: the server takes nothing more from this phone, except the entries it still holds, which go to
  * the manager to look at (PRD FR-3). An entry leaves the phone only when the server says it has it.
  */
-export async function handOver(
-  send: Send,
-  owner: string,
-): Promise<{ handed: number; left: number }> {
+export const handOver = (send: Send, owner: string) => oneAtATime(() => handOverQueue(send, owner));
+
+async function handOverQueue(send: Send, owner: string): Promise<{ handed: number; left: number }> {
   const all = (await waiting(owner)).mine;
   let handed = 0;
   let size = BATCH;

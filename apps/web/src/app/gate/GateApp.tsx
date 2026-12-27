@@ -6,7 +6,7 @@ import { PassForm } from './PassForm';
 import { RequestCard } from './RequestCard';
 import { ResultCard } from './ResultCard';
 import { RevokedPhone } from './RevokedPhone';
-import { answer, call, isRefusal, shrink, whenSessionLost, type PhotoRead } from './api';
+import { answer, call, isRefusal, shrink, whenSessionLost, whenStale, type PhotoRead } from './api';
 import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
 import type { PassEntry } from './qr';
@@ -71,6 +71,8 @@ export function GateApp(props: {
   const [passToken, setPassToken] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [revoked, setRevoked] = useState(false);
+  /** Someone signed in again in this browser since the page was loaded: nothing from it is taken any more. */
+  const [stale, setStale] = useState(false);
   const cache = useRef<Map<string, string> | null>(null);
   const L = say(lang);
   const demo = (props.samples?.length ?? 0) > 0;
@@ -105,14 +107,23 @@ export function GateApp(props: {
 
   /** A call failed: our server's refusal is put into words, and anything else means there is no connection. */
   const failed = useCallback((err: unknown) => {
-    if (isRefusal(err)) return setMsg({ key: errKey((err as Error).message), kind: 'err' });
+    if (isRefusal(err)) {
+      const code = (err as Error).message;
+      // A stale page has its own notice.
+      if (code !== 'csrf') setMsg({ key: errKey(code), kind: 'err' });
+      return;
+    }
     setOnline(false);
     setMsg({ key: 'noConnection', kind: 'err' });
   }, []);
 
   useEffect(() => {
     whenSessionLost((why) => void dropSavedData(why));
-    return () => whenSessionLost(null);
+    whenStale(() => setStale(true));
+    return () => {
+      whenSessionLost(null);
+      whenStale(null);
+    };
   }, [dropSavedData]);
 
   const refreshInside = useCallback(async () => {
@@ -134,6 +145,7 @@ export function GateApp(props: {
     const dropped = await store.dropExpired(owner);
     const r = await store.flush(send, owner);
     await refreshQueue();
+    if (r.stale) return setStale(true);
     if (r.signedOut) {
       // Signed out elsewhere, expired, or the device was revoked. Unsent events stay for the same person's next sign-in.
       await dropSavedData(r.why);
@@ -279,8 +291,12 @@ export function GateApp(props: {
       const code = (err as Error).message;
       // The photo could not be opened on the phone: that says nothing about the connection.
       const local = code === 'image_unreadable';
-      if (!local && !isRefusal(err)) setOnline(false);
-      setMsg({ key: errKey(isRefusal(err) || local ? code : 'network'), kind: 'err' });
+      if (local) setMsg({ key: errKey(code), kind: 'err' });
+      else if (isRefusal(err)) failed(err);
+      else {
+        setOnline(false);
+        setMsg({ key: 'err_network', kind: 'err' });
+      }
     } finally {
       if (fileInput.current) fileInput.current.value = '';
       setBusy(false);
@@ -434,10 +450,10 @@ export function GateApp(props: {
       if (!isRefusal(err)) {
         setOnline(false);
         setMsg({ key: 'offlinePass', kind: 'err' });
-      } else {
-        if (c === 'pass_not_found') setPassToken(null);
-        setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
-      }
+      } else if (c === 'pass_not_found') {
+        setPassToken(null);
+        setMsg({ key: 'passNotFound', kind: 'err' });
+      } else failed(err);
     }
     setBusy(false);
   }
@@ -541,6 +557,14 @@ export function GateApp(props: {
         </div>
       </header>
 
+      {stale ? (
+        <div className="gbanner gstale" role="alert">
+          {L('stale')}
+          <button type="button" className="btn primary big wide" onClick={() => location.reload()}>
+            {L('reload')}
+          </button>
+        </div>
+      ) : null}
       {!online ? (
         <div className="gbanner" role="status">
           {L('offlineBanner')}

@@ -1227,6 +1227,9 @@ details.add .body {
 .gbanner.warn {
   color: var(--ask);
 }
+.gstale .btn {
+  margin-top: 8px;
+}
 .gcount {
   display: flex;
   align-items: baseline;
