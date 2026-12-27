@@ -9,6 +9,12 @@ export const whenSessionLost = (fn: ((why: string) => void) | null) => {
   onSessionLost = fn;
 };
 
+/** Called when the server says this page is from an earlier sign-in (set by the component). */
+let onStale: (() => void) | null = null;
+export const whenStale = (fn: (() => void) | null) => {
+  onStale = fn;
+};
+
 /** Whatever is wrong with the signature, the guard can do one thing about it: sign in again. */
 export const lostCode = (code: string): string => (code.startsWith('proof_') ? 'key_lost' : code);
 
@@ -31,6 +37,7 @@ export async function answer<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const known = lostCode(code as string);
     if (res.status === 401) onSessionLost?.(known);
+    if (res.status === 403 && known === 'csrf') onStale?.();
     throw Object.assign(new Error(known), { api: true, status: res.status });
   }
   return json as T;

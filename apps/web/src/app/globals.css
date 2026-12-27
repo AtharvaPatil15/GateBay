@@ -1361,6 +1361,9 @@ details.add .body {
 .gout:not(:empty) {
   margin-bottom: 12px;
 }
+.gstale .btn {
+  margin-top: 8px;
+}
 .gcount {
   display: flex;
   align-items: baseline;

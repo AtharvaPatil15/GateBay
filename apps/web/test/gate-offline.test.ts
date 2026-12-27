@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   claim,
-  dropExpired,
   enqueue,
   flush,
   handOver,
@@ -151,6 +150,16 @@ describe('entries saved on the phone while offline', () => {
     expect(await pending()).toHaveLength(1);
   });
 
+  it('are sent however old they look, and the server says which are too old', async () => {
+    await enqueue({ ...entry(0), occurredAt: new Date(Date.now() - 96 * 3600_000).toISOString() });
+    fetchMock.mockImplementation(() => json(200, { results: [{ status: 'rejected_old' }] }));
+    expect(await flush(send, ME)).toMatchObject({
+      rejected: [{ plate: entry(0).plate, status: 'rejected_old' }],
+    });
+    expect(sentIds(fetchMock.mock.calls[0]![1])).toEqual(['id-0']);
+    expect(await pending()).toHaveLength(0);
+  });
+
   it('are removed and reported when our server refuses them', async () => {
     await enqueue(entry(0));
     await enqueue(entry(1, 'refusal'));
@@ -183,6 +192,51 @@ describe('entries saved on the phone while offline', () => {
   });
 });
 
+describe('two syncs at once', () => {
+  const slowly = async (url: string, init: { body?: unknown }) => {
+    await new Promise((ok) => setTimeout(ok, 30));
+    return accept(url, init);
+  };
+
+  it('send each entry once, also where the browser has no locks', async () => {
+    vi.stubGlobal('navigator', {});
+    for (let n = 0; n < 2; n++) await enqueue(entry(n));
+    fetchMock.mockImplementation(slowly);
+    const [a, b] = await Promise.all([flush(send, ME), flush(send, ME)]);
+    expect(a.sent + b.sent).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('take turns across tabs with a lock of the browser', async () => {
+    const names: string[] = [];
+    let last: Promise<unknown> = Promise.resolve();
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: (name: string, work: () => Promise<unknown>) => {
+          names.push(name);
+          const next = last.then(work);
+          last = next;
+          return next;
+        },
+      },
+    });
+    await enqueue(entry(0));
+    fetchMock.mockImplementation(slowly);
+    await Promise.all([flush(send, ME), flush(send, ME)]);
+    expect(names).toEqual(['gatebay-sync', 'gatebay-sync']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a tab left open from an earlier sign-in', () => {
+  it('keeps its entries and does not take the session for ended', async () => {
+    await enqueue(entry(0));
+    fetchMock.mockImplementation(() => json(403, { error: { code: 'csrf' } }));
+    expect(await flush(send, ME)).toMatchObject({ stale: true, signedOut: false, sent: 0 });
+    expect(await pending()).toHaveLength(1);
+  });
+});
+
 describe('a phone that two people use', () => {
   it('keeps the entries of one, and does not send them as the other', async () => {
     await claim(OTHER);
@@ -209,13 +263,6 @@ describe('a phone that two people use', () => {
     await claim(ME);
     expect(await waiting(ME)).toMatchObject({ others: 1, mine: [] });
     expect(await waiting(OTHER)).toMatchObject({ others: 0 });
-  });
-
-  it('never drops the old entries of another person, only counts one’s own', async () => {
-    await enqueue({ ...entry(0), owner: OTHER });
-    await enqueue({ ...entry(1), owner: ME });
-    expect(await dropExpired(ME, Date.parse(entry(1).occurredAt) + 73 * 3600_000)).toBe(1);
-    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-0']);
   });
 
   it('hands over only the entries of the person whose session it was', async () => {
@@ -247,13 +294,52 @@ describe('entries still on a phone whose device was revoked (known issue 21)', (
     ['a busy server', () => json(503, {})],
     ['a Wi-Fi sign-in page', () => new Response('<html>', { status: 200 })],
     ['a lost key', () => json(401, { error: { code: 'proof_invalid' } })],
-    ['the limit for the device', () => json(409, { error: { code: 'revoked_full' } })],
   ])('stay on the phone after %s, and are asked about only once', async (_name, reply) => {
     for (let n = 0; n < 3; n++) await enqueue(entry(n));
     fetchMock.mockImplementation(reply);
     expect(await handOver(send, ME)).toEqual({ handed: 0, left: 3 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(await pending()).toHaveLength(3);
+  });
+
+  /** As gate_quarantine does it: keeps the oldest it has room for, knows a repeat, and says when some were left out. */
+  const deviceWithRoom = (room: number) => {
+    const stored = new Set<string>();
+    fetchMock.mockImplementation((_url, init) => {
+      const { events } = JSON.parse(init.body as string) as { events: QueuedEvent[] };
+      const fresh = events
+        .filter((e) => !stored.has(e.clientEventId))
+        .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+      for (const e of fresh.slice(0, room - stored.size)) stored.add(e.clientEventId);
+      return fresh.some((e) => !stored.has(e.clientEventId))
+        ? json(409, { error: { code: 'revoked_full' } })
+        : json(200, { ok: true });
+    });
+    return stored;
+  };
+
+  it.each([
+    [8, 5],
+    [250, 130],
+    [3, 0],
+  ])('counts what the server took of %i when it has room for %i', async (n, room) => {
+    for (let i = 0; i < n; i++) await enqueue(entry(i));
+    const stored = deviceWithRoom(room);
+    expect(await handOver(send, ME)).toEqual({ handed: room, left: n - room });
+    expect((await pending()).map((e) => e.clientEventId).filter((id) => stored.has(id))).toEqual(
+      [],
+    );
+    expect(await pending()).toHaveLength(n - room);
+    expect(fetchMock.mock.calls.length).toBeLessThan(20);
+  });
+
+  it('counts right when the clock was set back between two entries', async () => {
+    await enqueue(entry(5));
+    await enqueue(entry(1)); // made later, but it carries the older time
+    const stored = deviceWithRoom(1);
+    expect(await handOver(send, ME)).toEqual({ handed: 1, left: 1 });
+    expect([...stored]).toEqual(['id-1']);
+    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-5']);
   });
 
   it('are not held back by one the server refuses', async () => {

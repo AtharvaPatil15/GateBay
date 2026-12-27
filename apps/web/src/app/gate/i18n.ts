@@ -43,6 +43,9 @@ const en = {
   signOutAnyway: 'Sign out anyway',
   staySignedIn: 'Stay signed in',
   tryAgain: 'Try again',
+  stale:
+    'This page is out of date: someone signed in again in another tab. Nothing was recorded from here',
+  reload: 'Load the page again',
   leaveOffline: 'No connection, so this phone cannot be signed out. Nothing on it was changed',
   leaveUnsent:
     '{n} entries on this phone are not sent yet. They stay here and are sent when you sign in on this phone again',
@@ -195,6 +198,8 @@ const hi: Catalog = {
   signOutAnyway: 'फिर भी साइन आउट करें',
   staySignedIn: 'साइन इन रहें',
   tryAgain: 'फिर कोशिश करें',
+  stale: 'यह पेज पुराना हो गया है: किसी दूसरे टैब में फिर से साइन इन हुआ है। यहाँ से कुछ दर्ज नहीं हुआ',
+  reload: 'पेज फिर से खोलें',
   leaveOffline: 'कनेक्शन नहीं है, इसलिए यह फ़ोन साइन आउट नहीं हो सकता। इसमें कुछ नहीं बदला गया',
   leaveUnsent:
     'इस फ़ोन की {n} प्रविष्टियाँ अभी भेजी नहीं गईं। वे यहीं रहेंगी और आप इस फ़ोन पर फिर साइन इन करेंगे तब भेजी जाएँगी',
@@ -342,6 +347,8 @@ const mr: Catalog = {
   signOutAnyway: 'तरीही साइन आउट करा',
   staySignedIn: 'साइन इन राहा',
   tryAgain: 'पुन्हा प्रयत्न करा',
+  stale: 'हे पान जुने झाले आहे: दुसऱ्या टॅबमध्ये पुन्हा साइन इन झाले आहे. इथून काहीही नोंदवले गेले नाही',
+  reload: 'पान पुन्हा उघडा',
   leaveOffline: 'कनेक्शन नाही, त्यामुळे हा फोन साइन आउट होऊ शकत नाही. यावर काहीही बदलले नाही',
   leaveUnsent:
     'या फोनवरील {n} नोंदी अजून पाठवलेल्या नाहीत. त्या इथेच राहतील आणि तुम्ही या फोनवर पुन्हा साइन इन केल्यावर पाठवल्या जातील',
