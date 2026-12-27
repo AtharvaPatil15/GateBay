@@ -10,7 +10,7 @@ Work done after this table was written. The table below still shows the state on
 
 - **Now pass, with an automated test:** AC-OFF-7, AC-OFF-8 (offline warnings); AC-LINK-4, AC-ALL-7 (messages cannot be faked from the address); AC-ALL-9 (phone menu and layout); AC-CSV-6 (CSV headings); AC-ALL-8 (building time zone); AC-RET-1 (old data is deleted).
 - **Changed, not separately tested:** AC-ALL-6, AC-PPL-6, AC-VEH-6, AC-CO-4, AC-CO-5, AC-BLK-3, AC-OVR-4.
-- **Still not met:** QR scanning (AC-PASS-10), multi-day passes (AC-PASS-2).
+- **Now pass too (2026-12-27):** AC-AUTH-12, AC-PPL-7, AC-SET-4, AC-REQ-16, AC-LOG-4, AC-PASS-2, AC-AUD-2, and with tests now: AC-ALL-6, AC-PPL-6, AC-VEH-6, AC-CO-4, AC-CO-5, AC-BLK-3, AC-OVR-4.
 - **Needs one setting when hosting:** documentation links in the demo (AC-DEMO-9). The repository is public now; set `DEMO_REPO_URL` to its address.
 
 ## How to read the status column

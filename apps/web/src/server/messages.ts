@@ -5,6 +5,8 @@ const TEXT: Record<string, string> = {
   invalid_credentials: 'Email or password is not right.',
   too_many_attempts: 'Too many attempts. Wait a few minutes and try again.',
   invalid_code: 'That code is not right.',
+  browser_key_missing:
+    'This browser did not send its sign-in key. Try again. If it stays like this, allow this site to store data.',
   code_expired: 'That code has expired. Sign in again to get a new one.',
   link_invalid: 'This link has expired or was already used.',
   plate_in_use: 'This plate is already registered in the building.',
@@ -88,6 +90,7 @@ const TEXT: Record<string, string> = {
   invalid_pass_phone: 'The phone number can be at most 20 characters.',
   invalid_pass_entries: 'Entries is a whole number from 1 to 50.',
   purpose_too_long: 'The purpose can be at most 80 characters.',
+  too_many_passes: 'Too many passes were made in the last hour. Try again later.',
   too_many_requests: 'Too many requests. Wait a minute and try again.',
 };
 export function errorText(code: string | undefined): string | null {

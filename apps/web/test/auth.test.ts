@@ -310,6 +310,50 @@ describe('invitations and password reset', () => {
     );
   });
 
+  it('a disabled person whose company was deleted can be invited again; one with a place elsewhere cannot', async () => {
+    const mgr = await signIn(f, 'mgr.a@example.com');
+    const email = 'left.behind@example.com';
+    const link = () => /token=([\w-]+)/.exec(f.mailer.last(email)!.text)![1]!;
+    const { rows } = await f.admin.query(
+      `INSERT INTO company (building_id, name, bay_limit) VALUES ($1, 'Short Lived', 1) RETURNING id`,
+      [ID.buildingA],
+    );
+    const companyId = (rows[0] as { id: string }).id;
+    await f.auth.invite(mgr.ctx, { email, displayName: 'Left', role: 'company_admin', companyId });
+    await f.auth.acceptInvitation(link(), PASSWORD);
+    const user = async () =>
+      (
+        await f.admin.query(
+          `SELECT u.id, u.status, m.role::text, m.building_id FROM "user" u LEFT JOIN membership m ON m.user_id = u.id WHERE u.email = $1`,
+          [email],
+        )
+      ).rows as { id: string; status: string; role: string | null; building_id: string | null }[];
+    const [before] = await user();
+    await f.auth.setStatus(mgr.ctx, before!.id, 'DISABLED');
+    await f.admin.query('DELETE FROM company WHERE id = $1', [companyId]); // takes the membership with it
+    expect((await user())[0]!.role).toBeNull();
+
+    const again = () => f.auth.invite(mgr.ctx, { email, displayName: 'Back', role: 'guard' });
+    await again();
+    expect(await user()).toEqual([
+      { id: before!.id, status: 'INVITED', role: 'guard', building_id: ID.buildingA },
+    ]);
+    await rejects(f.fresh().login({ email, password: PASSWORD }), 'invalid_credentials');
+    await f.auth.acceptInvitation(link(), 'a different long phrase 77');
+
+    // Disabled, but still somebody of another building: that building's account is not taken over.
+    await f.admin.query(`UPDATE "user" SET status = 'DISABLED' WHERE id = $1`, [before!.id]);
+    await f.admin.query(`UPDATE membership SET building_id = $2 WHERE user_id = $1`, [
+      before!.id,
+      ID.buildingB,
+    ]);
+    await rejects(again(), 'email_unavailable');
+    // And an account without a place that is still in use is not reset by an invitation.
+    await f.admin.query(`DELETE FROM membership WHERE user_id = $1`, [before!.id]);
+    await f.admin.query(`UPDATE "user" SET status = 'ACTIVE' WHERE id = $1`, [before!.id]);
+    await rejects(again(), 'email_unavailable');
+  });
+
   it('refuses the account’s own email as the password, and says nothing about a link that is not valid', async () => {
     const mgr = await signIn(f, 'mgr.a@example.com');
     const email = 'same.password@example.com';

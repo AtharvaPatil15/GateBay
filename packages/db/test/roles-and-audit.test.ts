@@ -259,6 +259,7 @@ describe('definer functions (paths with no tenant context)', () => {
  */
 const DEFINER_FUNCTIONS = [
   'accept_invitation',
+  'account_unchanged',
   'app_is_platform_admin',
   'app_manages_user',
   'approval_public',
@@ -266,6 +267,7 @@ const DEFINER_FUNCTIONS = [
   'auth_lookup_user',
   'building_create_occupancy',
   'change_membership',
+  'code_step_open',
   'company_suspended',
   'create_password_reset',
   'demo_create_sandbox',
@@ -279,6 +281,7 @@ const DEFINER_FUNCTIONS = [
   'ensure_building_occupancy',
   'gate_commit',
   'gate_facts',
+  'gate_quarantine',
   'gate_refuse',
   'invite_user',
   'membership_audit',
@@ -311,8 +314,11 @@ const DEFINER_FUNCTIONS = [
   'resolve_session',
   'resolve_sync_issue',
   'revoke_device',
+  'session_open',
+  'session_register_key',
   'session_touch',
   'set_user_status',
+  'user_close_code_steps',
 ];
 
 describe('the functions owned by app_definer (known issue 46)', () => {

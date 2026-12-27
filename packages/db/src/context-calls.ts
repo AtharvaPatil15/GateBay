@@ -52,6 +52,40 @@ export async function setUserStatus(
   return rows[0]!.ok;
 }
 
+/**
+ * Opens a session for the person in the context, if the password hash that was checked is still theirs and they are
+ * still active, with this role, on a tablet that is not revoked. False when any of that changed since.
+ */
+export async function openSession(
+  tx: Tx,
+  a: {
+    passwordHash: string | null;
+    role: string;
+    buildingId: string | null;
+    deviceId: string | null;
+    mfaPassed: boolean;
+    tokenHash: string;
+    expiresAt: Date;
+    /** The browser key a gate phone's session belongs to. Ignored for every other session. */
+    proofKey: string | null;
+  },
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ ok: boolean }[]>`
+    SELECT session_open(${a.passwordHash}, ${a.role}::membership_role, ${a.buildingId}::uuid, ${a.deviceId}::uuid,
+                        ${a.mfaPassed}, ${a.tokenHash}, ${a.expiresAt}::timestamptz, ${a.proofKey}) AS ok`;
+  return rows[0]!.ok;
+}
+
+/** Opens a code step for the person in the context, under the same condition as `openSession`. */
+export async function openCodeStep(
+  tx: Tx,
+  a: { id: string; passwordHash: string; codeHash: string; expiresAt: Date },
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ ok: boolean }[]>`
+    SELECT code_step_open(${a.id}::uuid, ${a.passwordHash}, ${a.codeHash}, ${a.expiresAt}::timestamptz) AS ok`;
+  return rows[0]!.ok;
+}
+
 type EditableRole = 'company_admin' | 'guard';
 /** Changes one membership from what the caller saw to something else. 'stale' means it was changed in between. */
 export async function changeMembership(
@@ -73,6 +107,18 @@ export async function revokeDevice(tx: Tx, deviceId: string): Promise<boolean> {
   return rows[0]!.ok;
 }
 
+/** Ties a device session to the key of one browser. The first key stays: another one is 'taken'. */
+export async function registerSessionKey(
+  tx: Tx,
+  sessionId: string,
+  publicKey: string,
+): Promise<'registered' | 'same' | 'taken'> {
+  const rows = await tx.$queryRaw<
+    { r: 'registered' | 'same' | 'taken' }[]
+  >`SELECT session_register_key(${sessionId}::uuid, ${publicKey}) AS r`;
+  return rows[0]!.r;
+}
+
 /** The SQLSTATE of a database error, if there is one (for example 23505 unique violation, 42501 privilege). */
 export function dbErrorCode(err: unknown): string | undefined {
   const prisma = (err as { code?: string })?.code;
@@ -90,4 +136,12 @@ export function dbErrorCode(err: unknown): string | undefined {
   if (e?.meta?.code && /^[0-9A-Z]{5}$/.test(e.meta.code)) return e.meta.code;
   const m = e?.message?.match(/\b(23505|42501|23503|23514|P0001)\b/);
   return m?.[1];
+}
+
+/** The unique index or constraint a database error names, if it names one. */
+export function dbErrorConstraint(err: unknown): string | undefined {
+  const e = err as {
+    meta?: { driverAdapterError?: { cause?: { constraint?: { index?: string } } } };
+  };
+  return e?.meta?.driverAdapterError?.cause?.constraint?.index;
 }

@@ -267,12 +267,126 @@ describe('inviting somebody again', () => {
       await add('re.mgr@example.com', 'INVITED', [[ID.buildingA, 'building_manager', null]]);
       await add('re.demo@example.com', 'DISABLED', [[ID.buildingA, 'guard', null]], ID.sandboxA);
       await add('re.none@example.com', 'DISABLED', []);
+      await add('re.loose@example.com', 'ACTIVE', []);
       await add('re.ok@example.com', 'DISABLED', [[ID.buildingA, 'guard', null]]);
-      for (const who of ['active', 'other', 'both', 'mgr', 'demo', 'none'])
+      for (const who of ['active', 'other', 'both', 'mgr', 'demo'])
         expect(await taken(`re.${who}@example.com`), who).toBe('23505');
+      expect(await taken('re.loose@example.com')).toBe('23505');
       expect(await taken('re.ok@example.com')).toBe('accepted');
+      // Disabled and without a place anywhere (its company was deleted): nobody's account, so it is not blocked for good.
+      expect(await taken('re.none@example.com')).toBe('accepted');
     } finally {
       await admin.query(`DELETE FROM "user" WHERE email LIKE 're.%@example.com'`);
+    }
+  });
+});
+
+describe('two managers inviting the same account at the same moment', () => {
+  const race = async (
+    status: string,
+    members: [string, string][],
+    order: [Ctx, string][],
+  ): Promise<{ results: string[]; places: { building_id: string; role: string }[] }> => {
+    const email = 're.race@example.com';
+    const { rows } = await admin.query(
+      `INSERT INTO "user" (email, display_name, status) VALUES ($1,'X',$2) RETURNING id`,
+      [email, status],
+    );
+    const id = rows[0].id as string;
+    for (const [building, role] of members)
+      await admin.query(
+        `INSERT INTO membership (user_id, building_id, role) VALUES ($1,$2,$3::membership_role)`,
+        [id, building, role],
+      );
+    const send = async (ctx: Ctx, building: string, n: number) => {
+      const c = await app.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(
+          `SELECT set_config('app.user_id',$1,true), set_config('app.building_id',$2,true),
+                  set_config('app.company_id','',true), set_config('app.role',$3,true)`,
+          [ctx.userId, ctx.buildingId, ctx.role],
+        );
+        await new Promise((r) => setTimeout(r, n * 60)); // the second one arrives while the first holds the row
+        await c.query(
+          `SELECT invite_user($1,'Raced','guard',$2,NULL,$3, now() + interval '1 day')`,
+          [email, building, sha(`race-${n}`)],
+        );
+        await new Promise((r) => setTimeout(r, 200));
+        await c.query('COMMIT');
+        return 'accepted';
+      } catch (e) {
+        await c.query('ROLLBACK');
+        return (e as { code?: string }).code ?? 'error';
+      } finally {
+        c.release();
+      }
+    };
+    try {
+      const results = await Promise.all(order.map(([ctx, b], n) => send(ctx, b, n)));
+      const m = await admin.query(`SELECT building_id, role FROM membership WHERE user_id = $1`, [
+        id,
+      ]);
+      return { results, places: m.rows };
+    } finally {
+      await admin.query(`DELETE FROM "user" WHERE id = $1`, [id]);
+    }
+  };
+  it('an account without a place goes to the first building only', async () => {
+    const r = await race('DISABLED', [], [[mgrA, ID.buildingA], [mgrB, ID.buildingB]]); // prettier-ignore
+    expect(r.results).toEqual(['accepted', '23505']);
+    expect(r.places).toEqual([{ building_id: ID.buildingA, role: 'guard' }]);
+  });
+
+  it('an account with its place in one building stays there', async () => {
+    const r = await race('DISABLED', [[ID.buildingA, 'guard']], [[mgrB, ID.buildingB], [mgrA, ID.buildingA]]); // prettier-ignore
+    expect(r.results).toEqual(['23505', 'accepted']);
+    expect(r.places).toEqual([{ building_id: ID.buildingA, role: 'guard' }]);
+  });
+
+  it('two managers of the same building both succeed, and there is one place', async () => {
+    const r = await race('DISABLED', [], [[mgrA, ID.buildingA], [mgrA, ID.buildingA]]); // prettier-ignore
+    expect(r.results).toEqual(['accepted', 'accepted']);
+    expect(r.places).toEqual([{ building_id: ID.buildingA, role: 'guard' }]);
+  });
+
+  it('a second place that is added while the invitation waits is seen', async () => {
+    const email = 're.second@example.com';
+    const { rows } = await admin.query(
+      `INSERT INTO "user" (email, display_name, status) VALUES ($1,'X','DISABLED') RETURNING id`,
+      [email],
+    );
+    const id = rows[0].id as string;
+    await admin.query(
+      `INSERT INTO membership (user_id, building_id, role) VALUES ($1,$2,'guard')`,
+      [id, ID.buildingA],
+    );
+    const other = await admin.connect();
+    try {
+      await other.query('BEGIN');
+      await other.query(
+        `INSERT INTO membership (user_id, building_id, role) VALUES ($1,$2,'guard')`,
+        [id, ID.buildingB],
+      );
+      const invited = inContext(app, mgrA, (c) =>
+        c
+          .query(`SELECT invite_user($1,'Second','guard',$2,NULL,$3,${inFuture})`, [
+            email,
+            ID.buildingA,
+            sha('second'),
+          ])
+          .then(
+            () => 'accepted',
+            (e: { code?: string }) => e.code,
+          ),
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      await other.query('COMMIT');
+      expect(await invited).toBe('23505');
+    } finally {
+      await other.query('ROLLBACK');
+      other.release();
+      await admin.query(`DELETE FROM "user" WHERE id = $1`, [id]);
     }
   });
 });
@@ -387,20 +501,51 @@ describe('invite_user and accept_invitation', () => {
 });
 
 describe('password reset', () => {
-  it('answers null for unknown or inactive users, replaces earlier tokens, ends all sessions, and cannot be replayed', async () => {
+  const mk = async (c: pg.PoolClient, email: string, t: string) =>
+    (await c.query(`SELECT create_password_reset($1,$2,${inFuture}) AS id`, [email, sha(t)]))
+      .rows[0].id as string | null;
+  const reset = async (c: pg.PoolClient, t: string) =>
+    (await c.query(`SELECT reset_password($1,'new-hash') AS id`, [sha(t)])).rows[0].id as
+      string | null;
+
+  it('asking again cancels no link, and using any one of them ends all the others', async () => {
+    const links = ['l1', 'l2', 'l3', 'l4'];
+    for (const use of links)
+      await inContext(app, {}, async (c) => {
+        for (const t of links) await mk(c, 'mgr.a@example.com', t);
+        await mk(c, 'mgr.b@example.com', 'b1');
+        expect(await reset(c, use)).toBe(ID.mgrA);
+        for (const t of links) expect(await reset(c, t), t).toBeNull();
+        expect(await reset(c, 'b1')).toBe(ID.mgrB); // somebody else's link is not touched
+      });
+  });
+
+  it('two links used at the same moment set one password', async () => {
+    const links = ['p1', 'p2'];
+    try {
+      for (let round = 0; round < 5; round++) {
+        for (const t of links)
+          await app.query(`SELECT create_password_reset('mgr.a@example.com',$1,${inFuture})`, [
+            sha(`${t}-${round}`),
+          ]);
+        const out = await Promise.all(
+          links.map((t) =>
+            app.query(`SELECT reset_password($1,'not-a-real-hash') AS id`, [sha(`${t}-${round}`)]),
+          ),
+        );
+        expect(out.map((r) => r.rows[0].id).filter(Boolean)).toEqual([ID.mgrA]);
+      }
+    } finally {
+      await admin.query(`DELETE FROM auth_token WHERE kind = 'PASSWORD_RESET'`);
+    }
+  });
+
+  it('answers null for unknown or inactive users, ends all sessions, and cannot be replayed', async () => {
     await inContext(app, {}, async (c) => {
-      const mk = async (email: string, t: string) =>
-        (await c.query(`SELECT create_password_reset($1,$2,${inFuture}) AS id`, [email, sha(t)]))
-          .rows[0].id as string | null;
-      expect(await mk('nobody@example.com', 'x')).toBeNull();
-      expect(await mk('mgr.a@example.com', 'r1')).toBe(ID.mgrA);
-      expect(await mk('mgr.a@example.com', 'r2')).toBe(ID.mgrA); // r1 is now void
-      const reset = async (t: string) =>
-        (await c.query(`SELECT reset_password($1,'new-hash') AS id`, [sha(t)])).rows[0].id as
-          string | null;
-      expect(await reset('r1')).toBeNull();
-      expect(await reset('r2')).toBe(ID.mgrA);
-      expect(await reset('r2')).toBeNull();
+      expect(await mk(c, 'nobody@example.com', 'x')).toBeNull();
+      expect(await mk(c, 'mgr.a@example.com', 'r1')).toBe(ID.mgrA);
+      expect(await reset(c, 'r1')).toBe(ID.mgrA);
+      expect(await reset(c, 'r1')).toBeNull();
       const s = await c.query(`SELECT revoked_at FROM resolve_session($1)`, [
         `session-${ROWS.session!.mgrA}`,
       ]);
@@ -412,10 +557,11 @@ describe('password reset', () => {
 describe('one-time codes', () => {
   async function challenge(c: pg.PoolClient, hash: string, expires = inFuture): Promise<string> {
     const id = randomUUID();
-    await c.query(
-      `INSERT INTO otp_challenge (id, user_id, code_hash, expires_at) VALUES ($1,$2,$3,${expires})`,
-      [id, ID.mgrA, hash],
-    );
+    const r = await c.query(`SELECT code_step_open($1,'not-a-real-hash',$2,${expires}) AS ok`, [
+      id,
+      hash,
+    ]);
+    expect(r.rows[0].ok).toBe(true);
     return id;
   }
   const attempt = async (c: pg.PoolClient, id: string, hash: string) =>
@@ -428,7 +574,11 @@ describe('one-time codes', () => {
     await inContext(app, { userId: ID.mgrA }, async (c) => {
       const id = await challenge(c, 'good');
       expect((await attempt(c, id, 'bad')).out_outcome).toBe('bad_code');
-      expect(await attempt(c, id, 'good')).toEqual({ out_user_id: ID.mgrA, out_outcome: 'ok' });
+      expect(await attempt(c, id, 'good')).toEqual({
+        out_user_id: ID.mgrA,
+        out_outcome: 'ok',
+        out_password_hash: 'not-a-real-hash',
+      });
       expect((await attempt(c, id, 'good')).out_outcome).toBe('closed');
 
       const id2 = await challenge(c, 'good');

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { signedCall } from './phone-key';
 
 /**
  * Stage 6: the manual attack list from doc 05 section 5, run against the real app as a visitor with a sandbox:
@@ -11,15 +12,25 @@ const BASE = process.env.SEC_BASE ?? 'http://127.0.0.1:3000';
 async function sandbox(browser: Browser) {
   const ctx = await browser.newContext({ baseURL: BASE });
   const page = await ctx.newPage();
+  // The visitor is a guard on a gate phone, so the calls below are signed with the key this page registers.
+  const registered = page.waitForResponse((r) => r.url().endsWith('/api/gate/key') && r.ok());
   await page.goto('/demo');
   await page.getByRole('button', { name: 'Start the demo' }).click();
   await page.waitForURL(/\/gate/, { timeout: 30_000 });
   const csrf = (await page.locator('input[name=csrf]').first().getAttribute('value'))!;
-  const board = await (await ctx.request.get('/api/gate/board')).json();
+  await registered;
+  const board = await (await signedCall(page, csrf, 'GET', '/api/gate/board')).json();
+  /** A signed POST; `headers` change or add to the usual ones. */
+  const post = (
+    path: string,
+    body: object | string | Buffer,
+    headers: Record<string, string> = {},
+  ) => signedCall(page, csrf, 'POST', path, body, { origin: BASE, ...headers });
   return {
     ctx,
     page,
     csrf,
+    post,
     gateId: board.gates[0].id as string,
     companyId: board.companies[0].id as string,
   };
@@ -27,11 +38,7 @@ async function sandbox(browser: Browser) {
 const json = { 'content-type': 'application/json' };
 
 async function askForUnknownCar(s: Awaited<ReturnType<typeof sandbox>>, plate: string) {
-  const h = { ...json, 'x-csrf': s.csrf, origin: BASE };
-  const r = await s.ctx.request.post('/api/requests', {
-    headers: h,
-    data: { plate, companyId: s.companyId, purpose: 'Meeting' },
-  });
+  const r = await s.post('/api/requests', { plate, companyId: s.companyId, purpose: 'Meeting' });
   expect(r.ok()).toBe(true);
 }
 async function linkFor(page: Page, plate: string): Promise<string> {
@@ -57,7 +64,9 @@ test('an approval link works once; reuse and a second answer change nothing', as
   const p = await anon.newPage();
   await p.goto(link);
   await p.getByRole('button', { name: 'Approve' }).click();
-  await expect(p.getByText(/approved/i).first()).toBeVisible();
+  // The answer itself, not just the word: leaving before it is recorded would cancel it.
+  await p.waitForURL(/done=approved/);
+  await expect(p.getByText('Approved. The guard can let the vehicle in')).toBeVisible();
   // The same link again: no buttons, and a decline cannot undo the approval.
   await p.goto(link);
   await expect(p.getByRole('button', { name: 'Approve' })).toHaveCount(0);
@@ -100,19 +109,21 @@ test('one sandbox cannot see another sandbox’s messages or requests', async ({
   await b.page.goto('/demo/outbox');
   await expect(b.page.locator('main, body')).not.toContainText(plate);
   // B acts with its own valid token but names A's company: the database refuses, and nothing lands in A's outbox.
-  const own = await b.ctx.request.post('/api/requests', {
-    headers: { ...json, 'x-csrf': b.csrf, origin: BASE },
-    data: { plate: 'MH02ZZ0002', companyId: a.companyId, purpose: 'Meeting' },
+  const own = await b.post('/api/requests', {
+    plate: 'MH02ZZ0002',
+    companyId: a.companyId,
+    purpose: 'Meeting',
   });
   expect(own.ok()).toBe(false);
   expect([400, 403, 404]).toContain(own.status());
   await a.page.goto('/demo/outbox');
   await expect(a.page.locator('body')).not.toContainText('MH02ZZ0002');
   // And A's token is useless in B's session.
-  const r = await b.ctx.request.post('/api/requests', {
-    headers: { ...json, 'x-csrf': a.csrf, origin: BASE },
-    data: { plate: 'MH02ZZ0003', companyId: b.companyId },
-  });
+  const r = await b.post(
+    '/api/requests',
+    { plate: 'MH02ZZ0003', companyId: b.companyId },
+    { 'x-csrf': a.csrf },
+  );
   expect(r.status()).toBe(403);
   await a.ctx.close();
   await b.ctx.close();
@@ -122,27 +133,16 @@ test('uploads: wrong type, too large, and anything but the sample photos are ref
   browser,
 }) => {
   const s = await sandbox(browser);
-  const h = { 'x-csrf': s.csrf, origin: BASE };
-  const text = await s.ctx.request.post('/api/plates/read', {
-    headers: { ...h, 'content-type': 'text/plain' },
-    data: 'hello',
-  });
+  const upload = (body: string | Buffer, type = 'image/jpeg') =>
+    s.post('/api/plates/read', body, { 'content-type': type });
+  const text = await upload('hello', 'text/plain');
   expect(text.status()).toBe(415);
-  const big = await s.ctx.request.post('/api/plates/read', {
-    headers: { ...h, 'content-type': 'image/jpeg' },
-    data: Buffer.alloc(3 * 1024 * 1024 + 10, 1),
-  });
+  const big = await upload(Buffer.alloc(3 * 1024 * 1024 + 10, 1));
   expect(big.status()).toBe(413);
-  const notSample = await s.ctx.request.post('/api/plates/read', {
-    headers: { ...h, 'content-type': 'image/jpeg' },
-    data: Buffer.from('/9j/4AAQSkZJRg==', 'base64'),
-  });
+  const notSample = await upload(Buffer.from('/9j/4AAQSkZJRg==', 'base64'));
   expect(notSample.status()).toBe(403);
   expect((await notSample.json()).error.code).toBe('demo_samples_only');
-  const sample = await s.ctx.request.post('/api/plates/read', {
-    headers: { ...h, 'content-type': 'image/jpeg' },
-    data: readFileSync('apps/web/public/demo-plates/sample-01.jpg'),
-  });
+  const sample = await upload(readFileSync('apps/web/public/demo-plates/sample-01.jpg'));
   expect(sample.ok()).toBe(true);
   await s.ctx.close();
 });
@@ -150,26 +150,19 @@ test('uploads: wrong type, too large, and anything but the sample photos are ref
 test('changes need the session token and a request from this site', async ({ browser }) => {
   const s = await sandbox(browser);
   const body = { gateId: s.gateId, plate: 'KA47K7489' };
-  const noCsrf = await s.ctx.request.post('/api/gate/lookup', {
-    headers: { ...json, origin: BASE },
-    data: body,
-  });
-  expect(noCsrf.status()).toBe(403);
-  const wrongOrigin = await s.ctx.request.post('/api/gate/lookup', {
-    headers: { ...json, 'x-csrf': s.csrf, origin: 'http://evil.example' },
-    data: body,
-  });
-  expect(wrongOrigin.status()).toBe(403);
-  const noOrigin = await s.ctx.request.post('/api/gate/lookup', {
-    headers: { ...json, 'x-csrf': s.csrf },
-    data: body,
-  });
+  const lookup = '/api/gate/lookup';
+  expect((await s.post(lookup, body, { 'x-csrf': '' })).status()).toBe(403);
+  expect((await s.post(lookup, body, { origin: 'http://evil.example' })).status()).toBe(403);
+  const noOrigin = await signedCall(s.page, s.csrf, 'POST', lookup, body);
   expect(noOrigin.status()).toBe(403);
-  const ok = await s.ctx.request.post('/api/gate/lookup', {
+  // The cookie and the token without the key of this browser (known issue 17).
+  const unsigned = await s.ctx.request.post(lookup, {
     headers: { ...json, 'x-csrf': s.csrf, origin: BASE },
     data: body,
   });
-  expect(ok.status()).toBe(200);
+  expect(unsigned.status()).toBe(401);
+  expect(await unsigned.json()).toEqual({ error: { code: 'proof_missing' } });
+  expect((await s.post(lookup, body)).status()).toBe(200);
   const anon = await browser.newContext({ baseURL: BASE });
   const r = await anon.request.post('/api/gate/lookup', {
     headers: { ...json, origin: BASE, 'x-csrf': 'x' },
@@ -189,22 +182,23 @@ test('headers, cookies and error answers do not leak', async ({ browser }) => {
   expect(h['x-frame-options']).toBe('DENY');
   expect(h['x-content-type-options']).toBe('nosniff');
   expect(h['referrer-policy']).toBe('same-origin');
-  expect(h['permissions-policy']).toContain('camera=()');
+  // Only the gate screen may use the camera, to scan a visitor pass; it gets nothing else.
+  const permissions = async (path: string) =>
+    (await s.ctx.request.get(path)).headers()['permissions-policy'];
+  const none = 'microphone=(), geolocation=(), payment=()';
+  expect(await permissions('/account')).toBe(`camera=(), ${none}`);
+  expect(await permissions('/gate')).toBe(`camera=(self), ${none}`);
   expect(h['x-powered-by']).toBeUndefined();
   const cookie = (await s.ctx.cookies()).find((c) => /gb_session/.test(c.name))!;
   expect(cookie.httpOnly).toBe(true);
   expect(cookie.sameSite).toBe('Lax');
   // errors: typed JSON, no stack, no file paths
   for (const [method, path, data] of [
-    ['post', '/api/gate/lookup', '{bad json'],
-    ['post', '/api/requests', '[]'],
-    ['get', '/api/does-not-exist', undefined],
+    ['POST', '/api/gate/lookup', '{bad json'],
+    ['POST', '/api/requests', '[]'],
+    ['GET', '/api/does-not-exist', undefined],
   ] as const) {
-    const r = await s.ctx.request.fetch(path, {
-      method,
-      headers: { ...json, 'x-csrf': s.csrf, origin: BASE },
-      data,
-    });
+    const r = await signedCall(s.page, s.csrf, method, path, data, { origin: BASE });
     const text = await r.text();
     // Our own errors are small JSON with a code; the framework's 404 page is HTML and is judged by status only.
     if ((r.headers()['content-type'] ?? '').includes('json')) {

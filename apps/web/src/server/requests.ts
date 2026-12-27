@@ -1,4 +1,6 @@
 import {
+  dbErrorCode,
+  dbErrorConstraint,
   queueRequestMessages,
   type Db,
   type Limit,
@@ -17,7 +19,7 @@ import {
   notFound,
 } from '@gatebay/shared';
 import { z } from 'zod';
-import { toTenant, type AuthContext } from './auth/types';
+import { toTenant, type AuthContext, type Caller } from './auth/types';
 import { limitAddress } from './network';
 
 const uuid = z.string().uuid();
@@ -65,7 +67,7 @@ export class RequestService {
   ) {}
 
   async create(
-    auth: AuthContext,
+    auth: Caller,
     input: { plate: string; companyId: string; purpose?: string },
   ): Promise<{
     id: string;
@@ -87,12 +89,7 @@ export class RequestService {
     } catch (e) {
       // Two guards asking for the same plate and company at the same instant: the open-request unique index lets one
       // through and stops the other. The loser is not an error, it is a duplicate of the winner's request.
-      if (
-        !/23505|access_request_open_key|duplicate key/i.test(
-          `${e}${JSON.stringify((e as { meta?: unknown })?.meta ?? '')}`,
-        )
-      )
-        throw e;
+      if (dbErrorCode(e) !== '23505' || dbErrorConstraint(e) !== 'access_request_open_key') throw e;
       const open = await this.db.withContext(toTenant(auth), (tx) =>
         tx.access_request.findFirst({
           where: {
@@ -114,7 +111,7 @@ export class RequestService {
   }
 
   private async createOnce(
-    auth: AuthContext,
+    auth: Caller,
     input: { companyId: string },
     plate: string,
     purpose: string,

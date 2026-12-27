@@ -66,7 +66,7 @@ export async function platformInviteManager(
 
 /**
  * Creates an invited platform admin with the migration role (never the web role). Used by `npm run admin:create`.
- * False when the address already has an account.
+ * Somebody it was run for before, who never used the link, gets the new one. False for any other existing account.
  */
 export async function createPlatformAdmin(url: string, a: ManagerInvite): Promise<boolean> {
   const client = new pg.Client({ connectionString: url });

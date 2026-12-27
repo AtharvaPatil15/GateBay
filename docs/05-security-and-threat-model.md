@@ -22,7 +22,7 @@ Boundaries: browser ↔ app; app ↔ database; app ↔ reader service; app ↔ o
 | T1 | Company A reads or edits company B's vehicles | Information disclosure, tampering | Row level security, app role without bypass, 404 on foreign ids | Cross-tenant matrix in CI |
 | T2 | Guessing or reusing an approval link | Spoofing, elevation | 256-bit random token in `approval_token` (hash only), per recipient, used only by the confirmed POST, expires with request, rate limited; GET changes nothing | Token tests: reuse, expiry, other request, GET then POST |
 | T3 | Forged approval by someone who gets the email link forwarded | Spoofing | Link acts on one request only; decision recorded with the channel and IP hash; building manager can reverse an approval within the window | Manual and unit |
-| T4 | Password guessing | Spoofing | argon2id, rate limit per account and IP, lockout with delay, second step for admins | Automated |
+| T4 | Password guessing | Spoofing | argon2id, shared limits per account and address in the database, a known-device cookie so strangers cannot lock the owner out, second step for admins | Automated |
 | T5 | Session theft | Spoofing | httpOnly, Secure, SameSite=Lax cookies; short lifetime; rotation on login; revoke-all | Header tests |
 | T6 | Cross-site request forgery | Tampering | CSRF token on state-changing requests, SameSite cookies, origin check | Automated |
 | T7 | Script injection | Tampering | Output encoding by framework, strict Content Security Policy, no inline script except nonce | CSP check in CI |
@@ -36,7 +36,7 @@ Boundaries: browser ↔ app; app ↔ database; app ↔ reader service; app ↔ o
 | T15 | Demo abuse: free text used for phishing or illegal content | Abuse | Length limits, banner, 72 h maximum life; public token pages in demo mode show only preset text (DEMO-9); no page shows another visitor's data | Test: public pages contain no free text in demo |
 | T16 | Supply chain: malicious dependency | Tampering | Lock file, dependency audit in CI, minimal dependencies, pinned container base images | CI |
 | T17 | Leaked secret in repository | Information disclosure | Secret scanner in CI and pre-commit, `.env` ignored, example file only | CI |
-| T18 | Operator (platform admin) overreach | Elevation | Read-only support role, every access audited as SUPPORT | Test |
+| T18 | Operator (platform admin) overreach | Elevation | No access to a tenant's people, cars or plates; every change audited as SUPPORT with its building. `support_ro` stays empty | Test |
 | T19 | Timing difference reveals whether a plate exists in another tenant | Information disclosure | Lookups only run inside the caller's tenant; uniform error for foreign ids | Test |
 | T20 | Replay of offline events | Tampering | `client_event_id` idempotency; events older than 72 hours rejected; events from revoked devices quarantined; server recomputes `flagged` and validates basis | Test |
 | T21 | Demo accounts weakening real identity rules | Elevation | Exemptions apply only to users with `sandbox_id`; sandbox from session not path; session rotation on role switch; no path from a sandbox session to a platform admin | Test: sandbox session calling platform endpoints gets 403 |

@@ -216,6 +216,29 @@ describe('CSV import', () => {
     expect(row.rows[0].company_id).toBe(ID.companyA1);
   });
 
+  it('names the line a person sees in the file, past blank lines and line breaks inside quotes', () => {
+    const text = [
+      'plate,owner_name', // 1
+      '', // 2
+      'bad,', // 3
+      'MH12CD2040,"Two', // 4
+      'lines"', // 5
+      'MH12CD2040,', // 6
+      '', // 7
+      'MH12CD2041,', // 8
+    ];
+    for (const end of ['\n', '\r\n', '\r']) {
+      const r = checkCsv(text.join(end));
+      expect(r.rejected.map((x) => [x.line, x.reason])).toEqual([
+        [3, 'plate_too_short'],
+        [6, 'duplicate_in_file'],
+      ]);
+      expect(r.accepted.map((x) => x.line)).toEqual([4, 8]);
+    }
+    // Blank lines above the header count too.
+    expect(checkCsv('\n\nplate\nbad').rejected[0]!.line).toBe(4);
+  });
+
   it('rejects oversized files, too many rows and a missing plate column', () => {
     expect(() => checkCsv('owner\nx')).toThrow(AppError);
     const many = csv(

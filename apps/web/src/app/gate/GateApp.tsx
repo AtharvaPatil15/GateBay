@@ -1,13 +1,16 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { looksLikeIndianPlate, normalisePlate } from '@gatebay/shared/plate';
 import { InsideList } from './InsideList';
 import { PassForm } from './PassForm';
 import { RequestCard } from './RequestCard';
 import { ResultCard } from './ResultCard';
-import { call, sessionLost, shrink, whenSessionLost, type PhotoRead } from './api';
+import { RevokedPhone } from './RevokedPhone';
+import { answer, call, shrink, whenSessionLost, type PhotoRead } from './api';
 import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
+import type { PassEntry } from './qr';
+import { makeSend } from './send';
 import { errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
 import { useOpenRequest } from './useOpenRequest';
 import { offlineLook, type Lookup } from './view';
@@ -17,6 +20,8 @@ const plateKey = (p: string) => p.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 export function GateApp(props: {
   csrf: string;
+  /** This is a gate phone, so every call is signed with this browser's key (known issue 17). */
+  signed: boolean;
   owner: string;
   building: string;
   /** The building's time zone: every time on this screen is shown in it, not in the phone's. */
@@ -30,7 +35,11 @@ export function GateApp(props: {
   /** Demo only: the synthetic photos offered in place of a camera. */
   samples?: { file: string; known: boolean }[];
 }) {
-  const { csrf, gates, companies, owner } = props;
+  const { csrf, signed, gates, companies, owner } = props;
+  const send = useMemo(
+    () => makeSend({ csrf, signed, register: true, key: store.proofKey }),
+    [csrf, signed],
+  );
   const [lang, setLang] = useState<Lang>('en');
   const [gateId, setGateId] = useState(gates[0]?.id ?? '');
   const [plate, setPlate] = useState('');
@@ -53,10 +62,14 @@ export function GateApp(props: {
   // Photos of checked plates, by plate, until the car goes in, out or away: a company may take a while to answer.
   const photos = useRef(new Map<string, string>());
   const [samplesOpen, setSamplesOpen] = useState(false);
-  const [req, setReq] = useOpenRequest(csrf);
+  const [req, setReq] = useOpenRequest(send);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
   const [passCode, setPassCode] = useState('');
+  /** The token of a scanned pass that waits for the plate. */
+  const [passToken, setPassToken] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [revoked, setRevoked] = useState(false);
   const cache = useRef<Map<string, string> | null>(null);
   const L = say(lang);
   const demo = (props.samples?.length ?? 0) > 0;
@@ -74,24 +87,25 @@ export function GateApp(props: {
   }
 
   /** The server no longer accepts this session: the saved plate list and saved request go now (PRD FR-13). Unsent events stay. */
-  const dropSavedData = useCallback(async () => {
+  const dropSavedData = useCallback(async (why?: string) => {
     await store.wipeCache();
     cache.current = null;
     localStorage.removeItem('gb-req');
     setInside([]);
-    setMsg({ key: 'err_unauthenticated', kind: 'err' });
+    if (why === 'device_revoked') setRevoked(true);
+    setMsg({ key: why === 'key_lost' ? 'err_key_lost' : 'err_unauthenticated', kind: 'err' });
   }, []);
 
   useEffect(() => {
-    whenSessionLost(() => void dropSavedData());
+    whenSessionLost((why) => void dropSavedData(why));
     return () => whenSessionLost(null);
   }, [dropSavedData]);
 
   const refreshInside = useCallback(async () => {
     try {
       const [i, b] = await Promise.all([
-        call<{ inside: Inside[] }>(csrf, '/api/gate/inside'),
-        call<{ inside: number; totalBays: number }>(csrf, '/api/gate/board'),
+        call<{ inside: Inside[] }>(send, '/api/gate/inside'),
+        call<{ inside: number; totalBays: number }>(send, '/api/gate/board'),
       ]);
       setInside(i.inside);
       setCount({ inside: b.inside, bays: b.totalBays });
@@ -100,15 +114,15 @@ export function GateApp(props: {
       // A 401 was already handled in call(); only a real network or server failure means offline.
       if ((e as { status?: number }).status !== 401) setOnline(false);
     }
-  }, [csrf]);
+  }, [send]);
 
   const sync = useCallback(async () => {
     const dropped = await store.dropExpired();
-    const r = await store.flush(csrf);
+    const r = await store.flush(send);
     await refreshQueue();
     if (r.signedOut) {
       // Signed out elsewhere, expired, or the device was revoked. Unsent events stay for the same person's next sign-in.
-      await dropSavedData();
+      await dropSavedData(r.why);
       return;
     }
     const lost = dropped + r.rejected.length;
@@ -118,7 +132,7 @@ export function GateApp(props: {
     } else if (!r.failed && r.sent > 0) setMsg({ key: 'synced', kind: 'ok' });
     if (r.sent > 0) void refreshInside();
     setOnline(!r.failed);
-  }, [csrf, refreshInside, refreshQueue, dropSavedData]);
+  }, [send, refreshInside, refreshQueue, dropSavedData]);
 
   // The language and gate remembered on this phone.
   useEffect(() => {
@@ -128,9 +142,20 @@ export function GateApp(props: {
     if (g && gates.some((x) => x.id === g)) setGateId(g);
   }, [gates]);
 
-  // Startup: the service worker, the saved plate list, then the first sync, repeated every minute and on reconnecting.
+  // The service worker keeps this page for opening it offline. It is asked to, because after signing in the page was never
+  // loaded by itself; and asked again when a first or a new worker takes over.
   useEffect(() => {
-    if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');
+    if (!('serviceWorker' in navigator)) return;
+    const sw = navigator.serviceWorker;
+    const keep = () => sw.controller?.postMessage('keep-gate');
+    sw.addEventListener('controllerchange', keep);
+    void sw.register('/sw.js');
+    keep();
+    return () => sw.removeEventListener('controllerchange', keep);
+  }, []);
+
+  // Startup: the saved plate list, then the first sync, repeated every minute and on reconnecting.
+  useEffect(() => {
     void (async () => {
       await store.claim(owner);
       cache.current = await store.loadCache();
@@ -138,7 +163,7 @@ export function GateApp(props: {
       await refreshInside();
       try {
         const c = await call<{ plates: { plate: string; company: string }[] }>(
-          csrf,
+          send,
           '/api/gate/cache',
         );
         await store.saveCache(c.plates);
@@ -158,7 +183,7 @@ export function GateApp(props: {
       window.removeEventListener('online', up);
       window.removeEventListener('offline', down);
     };
-  }, [csrf, owner, refreshInside, refreshQueue, sync]);
+  }, [send, owner, refreshInside, refreshQueue, sync]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -174,7 +199,7 @@ export function GateApp(props: {
     if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
-      const look = await call<Lookup>(csrf, '/api/gate/lookup', {
+      const look = await call<Lookup>(send, '/api/gate/lookup', {
         plate: p,
         gateId,
         ...(photoId ? { plateReadId: photoId } : {}),
@@ -221,17 +246,14 @@ export function GateApp(props: {
       } catch {
         throw new Error('image_unreadable');
       }
-      const res = await fetch('/api/plates/read', {
+      const res = await send('/api/plates/read', {
         method: 'POST',
-        headers: { 'content-type': 'image/jpeg', 'x-csrf': csrf },
+        type: 'image/jpeg',
         body,
       }).catch(() => {
         throw Object.assign(new Error('network'), { api: true });
       });
-      const json = await res.json().catch(() => ({}));
-      if (res.status === 401) sessionLost();
-      if (!res.ok) throw Object.assign(new Error(json?.error?.code ?? 'generic'), { api: true });
-      const r = json as PhotoRead;
+      const r = await answer<PhotoRead>(res);
       const top = r.candidates[0];
       // Also when nothing was read: the photo is stored, and belongs to the plate the guard types.
       setPhotoId(r.plateReadId);
@@ -274,9 +296,9 @@ export function GateApp(props: {
     };
     try {
       if (!navigator.onLine) throw new TypeError('offline');
-      if (kind === 'AWAY') await call(csrf, '/api/gate/refusals', base);
+      if (kind === 'AWAY') await call(send, '/api/gate/refusals', base);
       else {
-        const r = await call<{ status: string; flagged: boolean }>(csrf, '/api/gate/events', {
+        const r = await call<{ status: string; flagged: boolean }>(send, '/api/gate/events', {
           ...base,
           ...extra,
           direction: kind,
@@ -341,7 +363,7 @@ export function GateApp(props: {
     setBusy(true);
     setMsg(null);
     try {
-      const r = await call<{ id: string }>(csrf, '/api/requests', {
+      const r = await call<{ id: string }>(send, '/api/requests', {
         plate: look.plate,
         companyId: askCompany,
         purpose,
@@ -364,11 +386,11 @@ export function GateApp(props: {
     if (!req) return;
     setBusy(true);
     try {
-      const r = await call<{ cancelled: boolean }>(csrf, `/api/requests/${req.id}/cancel`, {});
+      const r = await call<{ cancelled: boolean }>(send, `/api/requests/${req.id}/cancel`, {});
       if (r.cancelled) setReq({ ...req, status: 'CANCELLED' });
       else {
         // Someone answered a moment earlier: show what really happened.
-        const cur = await call<{ status: Req['status'] }>(csrf, `/api/requests/${req.id}`);
+        const cur = await call<{ status: Req['status'] }>(send, `/api/requests/${req.id}`);
         setReq({ ...req, status: cur.status });
       }
     } catch (err) {
@@ -377,8 +399,10 @@ export function GateApp(props: {
     setBusy(false);
   }
 
-  /** A visitor pass: the six-digit code and the confirmed plate. */
-  async function checkPass() {
+  /** A visitor pass: the scanned token or the six-digit code, and the confirmed plate. */
+  async function checkPass(
+    pass: PassEntry = passToken ? { token: passToken } : { code: passCode },
+  ) {
     setMsg(null);
     setShown(null);
     const p = plate.trim();
@@ -386,22 +410,56 @@ export function GateApp(props: {
     if (photoId) photos.current.set(plateKey(p), photoId);
     setBusy(true);
     try {
-      const r = await call<{ passId: string; look: Lookup }>(csrf, '/api/gate/pass-check', {
-        code: passCode,
+      const r = await call<{ passId: string; look: Lookup }>(send, '/api/gate/pass-check', {
+        ...pass,
         plate: p,
         gateId,
       });
       setShown({ look: r.look, offline: false, passId: r.passId });
       setPassCode('');
+      setPassToken(null);
       setPhotoId(null);
     } catch (err) {
       const c = (err as Error).message;
       if (!(err as { api?: boolean }).api) {
         setOnline(false);
         setMsg({ key: 'offlinePass', kind: 'err' });
-      } else setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
+      } else {
+        if (c === 'pass_not_found') setPassToken(null);
+        setMsg({ key: c === 'pass_not_found' ? 'passNotFound' : errKey(c), kind: 'err' });
+      }
     }
     setBusy(false);
+  }
+
+  /**
+   * Only a page loaded as /gate may use the camera (next.config.ts), and after signing in the guard is still on the
+   * page that was loaded as /login. That one is loaded again first, with the typed plate kept.
+   */
+  function openScanner() {
+    setMsg(null);
+    const [loaded] = performance.getEntriesByType('navigation');
+    if (loaded && new URL(loaded.name).pathname !== '/gate') {
+      sessionStorage.setItem('gb-scan', plate);
+      location.reload();
+    } else setScanning(true);
+  }
+  useEffect(() => {
+    const kept = sessionStorage.getItem('gb-scan');
+    if (kept === null) return;
+    sessionStorage.removeItem('gb-scan');
+    setPlate(kept);
+    setScanning(true);
+  }, []);
+
+  function passFound(pass: PassEntry) {
+    setScanning(false);
+    if ('token' in pass) {
+      setPassToken(pass.token);
+      setPassCode('');
+    } else setPassCode(pass.code);
+    if (plate.trim()) void checkPass(pass);
+    else setMsg({ key: 'scanNeedPlate', kind: 'ok' });
   }
 
   const logoutForm = useRef<HTMLFormElement>(null);
@@ -413,6 +471,8 @@ export function GateApp(props: {
     localStorage.removeItem('gb-req');
     if ('caches' in window) await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
   }
+
+  if (revoked) return <RevokedPhone csrf={csrf} owner={owner} />;
 
   return (
     <div className="gapp">
@@ -545,8 +605,7 @@ export function GateApp(props: {
         />
         <button
           type="button"
-          className="btn big"
-          style={{ width: '100%' }}
+          className="btn big wide"
           disabled={busy || !online}
           onClick={() =>
             props.samples && props.samples.length > 0
@@ -563,7 +622,7 @@ export function GateApp(props: {
             onToggle={(e) => setSamplesOpen(e.currentTarget.open)}
           >
             <summary>
-              Demo: choose one of 12 sample photos (a camera is not used in the demo)
+              Demo: choose one of 12 sample photos (your own photos are not read in the demo)
             </summary>
             <div className="thumbs">
               {props.samples.map((x, i) => (
@@ -632,9 +691,21 @@ export function GateApp(props: {
       <PassForm
         lang={lang}
         busy={busy}
+        online={online}
         code={passCode}
-        setCode={setPassCode}
+        setCode={(code) => {
+          setPassCode(code);
+          setPassToken(null);
+        }}
+        scanned={passToken !== null}
         check={() => void checkPass()}
+        scanning={scanning}
+        scan={openScanner}
+        found={passFound}
+        closeScan={(why) => {
+          setScanning(false);
+          if (why) setMsg({ key: why, kind: 'err' });
+        }}
       />
 
       <InsideList

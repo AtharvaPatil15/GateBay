@@ -1,14 +1,19 @@
 import { redirect } from 'next/navigation';
 import { services } from '../../server/container';
-import { requireAuth } from '../../server/session';
+import { currentAuth, requireAuth, revokedPhone } from '../../server/session';
 import { logoutAction } from '../actions';
 import { DemoBar } from '../demo/DemoBar';
 import { GateApp } from './GateApp';
+import { RevokedPhone } from './RevokedPhone';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Gate' };
 
 export default async function GatePage() {
+  // Opened after the device was revoked: not the sign-in page yet, because this phone may still hold entries.
+  const revoked = (await currentAuth()) ? null : await revokedPhone();
+  if (revoked)
+    return <RevokedPhone csrf={revoked.csrf} owner={`${revoked.userId}:${revoked.buildingId}`} />;
   const auth = await requireAuth(['guard', 'building_manager']);
   if (!auth.buildingId) redirect('/account');
   const [board, me] = await Promise.all([
@@ -21,6 +26,7 @@ export default async function GatePage() {
       <GateApp
         timeZone={board.timeZone}
         csrf={auth.csrf}
+        signed={auth.deviceId !== null}
         owner={`${auth.userId}:${auth.buildingId}`}
         building={me.building}
         name={me.name}

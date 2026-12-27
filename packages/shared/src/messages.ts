@@ -1,4 +1,7 @@
-/** Message text for requests and passes. One place, used by the web app and the worker. English only for now. */
+/**
+ * Message text for requests. One place, used by the web app and the worker. English only for now. The text about a pass
+ * is written by the database (queue_pass_message).
+ */
 export interface Rendered {
   subject: string;
   text: string;
@@ -22,18 +25,4 @@ export function requestMessage(
 
 export function smsText(r: Rendered, link: string): string {
   return `${r.subject}. ${link}`;
-}
-
-export function passMessage(a: {
-  visitor: string;
-  company: string;
-  building: string;
-  link: string;
-  validFrom: string;
-  validTo: string;
-}): Rendered {
-  return {
-    subject: `Your visitor pass for ${a.building}`,
-    text: `Hello ${a.visitor}, ${a.company} has made you a visitor pass for ${a.building}, valid ${a.validFrom} to ${a.validTo}.\nShow this page at the gate: ${a.link}`,
-  };
 }

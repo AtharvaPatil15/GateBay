@@ -41,6 +41,7 @@ export type {
   LoginRow,
   SessionRow,
   DeviceRow,
+  RevokedEvent,
   ApprovalTokenRow,
   ApprovalPage,
   PassPage,
@@ -51,9 +52,13 @@ export {
   appendAudit,
   changeMembership,
   inviteUser,
+  openCodeStep,
+  openSession,
+  registerSessionKey,
   revokeDevice,
   setUserStatus,
   dbErrorCode,
+  dbErrorConstraint,
   type AuditEntry,
 } from './context-calls';
 

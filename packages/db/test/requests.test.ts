@@ -110,7 +110,9 @@ describe('creating a request', () => {
   it('a guard creates one with deadlines from the building settings; a repeat returns the same request', async () => {
     await scenario(async (c, as) => {
       await as(GUARD);
-      const a = await create(c, 'MH12RQ0001');
+      const a = await create(c, 'MH12RQ0001', ID.companyA1, [
+        { user_id: ID.adminA1, token_hash: 'deadline-test' },
+      ]);
       expect(a.out_status).toBe('created');
       const mins = (a.out_deadline.getTime() - Date.now()) / 60000;
       expect(mins).toBeGreaterThan(4);
@@ -118,7 +120,11 @@ describe('creating a request', () => {
       const again = await create(c, 'MH12RQ0001');
       expect(again).toMatchObject({ out_status: 'duplicate', out_id: a.out_id });
       // Another company can have its own open request for the same plate.
-      expect((await create(c, 'MH12RQ0001', ID.companyA2)).out_status).toBe('created');
+      const b = await create(c, 'MH12RQ0001', ID.companyA2);
+      expect(b.out_status).toBe('created');
+      // Nobody was asked there, so the manager's turn starts now instead of after the waiting time.
+      expect(b.out_deadline.getTime()).toBeLessThanOrEqual(Date.now() + 1000);
+      expect(b.out_hard_deadline.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
     });
   });
 
@@ -487,6 +493,31 @@ describe('visitor passes', () => {
       await as(GUARD);
       await c.query('SAVEPOINT s2');
       await expect(mk(c)).rejects.toThrow(/not allowed/);
+    });
+  });
+
+  it('stops at 60 passes an hour for a person and 300 for a building', async () => {
+    const add = (c: pg.PoolClient, n: number, by: string, age = '1 minute') =>
+      c.query(
+        `INSERT INTO visitor_pass (building_id, company_id, created_by, visitor_name, code_hmac, token_hash, valid_from,
+                                   valid_to, created_at)
+         SELECT $1, $2, $3, 'Many', gen_random_uuid()::text, gen_random_uuid()::text, now(), now() + interval '1 hour',
+                now() - $5::interval
+           FROM generate_series(1, $4::int)`,
+        [ID.buildingA, ID.companyA1, by, n, age],
+      );
+    await scenario(async (c, as) => {
+      await add(c, 300, ID.adminA1, '61 minutes'); // no longer counted
+      await add(c, 59, ID.adminA1);
+      await as(CA1);
+      expect((await mk(c)).out_status).toBe('created');
+      expect(await mk(c)).toMatchObject({ out_status: 'too_many', out_id: null });
+      await as(MGR); // somebody else in the building still can
+      expect((await mk(c)).out_status).toBe('created');
+      await c.query('RESET ROLE');
+      await add(c, 239, ID.adminA2);
+      await as(MGR);
+      expect((await mk(c)).out_status).toBe('too_many');
     });
   });
 

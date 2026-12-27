@@ -5,8 +5,8 @@ import type { Db, Tx } from './index';
  * Notifications (FR-29, FR-30). One row per message per channel; a sender never touches the network here. Adapters
  * are fakes in dev and demo (HANDOFF rule 6): nothing is sent, the row says so.
  *
- * Rows are written only by two database functions (known issue 32). They get ids and the finished text, and decide
- * themselves who may be told, at which address, and when.
+ * Rows are written only by two database functions (known issue 32), which decide themselves who may be told, at which
+ * address, and when. For a request they get the finished text; for a pass only the link.
  */
 export interface Recipient {
   userId: string;
@@ -52,9 +52,12 @@ export async function queueRequestMessages(
   }
 }
 
-/** Queues the visitor's link to the email address and phone number stored on the pass, if there are any. */
-export async function queuePassMessage(tx: Tx, passId: string, msg: Rendered, sms: string) {
-  await tx.$queryRaw`SELECT queue_pass_message(${passId}::uuid, ${body(msg)}, ${sms}) AS n`;
+/**
+ * Queues the visitor's link to the email address and phone number stored on the pass, if there are any. The database
+ * writes the text itself, from the pass, and checks that the link is this pass's own.
+ */
+export async function queuePassMessage(tx: Tx, passId: string, link: string): Promise<void> {
+  await tx.$queryRaw`SELECT queue_pass_message(${passId}::uuid, ${link}) AS n`;
 }
 
 export interface Transport {

@@ -1,7 +1,8 @@
 /**
  * Creates a platform admin and prints the link where they choose a password. It works once and for 24 hours.
  * Usage: npm run admin:create -- <email> <name>. Runs with the migration role, never the web app's, so a web bug
- * cannot create one. No password is ever typed here: a command line ends up in the shell history.
+ * cannot create one. Running it again for somebody who never used the link gives a new link and ends the old one; any
+ * other existing account is refused. No password is ever typed here: a command line ends up in the shell history.
  */
 import { hashToken, newToken } from '@gatebay/shared';
 import { z } from 'zod';

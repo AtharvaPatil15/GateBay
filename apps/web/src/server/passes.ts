@@ -1,4 +1,4 @@
-import { AppError, passMessage } from '@gatebay/shared';
+import { AppError } from '@gatebay/shared';
 import { dbErrorCode, queuePassMessage, type Db, type Limit, type LimitUse } from '@gatebay/db';
 import {
   conflict,
@@ -12,7 +12,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
-import { dateTimeText, rangeText, zonedInstant } from '../lib/time';
+import { zonedInstant } from '../lib/time';
 
 const uuid = z.string().uuid();
 
@@ -160,8 +160,11 @@ export class PassService {
       if (r.out_status === 'code_taken') continue;
       if (r.out_status === 'invalid') throw invalid('invalid_pass');
       if (r.out_status === 'company_unavailable') throw invalid('company_unavailable');
+      if (r.out_status === 'too_many') throw new AppError('too_many_passes', 429);
       const link = `${this.appUrl.replace(/\/$/, '')}/p/${token}`;
-      await this.deliver(auth, companyId, r.out_id!, p, link, from);
+      // The visitor gets the link by email or SMS if the admin gave one. Queued like any other message; fakes only.
+      if (p.email || p.phone)
+        await this.db.withContext(toTenant(auth), (tx) => queuePassMessage(tx, r.out_id!, link));
       return { existing: false, id: r.out_id!, link, code };
     }
     throw conflict('code_unavailable');
@@ -189,47 +192,6 @@ export class PassService {
       }),
     );
     return rows[0] ? this.view(rows[0]) : null;
-  }
-
-  /** The visitor gets the link by email or SMS if the admin gave one. Queued like any other message; fakes only. */
-  private async deliver(
-    auth: AuthContext,
-    companyId: string,
-    passId: string,
-    p: {
-      visitorName: string;
-      email?: string | undefined;
-      phone?: string | undefined;
-      validTo: Date;
-    },
-    link: string,
-    from: Date,
-  ): Promise<void> {
-    if (!p.email && !p.phone) return;
-    await this.db.withContext(toTenant(auth), async (tx) => {
-      const [company, building] = await Promise.all([
-        tx.company.findFirst({
-          where: { id: companyId },
-          select: { name: true },
-        }),
-        tx.building.findFirst({ select: { name: true, timezone: true } }),
-      ]);
-      const zone = building?.timezone ?? 'Asia/Kolkata';
-      const msg = passMessage({
-        visitor: p.visitorName.split(' ')[0]!,
-        company: company?.name ?? 'The company',
-        building: building?.name ?? '',
-        link,
-        validFrom: `${dateTimeText(from, zone)} (${zone})`,
-        validTo: `${dateTimeText(p.validTo, zone)} (${zone})`,
-      });
-      await queuePassMessage(
-        tx,
-        passId,
-        msg,
-        `${msg.subject}, ${rangeText(from, p.validTo, zone)}. ${link}`,
-      );
-    });
   }
 
   private readonly select = {
@@ -397,7 +359,16 @@ export class PassService {
     if (entry.token) {
       if (entry.token.length < 20 || entry.token.length > 100) return hit(null);
       const r = await this.db.anonymous.resolvePassToken(hashToken(entry.token));
-      return hit(r && r.buildingId === auth.buildingId ? r.passId : null);
+      if (!r || r.buildingId !== auth.buildingId) return hit(null);
+      // A used or cancelled pass is not found, the same as by its code. Without this the guard would be told that the
+      // vehicle is unknown, and not what is wrong with the pass.
+      const active = await this.db.withContext(toTenant(auth), (tx) =>
+        tx.visitor_pass.findFirst({
+          where: { id: r.passId, status: 'ACTIVE' },
+          select: { id: true },
+        }),
+      );
+      return hit(active?.id ?? null);
     }
     const code = (entry.code ?? '').replace(/\s/g, '');
     if (!/^\d{6}$/.test(code)) return hit(null);
