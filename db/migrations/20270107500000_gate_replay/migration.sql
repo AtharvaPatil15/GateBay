@@ -1,5 +1,5 @@
 -- Offline events that arrive late, twice, or from a phone with a wrong clock (bug hunt of 2026-12-27), and four smaller
--- fixes. Every function below keeps its owner (app_definer) and its grants: CREATE OR REPLACE does not touch them.
+-- fixes. A replaced function keeps its owner (app_definer) and its grants; one that is new says them.
 
 -- A replayed event whose time was in the future. It is kept, with the time it arrived.
 ALTER TABLE gate_sync_issue DROP CONSTRAINT gate_sync_issue_kind_check;
@@ -42,6 +42,11 @@ DECLARE
   v_replay boolean := coalesce(p_offline, false);
   v_at timestamptz := p_occurred_at;
   v_reason text := p_reason;
+  -- When the claim is judged: now, or for a replay the time it happened. A phone cannot choose freely: the time is never
+  -- later than now nor older than 72 hours, and an approval or pass must have existed by then (5 minutes of slack for a
+  -- clock that is a little off) and must not have been revoked since.
+  v_when timestamptz := now();
+  v_slack interval := '5 minutes';
   v_clock boolean := false;
   v_late boolean := false;
   v_unpaired boolean := false;
@@ -113,6 +118,7 @@ BEGIN
     -- Nothing happened later than now. The clock is read under the lock, so events that are trimmed keep their order.
     v_clock := p_occurred_at > now() + interval '5 minutes';
     v_at := least(p_occurred_at, clock_timestamp());
+    v_when := v_at;
     SELECT e.direction, e.company_id, e.company_counted INTO v_prev, v_prev_company, v_prev_counted FROM gate_event e
      WHERE e.building_id = app_building() AND e.plate_norm = p_plate AND e.result IN ('ALLOWED', 'ALLOWED_FLAGGED', 'AUTO_CLOSED')
        AND (e.occurred_at, e.direction, e.client_event_id) < (v_at, p_direction, p_client_event)
@@ -188,13 +194,14 @@ BEGIN
   ELSIF p_basis_kind = 'REQUEST' THEN
     SELECT * INTO r_req FROM access_request
      WHERE id = p_basis_id AND building_id = app_building() AND plate_norm = p_plate AND status = 'APPROVED'
-       AND consumed_at IS NULL AND admit_until > now() FOR UPDATE;
+       AND consumed_at IS NULL AND admit_until > v_when AND (NOT v_replay OR decided_at <= v_when + v_slack) FOR UPDATE;
     IF NOT FOUND OR p_reason <> 'APPROVED_REQUEST' THEN v_ok := false; v_why := 'rejected_basis';
     ELSE v_request := r_req.id; v_company := r_req.company_id; v_flagged := v_flagged OR v_full; END IF;
   ELSIF p_basis_kind = 'PASS' THEN
     SELECT p.* INTO r_pass FROM visitor_pass p JOIN company c ON c.id = p.company_id AND c.building_id = p.building_id
-     WHERE p.id = p_basis_id AND p.building_id = app_building() AND p.status = 'ACTIVE' AND c.status = 'ACTIVE'
-       AND p.valid_from <= now() AND now() < p.valid_to AND p.entries_used < p.max_entries
+     WHERE p.id = p_basis_id AND p.building_id = app_building() AND c.status = 'ACTIVE'
+       AND (p.status = 'ACTIVE' OR (v_replay AND p.status = 'EXPIRED')) AND (NOT v_replay OR p.created_at <= v_when + v_slack)
+       AND p.valid_from <= v_when AND v_when < p.valid_to AND p.entries_used < p.max_entries
        AND (p.plate_norm IS NULL OR p.plate_norm = p_plate) FOR UPDATE OF p;
     IF NOT FOUND OR p_reason <> 'PASS_VALID' THEN v_ok := false; v_why := 'rejected_basis';
     ELSE v_pass := r_pass.id; v_company := r_pass.company_id; v_flagged := v_flagged OR v_full; END IF;
@@ -203,7 +210,7 @@ BEGIN
       FROM vehicle v JOIN company c ON c.id = v.company_id AND c.building_id = v.building_id
       JOIN company_occupancy co ON co.company_id = c.id
      WHERE v.id = p_basis_id AND v.building_id = app_building() AND v.plate_norm = p_plate AND v.active
-       AND c.status = 'ACTIVE' AND (v.valid_until IS NULL OR v.valid_until >= (now() AT TIME ZONE b.timezone)::date)
+       AND c.status = 'ACTIVE' AND (v.valid_until IS NULL OR v.valid_until >= (v_when AT TIME ZONE b.timezone)::date)
        FOR UPDATE OF co;
     IF NOT FOUND OR p_reason NOT IN ('REG_ACTIVE_OK', 'REG_OVER_LIMIT_WARN') THEN v_ok := false; v_why := 'rejected_basis';
     ELSE
@@ -234,7 +241,7 @@ BEGIN
     -- decision engine: whose car it is, and why the gate would have asked. The manager is told unless it may enter.
     v_pass := NULL; v_request := NULL; v_vehicle := NULL; v_company := NULL; v_counted := false;
     SELECT v.id, v.company_id, v.active AND c.status = 'ACTIVE' AS active,
-           coalesce(v.valid_until < (now() AT TIME ZONE b.timezone)::date, false) AS expired,
+           coalesce(v.valid_until < (v_when AT TIME ZONE b.timezone)::date, false) AS expired,
            NOT v_late AND co.inside_count >= c.bay_limit AS over
       INTO r_reg
       FROM vehicle v JOIN company c ON c.id = v.company_id AND c.building_id = v.building_id
@@ -301,8 +308,10 @@ EXCEPTION WHEN unique_violation THEN
   out_status := 'rejected_conflict'; out_event_id := NULL; out_flagged := NULL; RETURN NEXT;
 END $$;
 
--- 2. Two companies approved the same plate: using the newer approval hid the older one.
-CREATE OR REPLACE FUNCTION gate_facts(p_plate text, p_request uuid, p_pass uuid, p_lock boolean)
+-- 2. Two companies approved the same plate: using the newer approval hid the older one. And a replay is judged at the time
+-- it happened (p_at), with the same bounds as in gate_commit, which has the last word. Without p_at nothing changes.
+DROP FUNCTION gate_facts(text, uuid, uuid, boolean);
+CREATE FUNCTION gate_facts(p_plate text, p_request uuid, p_pass uuid, p_lock boolean, p_at timestamptz DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -312,6 +321,7 @@ DECLARE
   v_vehicle jsonb;
   v_request jsonb;
   v_pass jsonb;
+  v_when timestamptz := least(coalesce(p_at, now()), now());
 BEGIN
   IF app_role() NOT IN ('guard', 'building_manager') OR app_building() IS NULL THEN
     RAISE EXCEPTION 'forbidden' USING ERRCODE = 'insufficient_privilege';
@@ -355,12 +365,15 @@ BEGIN
    WHERE r.building_id = app_building()
      AND ((p_request IS NOT NULL AND r.id = p_request)
           OR (p_request IS NULL AND r.plate_norm = p_plate AND r.status = 'APPROVED'
-              AND r.consumed_at IS NULL AND r.admit_until > now()))
+              AND r.consumed_at IS NULL AND r.admit_until > v_when
+              AND (p_at IS NULL OR r.decided_at <= v_when + interval '5 minutes')))
    ORDER BY r.decided_at DESC NULLS LAST LIMIT 1;
 
   IF p_pass IS NOT NULL THEN
     SELECT jsonb_build_object(
-             'id', p.id, 'status', p.status, 'validFrom', p.valid_from, 'validTo', p.valid_to,
+             'id', p.id,
+             'status', CASE WHEN p_at IS NOT NULL AND p.status = 'EXPIRED' THEN 'ACTIVE' ELSE p.status END, -- the dates decide
+             'validFrom', p.valid_from, 'validTo', p.valid_to,
              'entriesUsed', p.entries_used, 'maxEntries', p.max_entries,
              'companyActive', c.status = 'ACTIVE', 'plate', p.plate_norm)
       INTO v_pass
@@ -369,8 +382,8 @@ BEGIN
   END IF;
 
   RETURN jsonb_build_object(
-    'now', now(),
-    'today', ((now() AT TIME ZONE b.timezone)::date)::text,
+    'now', v_when,
+    'today', ((v_when AT TIME ZONE b.timezone)::date)::text,
     'plate', p_plate,
     'settings', jsonb_build_object('totalBays', b.total_bays, 'quotaMode', b.quota_mode, 'unknownPolicy', b.unknown_policy),
     'buildingInside', v_inside,
@@ -381,5 +394,8 @@ BEGIN
     'vehicle', v_vehicle
   );
 END $$;
+ALTER FUNCTION gate_facts(text, uuid, uuid, boolean, timestamptz) OWNER TO app_definer;
+REVOKE ALL ON FUNCTION gate_facts(text, uuid, uuid, boolean, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION gate_facts(text, uuid, uuid, boolean, timestamptz) TO app_rw;
 
 REVOKE CREATE ON SCHEMA public FROM app_definer;

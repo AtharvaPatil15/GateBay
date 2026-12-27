@@ -85,8 +85,8 @@ async function addVehicle(c: pg.PoolClient, plate: string, company: string = ID.
 async function addPass(c: pg.PoolClient, entries: number, plate: string | null = null) {
   const code = randomUUID();
   const { rows } = await c.query(
-    `INSERT INTO visitor_pass (building_id, company_id, visitor_name, code_hmac, token_hash, valid_from, valid_to, max_entries, plate_norm)
-     VALUES ($1,$2,'Asha',$3,$3, now() - interval '20 hours', now() + interval '5 hours', $4, $5) RETURNING id`,
+    `INSERT INTO visitor_pass (building_id, company_id, visitor_name, code_hmac, token_hash, created_at, valid_from, valid_to, max_entries, plate_norm)
+     VALUES ($1,$2,'Asha',$3,$3, now() - interval '21 hours', now() - interval '21 hours', now() + interval '5 hours', $4, $5) RETURNING id`,
     [ID.buildingA, ID.companyA1, code, entries, plate],
   );
   return rows[0].id as string;
@@ -322,7 +322,7 @@ describe('what a late entry uses up', () => {
       const plate = 'MH12RP0020';
       const { rows } = await c.query(
         `INSERT INTO access_request (building_id, company_id, plate_norm, status, deadline_at, hard_deadline_at, admit_until, decided_at)
-         VALUES ($1,$2,$3,'APPROVED', now() + interval '1 hour', now() + interval '2 hours', now() + interval '3 hours', now()) RETURNING id`,
+         VALUES ($1,$2,$3,'APPROVED', now() + interval '1 hour', now() + interval '2 hours', now() + interval '3 hours', now() - interval '1 hour') RETURNING id`,
         [ID.buildingA, ID.companyA1, plate],
       );
       const id = rows[0].id as string;

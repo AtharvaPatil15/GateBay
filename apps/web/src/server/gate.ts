@@ -235,7 +235,8 @@ export class GateService {
           );
           return { clientEventId: e.clientEventId, status: r.status, flagged: r.flagged };
         }
-        const facts = await this.facts(tx, p.plate, e, true);
+        // A replay is judged at the time it happened: an approval that has run out since was good then.
+        const facts = await this.facts(tx, p.plate, e, true, offline ? occurredAt : null);
         // A retry of an entry that already went through is a duplicate, not "already inside". Looked up under the lock,
         // so two copies sent at once see each other.
         const seen = await tx.gate_event.findFirst({
@@ -436,9 +437,10 @@ export class GateService {
     plate: string,
     ref: { requestId?: string | undefined; passId?: string | undefined },
     lock: boolean,
+    at: Date | null = null,
   ) {
     const rows = await tx.$queryRaw<{ f: FactsJson }[]>`
-      SELECT gate_facts(${plate}, ${ref.requestId ?? null}::uuid, ${ref.passId ?? null}::uuid, ${lock}) AS f`;
+      SELECT gate_facts(${plate}, ${ref.requestId ?? null}::uuid, ${ref.passId ?? null}::uuid, ${lock}, ${at}::timestamptz) AS f`;
     const f = toFacts(rows[0]!.f);
     // Passes and requests are named by the caller, so a non-uuid is refused before it reaches the database.
     return f;

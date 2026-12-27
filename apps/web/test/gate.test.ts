@@ -367,6 +367,113 @@ describe('offline entries and exits, as the log keeps them', () => {
   });
 });
 
+describe('an offline entry is judged at the time it happened', () => {
+  const HOUR = 3600_000;
+  const at = (hoursAgo: number) => new Date(Date.now() - hoursAgo * HOUR).toISOString();
+  const kinds = async (p: string) =>
+    (await f.admin.query(`SELECT kind FROM gate_sync_issue WHERE plate_norm = $1`, [p])).rows.map(
+      (r) => r.kind as string,
+    );
+  /** Approved `decided` hours ago, good until `until` hours ago. */
+  const approval = async (p: string, decided: number, until: number, status = 'APPROVED') =>
+    (
+      await f.admin.query(
+        `INSERT INTO access_request (building_id, company_id, plate_norm, status, created_at, deadline_at, hard_deadline_at, admit_until, decided_at)
+         VALUES ($1,$2,$3,$6, now() - make_interval(hours => $4), now(), now() + interval '1 hour', now() - make_interval(hours => $5), now() - make_interval(hours => $4))
+         RETURNING id`,
+        [ID.buildingA, ID.companyA1, p, decided, until, status],
+      )
+    ).rows[0].id as string;
+  const pass = async (from: number, to: number, status = 'EXPIRED') =>
+    (
+      await f.admin.query(
+        `INSERT INTO visitor_pass (building_id, company_id, visitor_name, code_hmac, token_hash, created_at, valid_from, valid_to, status)
+         VALUES ($1,$2,'Asha',$3,$3, now() - make_interval(hours => $4), now() - make_interval(hours => $4), now() - make_interval(hours => $5), $6)
+         RETURNING id`,
+        [ID.buildingA, ID.companyA1, randomUUID(), from, to, status],
+      )
+    ).rows[0].id as string;
+  const enter = async (p: string, hoursAgo: number, extra = {}) =>
+    (await gate.batch(guard, [ev(p, 'IN', { occurredAt: at(hoursAgo), ...extra })]))[0]!;
+
+  it('an approval that has run out since: named or found by the plate', async () => {
+    for (const named of [true, false]) {
+      const p = plate();
+      const requestId = await approval(p, 6, 2);
+      const r = await enter(p, 4, named ? { requestId } : {});
+      expect(r).toMatchObject({ status: 'accepted', flagged: false, reason: 'APPROVED_REQUEST' });
+      expect(await kinds(p)).toEqual([]);
+      const used = await f.admin.query(
+        `SELECT consumed_at IS NOT NULL AS used FROM access_request WHERE id = $1`,
+        [requestId],
+      );
+      expect(used.rows).toEqual([{ used: true }]);
+    }
+  });
+
+  it('a pass that has ended since', async () => {
+    const p = plate();
+    const passId = await pass(6, 2);
+    const r = await enter(p, 4, { passId });
+    expect(r).toMatchObject({ status: 'accepted', flagged: false, reason: 'PASS_VALID' });
+    expect(await kinds(p)).toEqual([]);
+  });
+
+  it('a registration that ended since', async () => {
+    const p = plate();
+    await register(p);
+    await f.admin.query(
+      `UPDATE vehicle SET valid_until = (now() AT TIME ZONE 'Asia/Kolkata')::date - 1 WHERE plate_norm = $1`,
+      [p],
+    );
+    expect(await enter(p, 30)).toMatchObject({ status: 'accepted', reason: 'REG_ACTIVE_OK' });
+    expect(await kinds(p)).toEqual([]);
+  });
+
+  it.each([
+    ['after the approval ran out', () => ({ decided: 6, until: 4, entered: 2 })],
+    ['before anybody approved it', () => ({ decided: 2, until: -2, entered: 4 })],
+  ])('%s it is still listed', async (_, make) => {
+    const { decided, until, entered } = make();
+    const p = plate();
+    const requestId = await approval(p, decided, until);
+    expect((await enter(p, entered, { requestId })).status).toBe('accepted_flagged');
+    expect(await kinds(p)).toEqual(['OFFLINE_OVERRIDE']);
+  });
+
+  it('a revoked approval or pass is listed, whatever time the phone gives', async () => {
+    const [a, b] = [plate(), plate()];
+    const requestId = await approval(a, 6, 2, 'REVOKED');
+    expect((await enter(a, 4, { requestId })).status).toBe('accepted_flagged');
+    const passId = await pass(6, 2, 'REVOKED');
+    expect((await enter(b, 4, { passId })).status).toBe('accepted_flagged');
+    expect([await kinds(a), await kinds(b)]).toEqual([['OFFLINE_OVERRIDE'], ['OFFLINE_OVERRIDE']]);
+  });
+
+  it('a pass from before it existed is listed, and a time in the future counts as now', async () => {
+    const [a, b] = [plate(), plate()];
+    // The window starts in the past, but the pass was only made an hour ago.
+    const passId = await pass(6, -2, 'ACTIVE');
+    await f.admin.query(
+      `UPDATE visitor_pass SET created_at = now() - interval '1 hour' WHERE id = $1`,
+      [passId],
+    );
+    expect((await enter(a, 4, { passId })).status).toBe('accepted_flagged');
+    expect(await kinds(a)).toEqual(['OFFLINE_OVERRIDE']);
+    const later = await pass(-1, -5, 'ACTIVE'); // starts in an hour
+    expect((await enter(b, -2, { passId: later })).status).toBe('accepted_flagged');
+    expect((await kinds(b)).sort()).toEqual(['CLOCK_WRONG', 'OFFLINE_OVERRIDE']);
+  });
+
+  it('online, the same expired approval still admits nobody', async () => {
+    const p = plate();
+    const requestId = await approval(p, 6, 2);
+    expect((await gate.record(guard, ev(p, 'IN', { requestId, occurredAt: at(4) }))).status).toBe(
+      'ask',
+    );
+  });
+});
+
 describe('two companies approve the same plate', () => {
   it('using the newer approval leaves the older one usable', async () => {
     const p = plate();
