@@ -182,10 +182,66 @@ describe('everyone else gets nothing', () => {
       await inContext(pool, pa, async (c) =>
         expect(await tryStmt(c, sql, [sha('o1')])).toBe('denied'),
       );
-    await inContext(migrate, {}, async (c) => {
-      expect((await c.query(sql, [sha('o2')])).rows[0].id).not.toBeNull();
-      expect((await c.query(sql, [sha('o3')])).rows[0].id).toBeNull(); // the address is taken now
-    });
+    await inContext(migrate, {}, async (c) =>
+      expect((await c.query(sql, [sha('o2')])).rows[0].id).not.toBeNull(),
+    );
+  });
+
+  it('a platform admin who never used the link gets a new one, and nobody else becomes one', async () => {
+    const make = async (email: string, token: string) =>
+      (
+        await migrate.query(`SELECT platform_admin_create($1,'Ops Two',$2,${inFuture}) AS id`, [
+          email,
+          sha(token),
+        ])
+      ).rows[0].id as string | null;
+    const use = async (token: string) =>
+      (await app.query(`SELECT accept_invitation($1,'new-hash') AS id`, [sha(token)])).rows[0]
+        .id as string | null;
+    try {
+      const id = await make('ops@example.com', 'a1');
+      await admin.query(
+        `UPDATE auth_token SET expires_at = now() - interval '1 hour' WHERE user_id = $1`,
+        [id],
+      );
+      expect(await make('Ops@Example.com', 'a2')).toBe(id);
+      expect(await make('ops@example.com', 'a3')).toBe(id);
+      expect(await use('a1')).toBeNull();
+      expect(await use('a2')).toBeNull();
+      expect(await use('a3')).toBe(id);
+      // in use now: running the command again must not hand out a way in, disabled or not
+      expect(await make('ops@example.com', 'a4')).toBeNull();
+      await admin.query(`UPDATE "user" SET status = 'DISABLED' WHERE id = $1`, [id]);
+      expect(await make('ops@example.com', 'a5')).toBeNull();
+      const { rows } = await admin.query(
+        `SELECT action FROM audit_log WHERE subject_id = $1 AND actor_kind = 'SYSTEM' ORDER BY id`,
+        [id],
+      );
+      expect(rows.map((r) => r.action)).toEqual([
+        'platform.admin_created',
+        'platform.admin_link_renewed',
+        'platform.admin_link_renewed',
+      ]);
+
+      // invited for something else, or for that as well: refused, and left as it was
+      for (const roles of [['guard'], ['platform_admin', 'guard'], []]) {
+        await admin.query(`DELETE FROM "user" WHERE email = 'inv@example.com'`);
+        const u = await admin.query(
+          `INSERT INTO "user" (email, display_name, status) VALUES ('inv@example.com','Inv','INVITED') RETURNING id`,
+        );
+        for (const role of roles)
+          await admin.query(
+            `INSERT INTO membership (user_id, building_id, role) VALUES ($1,$2,$3::membership_role)`,
+            [u.rows[0].id, role === 'guard' ? ID.buildingA : null, role],
+          );
+        expect(
+          await make('inv@example.com', `i-${roles.length}-${roles[0]}`),
+          roles.join(),
+        ).toBeNull();
+      }
+    } finally {
+      await admin.query(`DELETE FROM "user" WHERE email IN ('ops@example.com', 'inv@example.com')`);
+    }
   });
 });
 

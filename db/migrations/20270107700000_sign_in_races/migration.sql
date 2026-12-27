@@ -259,3 +259,30 @@ ALTER FUNCTION queue_pass_message(uuid, text) OWNER TO app_definer;
 REVOKE CREATE ON SCHEMA public FROM app_definer;
 REVOKE ALL ON FUNCTION queue_pass_message(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION queue_pass_message(uuid, text) TO app_rw;
+
+-- 4. The link of a new platform admin is shown once and lasts a day. When it was lost, or ran out, the address was taken
+-- for good: running the command again only said so. Now somebody who never used the link gets a new one and the old one
+-- ends, as for a building manager. Every other existing account is still refused.
+CREATE OR REPLACE FUNCTION platform_admin_create(p_email text, p_display_name text, p_token_hash text, p_expires_at timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_user uuid := gen_random_uuid(); v_new boolean;
+BEGIN
+  INSERT INTO "user" (id, email, display_name, status) VALUES (v_user, lower(p_email), p_display_name, 'INVITED')
+    ON CONFLICT (email) DO NOTHING;
+  v_new := FOUND;
+  IF v_new THEN
+    INSERT INTO membership (user_id, role) VALUES (v_user, 'platform_admin');
+  ELSE
+    SELECT u.id INTO v_user FROM "user" u
+     WHERE u.email = lower(p_email) AND u.status = 'INVITED' AND u.sandbox_id IS NULL
+       AND (SELECT count(*) = 1 AND bool_and(m.role = 'platform_admin') FROM membership m WHERE m.user_id = u.id)
+       FOR UPDATE OF u;
+    IF v_user IS NULL THEN RETURN NULL; END IF;
+    UPDATE "user" SET display_name = p_display_name WHERE id = v_user;
+    UPDATE auth_token SET used_at = now() WHERE user_id = v_user AND used_at IS NULL;
+  END IF;
+  INSERT INTO auth_token (kind, token_hash, user_id, expires_at) VALUES ('INVITATION', p_token_hash, v_user, p_expires_at);
+  INSERT INTO audit_log (actor_kind, action, subject_type, subject_id)
+  VALUES ('SYSTEM', CASE WHEN v_new THEN 'platform.admin_created' ELSE 'platform.admin_link_renewed' END, 'user', v_user);
+  RETURN v_user;
+END $$;
