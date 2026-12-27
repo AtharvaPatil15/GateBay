@@ -77,6 +77,13 @@ describe('the offline result (AC-OFF-6, AC-OFF-7, AC-OFF-8)', () => {
     expect(resultHeadline(insideNow, false)).toBe('alreadyInside');
   });
 
+  it('is never green for a car already inside, and stays red for a refused one', () => {
+    const allow = { ...insideNow, outcome: 'ALLOW' as const };
+    expect(resultTone(allow, false)).toBe('flag');
+    expect(resultTone(insideNow, true)).toBe('flag');
+    expect(resultTone({ ...insideNow, outcome: 'DENY' }, false)).toBe('deny');
+  });
+
   it('has its own text in all three languages', () => {
     const keys: Key[] = [
       'offlineBanner',

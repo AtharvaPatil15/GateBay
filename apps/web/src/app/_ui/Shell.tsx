@@ -4,6 +4,7 @@ import type { AuthContext } from '../../server/auth/types';
 import { services } from '../../server/container';
 import { logoutAction } from '../actions';
 import { DemoBar } from '../demo/DemoBar';
+import { BLOCKLIST_ICON } from './icons';
 import { LiveRefresh } from './LiveRefresh';
 import { MenuButton, RailToggle, TableLabels } from './RailToggle';
 
@@ -21,12 +22,7 @@ const ICONS = {
       <path d="M3 3h10M3 6.5h10M3 10h10M3 13.5h6" />
     </>
   ),
-  blocklist: (
-    <>
-      <circle cx="8" cy="8" r="5.5" />
-      <path d="M4.2 11.8l7.6-7.6" />
-    </>
-  ),
+  blocklist: BLOCKLIST_ICON,
   settings: (
     <>
       <path d="M3 4.5h10M3 8h10M3 11.5h10" />

@@ -1328,6 +1328,22 @@ details.add .body {
   line-height: 36px;
   font-weight: 500;
 }
+.gresult .gh:has(svg) {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.gresult .gh svg.i {
+  width: 24px;
+  height: 24px;
+  margin-top: 6px; /* centred on the first line */
+}
+.gresult.deny .gh {
+  margin: -16px -16px 0;
+  padding: 10px 16px;
+  background: var(--deny);
+  color: #fff;
+}
 .gresult .gp {
   font-size: 28px;
   line-height: 36px;
