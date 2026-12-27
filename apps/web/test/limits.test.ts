@@ -316,6 +316,107 @@ describe('an invited person', () => {
   });
 });
 
+describe('one address cannot work through a list of emails', () => {
+  const rows = async () =>
+    (await f.admin.query<{ n: number }>('SELECT count(*)::int AS n FROM rate_limit')).rows[0]!.n;
+  /** Counts how often a link is really made. */
+  const counting = () => {
+    const db = f.freshDb();
+    let asked = 0;
+    const seen: Db = {
+      ...db,
+      anonymous: {
+        ...db.anonymous,
+        createPasswordReset: (...a) => {
+          asked++;
+          return db.anonymous.createPasswordReset(...a);
+        },
+      },
+    };
+    return {
+      a: new AuthService({ db: seen, config: f.config, mailer: f.mailer }),
+      asked: () => asked,
+    };
+  };
+
+  it('resets: 30 for each address, also in parallel, and the table stops growing', async () => {
+    const { a, asked } = counting();
+    const before = await rows();
+    const ask = (i: number, ip: string) => a.requestPasswordReset(`x${i}@example.com`, ip);
+    await Promise.all(Array.from({ length: 200 }, (_, i) => ask(i, HOME)));
+    expect(asked()).toBe(30);
+    // three counters for each of the thirty (one of them gone a second later), and one for the address
+    expect((await rows()) - before).toBe(91);
+    // the answer is the same as before the limit, for somebody with an account too, but no message goes out
+    const sent = f.mailer.outbox.length;
+    await expect(a.requestPasswordReset(OWNER, HOME)).resolves.toBeUndefined();
+    expect(f.mailer.outbox.length).toBe(sent);
+    // somebody else is not held up, and a refused request did not use up the owner's own count
+    await a.requestPasswordReset(OWNER, '198.51.100.4');
+    expect(f.mailer.outbox.length).toBe(sent + 1);
+  });
+
+  it('resets: an IPv6 network is one address, and without an address there is a shared ceiling', async () => {
+    const v6 = counting();
+    for (let i = 0; i < 35; i++)
+      await v6.a.requestPasswordReset(`x${i}@example.com`, `2001:db8:1:1::${i + 1}`);
+    expect(v6.asked()).toBe(30);
+    const none = counting();
+    await Promise.all(
+      Array.from({ length: 320 }, (_, i) => none.a.requestPasswordReset(`y${i}@example.com`)),
+    );
+    expect(none.asked()).toBe(300);
+  });
+
+  it('sign-in: the table stops growing with the thirtieth email', async () => {
+    const before = await rows();
+    const out = await Promise.all(
+      Array.from({ length: 60 }, (_, i) => wrong(HOME, `nobody${i}@example.com`)),
+    );
+    expect(out.filter((c) => c === 'invalid_credentials')).toHaveLength(30);
+    expect((await rows()) - before).toBe(91);
+  });
+
+  it('demo: solved challenges count for each address before they are remembered', async () => {
+    const demo = new DemoService(f.freshDb(), auth, {
+      ...f.config,
+      DEMO_MODE: 'true',
+      DEMO_PER_BUCKET: 1,
+      DEMO_PER_BUCKET_HOUR: 1,
+    });
+    // One challenge solved once and sent again: only the counting before "used already?" can stop it.
+    const { challenge } = demo.challenge();
+    let nonce = 0;
+    while (
+      createHash('sha256').update(`${challenge}:${nonce}`).digest().readUInt32BE(0) >>>
+      (32 - POW_BITS)
+    )
+      nonce++;
+    const go = (ip: string) => codeOf(demo.start({ challenge, nonce: String(nonce), ip }));
+    const before = await rows();
+    for (let i = 0; i < 30; i++) await go(HOME);
+    expect(await go(HOME)).toBe('demo_limit');
+    expect((await rows()) - before).toBe(2);
+    expect(await go('198.51.100.201')).toBe('demo_check_failed');
+  });
+
+  it('a link that is not valid costs no password hashing', async () => {
+    const db = f.freshDb();
+    const reached = vi.fn(() => Promise.resolve(null));
+    const a = new AuthService({
+      db: {
+        ...db,
+        anonymous: { ...db.anonymous, resetPassword: reached, acceptInvitation: reached },
+      },
+      config: f.config,
+      mailer: f.mailer,
+    });
+    expect(await codeOf(a.resetPassword('x'.repeat(43), NEW_PASSWORD))).toBe('link_invalid');
+    expect(await codeOf(a.acceptInvitation('x'.repeat(43), NEW_PASSWORD))).toBe('link_invalid');
+    expect(reached).not.toHaveBeenCalled(); // hashing comes right before it
+  });
+});
+
 describe('IPv6 addresses count by /64', () => {
   const NET = '2001:db8:1:1:';
   const inNet = (i: number) => `${NET}:${(i + 1).toString(16)}`;

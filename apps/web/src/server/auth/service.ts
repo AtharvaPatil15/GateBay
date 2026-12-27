@@ -57,6 +57,8 @@ const BY_DEVICE: Limit = { name: 'login-device', max: 5, seconds: QUARTER }; // 
 const CODES: Limit = { name: 'codes', max: 5, seconds: QUARTER }; // one-time codes sent, per email
 const CODES_DEVICE: Limit = { name: 'codes-device', max: 5, seconds: QUARTER }; // the same, for a known device
 const RESETS: Limit = { name: 'reset', max: 5, seconds: QUARTER }; // per email and client
+const RESETS_BY_IP: Limit = { name: 'reset-ip', max: 30, seconds: QUARTER }; // per client, whatever the emails
+const RESETS_UNTRUSTED: Limit = { name: 'reset-untrusted', max: 300, seconds: QUARTER }; // as BY_UNTRUSTED
 const UNKNOWN: Limit = { name: 'unknown', max: 1, seconds: 1 }; // stops nobody: see requestPasswordReset
 const RESETS_BY_EMAIL: Limit = { name: 'reset-email', max: 10, seconds: QUARTER }; // per email alone
 
@@ -82,6 +84,9 @@ export interface AuthDeps {
   mailer: Mailer;
   now?: () => Date;
 }
+
+const linkInvalid = () =>
+  new AppError('link_invalid', 400, 'This link has expired or was already used');
 
 const PRIVILEGED = new Set(['platform_admin', 'building_manager', 'company_admin']);
 const RANK: Record<string, number> = {
@@ -566,25 +571,24 @@ export class AuthService {
     const email = await this.checkNewPassword(token, 'INVITATION', password);
     const passwordHash = await hashPassword(password);
     const ok = await this.d.db.anonymous.acceptInvitation(hashToken(token), passwordHash);
-    if (!ok || !email)
-      throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    if (!ok) throw linkInvalid();
     return this.known.add(client.knownDevice, email, passwordHash, this.now());
   }
 
   /**
-   * The password rules, with the email of the account the link belongs to. For a link that is not valid the email rule
-   * is simply not checked: the caller goes on and gets the same "link_invalid" as before, whatever the password is.
-   * Returns that email.
+   * The password rules, with the email of the account the link belongs to. Returns that email. A link that is not valid
+   * ends here, before the slow hashing: nobody needs a link to call this, so it must cost little.
    */
   private async checkNewPassword(
     token: string,
     kind: 'INVITATION' | 'PASSWORD_RESET',
     password: string,
-  ): Promise<string | null> {
+  ): Promise<string> {
     const account = await this.d.db.anonymous.authTokenAccount(hashToken(token), kind);
     const check = checkPassword(password, account?.email ?? '');
     if (!check.ok) throw invalid(`password_${check.reason}`);
-    return account?.email ?? null;
+    if (!account) throw linkInvalid();
+    return account.email;
   }
 
   /**
@@ -597,6 +601,7 @@ export class AuthService {
     const allowed = await this.d.db.limits.take(
       [RESETS, `${parsed.data}|${ip ? limitAddress(ip) : ''}`],
       [RESETS_BY_EMAIL, parsed.data],
+      ip ? [RESETS_BY_IP, limitAddress(ip)] : [RESETS_UNTRUSTED, '*'],
     );
     if (!allowed) return;
     const token = newToken();
@@ -639,8 +644,7 @@ export class AuthService {
     const email = await this.checkNewPassword(token, 'PASSWORD_RESET', password);
     const passwordHash = await hashPassword(password);
     const id = await this.d.db.anonymous.resetPassword(hashToken(token), passwordHash);
-    if (!id || !email)
-      throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    if (!id) throw linkInvalid();
     await this.d.db.limits.clear(
       this.emailUse(email, client.ip),
       [BY_EMAIL_ANYWHERE, email],
