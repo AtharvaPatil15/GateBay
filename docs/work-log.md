@@ -117,5 +117,6 @@ An independent review session, a bug hunt and a design review went through the a
 | A password reset also stops a sign-in already under way; reset links are never cancelled by strangers | Found by the review |
 | Platform admin page and set-up command, photo viewer, longer passes, QR scanning | The acceptance list asked for them |
 | Free hosting on Render and Neon | You asked for a free way to host it |
+| Guard screen: offline and shared-phone bugs, several waiting requests, clearer decisions | The guard is who uses it under pressure |
 
 Ideas for what next are in [feature-ideas.md](feature-ideas.md).

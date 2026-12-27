@@ -79,4 +79,4 @@ Oracle's free server (2 Arm processors, 12 GB) runs the full setup from [deploym
 
 ## How this was tested
 
-On a local computer with the free plan's limits (512 MB of memory, a tenth of a processor) and a PostgreSQL 17 whose owner is not a superuser, as on Neon: ready in 6 to 17 seconds, about 280 MB used, and five visitors, three of them at once, completed the story with no step over 4 seconds. The visitor's address header was checked against Render itself: Cloudflare stands in front, and refuses a request that brings its own `CF-Connecting-IP`. The app has not been run on Render or Neon themselves.
+On a local computer with the free plan's limits (512 MB of memory, a tenth of a processor) and a PostgreSQL 17 whose owner is not a superuser, as on Neon: ready in 6 to 17 seconds, about 290 MB used, and five visitors, three of them at once, completed the story with no step over 4 seconds. The visitor's address header was checked against Render itself: Cloudflare stands in front, and refuses a request that brings its own `CF-Connecting-IP`. The app has not been run on Render or Neon themselves.
