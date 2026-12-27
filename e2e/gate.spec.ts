@@ -143,7 +143,7 @@ test('twenty entries, six of them offline', async ({ page, context }) => {
       await out.first().click();
       await page.getByRole('button', { name: 'Confirm exit' }).click();
       // The row stays a moment to say what happened, then goes.
-      await expect(page.locator('.gleft')).toContainText('Exit recorded');
+      await expect(page.locator('.gleft').last()).toContainText('Exit recorded');
       await expect(out).toHaveCount(n - 1, { timeout: 10_000 });
     }
     const left = (
