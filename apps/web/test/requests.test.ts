@@ -370,20 +370,20 @@ describe('limits and races (known issues 26, 33, 34, 48 to 53)', () => {
   });
 
   it('wrong pass codes are limited to ten in five minutes per person', async () => {
-    const fresh = new PassService(f.db, f.config.APP_SECRET, 'http://localhost:3000');
+    const fresh = new PassService(f.freshDb(), f.config.APP_SECRET, 'http://localhost:3000');
     for (let i = 0; i < 10; i++) expect(await fresh.resolve(guard, { code: '999999' })).toBeNull();
     await rejects(fresh.resolve(guard, { code: '999999' }), 'too_many_checks');
   });
 
   it('new requests are limited to 60 a minute per person', async () => {
-    const fresh = new RequestService(f.db, 'http://localhost:3000');
+    const fresh = new RequestService(f.freshDb(), 'http://localhost:3000');
     const p = plate();
     for (let i = 0; i < 60; i++) await fresh.create(guard, { plate: p, companyId: ID.companyA1 });
     await rejects(fresh.create(guard, { plate: p, companyId: ID.companyA1 }), 'too_many_requests');
   });
 
   it('thirty missed link lookups from one address block that address, and only that address', async () => {
-    const fresh = new RequestService(f.db, 'http://localhost:3000');
+    const fresh = new RequestService(f.freshDb(), 'http://localhost:3000');
     const bad = 'x'.repeat(43);
     for (let i = 0; i < 30; i++) expect(await fresh.linkPage(bad, '203.0.113.7')).toBeNull();
     const r = await fresh.create(guard, { plate: plate(), companyId: ID.companyA1 });

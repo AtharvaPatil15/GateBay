@@ -36,7 +36,7 @@ const g = globalThis as { __gatebay?: Services };
 export function services(): Services {
   if (!g.__gatebay) {
     const config = loadConfig();
-    const db = createDb(config.DATABASE_URL_APP);
+    const db = createDb(config.DATABASE_URL_APP, { limitSecret: config.APP_SECRET });
     const mailer = createMailer(config.NOTIFY_MODE, config.NODE_ENV !== 'production');
     const auth = new AuthService({ db, config, mailer });
     g.__gatebay = {

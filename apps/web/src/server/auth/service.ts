@@ -6,6 +6,8 @@ import {
   revokeDevice,
   setUserStatus,
   type Db,
+  type Limit,
+  type LimitUse,
   type LoginRow,
   type Tx,
 } from '@gatebay/db';
@@ -29,7 +31,8 @@ import {
 import { z } from 'zod';
 import type { Config } from '../config';
 import type { Mailer } from '../mail';
-import { MemoryThrottle, type Throttle } from '../throttle';
+import { limitAddress } from '../network';
+import { KnownDevices, type KnownDeviceCookie } from './known-device';
 import { toTenant, type AuthContext, type Role } from './types';
 
 const SESSION_HOURS = 12;
@@ -41,18 +44,40 @@ const RESET_HOURS = 1;
 
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
 
+// Limits over 15 minutes, counted in the database.
+const QUARTER = 15 * 60;
+const BY_EMAIL: Limit = { name: 'login', max: 5, seconds: QUARTER }; // per email and client, so a stranger cannot lock the owner out
+const BY_EMAIL_ANYWHERE: Limit = { name: 'login-email', max: 50, seconds: QUARTER }; // per email alone, against guessing from many clients
+const BY_IP: Limit = { name: 'login-ip', max: 30, seconds: QUARTER };
+const BY_UNTRUSTED: Limit = { name: 'login-untrusted', max: 600, seconds: QUARTER }; // shared ceiling used only when no client address is available
+const BY_DEVICE: Limit = { name: 'login-device', max: 5, seconds: QUARTER }; // per known device, in place of all of the above
+const CODES: Limit = { name: 'codes', max: 5, seconds: QUARTER }; // one-time codes sent, per email
+const CODES_DEVICE: Limit = { name: 'codes-device', max: 5, seconds: QUARTER }; // the same, for a known device
+const RESETS: Limit = { name: 'reset', max: 5, seconds: QUARTER }; // per email and client
+const UNKNOWN: Limit = { name: 'unknown', max: 1, seconds: 1 }; // stops nobody: see requestPasswordReset
+const RESETS_BY_EMAIL: Limit = { name: 'reset-email', max: 10, seconds: QUARTER }; // per email alone
+
+interface NewSession {
+  step: 'done';
+  token: string;
+  expiresAt: Date;
+  role: Role;
+}
 export type LoginResult =
-  | { step: 'done'; token: string; expiresAt: Date; role: Role }
+  | (NewSession & { knownDevice: KnownDeviceCookie })
+  /** `challengeId` goes back to `verifyCode` as it is. */
   | { step: 'code'; challengeId: string };
+/** What the browser brings along: its address, when one can be trusted, and its known-device cookie. */
+export interface Client {
+  ip?: string;
+  knownDevice?: string;
+}
 
 export interface AuthDeps {
   db: Db;
   config: Config;
   mailer: Mailer;
   now?: () => Date;
-  byEmail?: Throttle;
-  byEmailAnywhere?: Throttle;
-  byIp?: Throttle;
 }
 
 const PRIVILEGED = new Set(['platform_admin', 'building_manager', 'company_admin']);
@@ -66,30 +91,30 @@ const RANK: Record<string, number> = {
 /** Everything about who a person is and whether they may come in. */
 export class AuthService {
   private readonly now: () => Date;
-  private readonly byEmail: Throttle; // per address and client, so a stranger cannot lock the owner out
-  private readonly byEmailAnywhere: Throttle; // cap per address alone, against guessing from many clients
-  private readonly byIp: Throttle;
-  private readonly byUntrusted: Throttle; // shared ceiling used only when no client address is available
-  private readonly challenges = new MemoryThrottle(5);
-  private readonly resets = new MemoryThrottle(5); // per address and client
-  private readonly resetsByEmail = new MemoryThrottle(10); // cap per address alone
+  private readonly known: KnownDevices;
 
   constructor(private readonly d: AuthDeps) {
     this.now = d.now ?? (() => new Date());
-    this.byEmail = d.byEmail ?? new MemoryThrottle(5);
-    this.byEmailAnywhere = d.byEmailAnywhere ?? new MemoryThrottle(50);
-    this.byIp = d.byIp ?? new MemoryThrottle(30);
-    this.byUntrusted = new MemoryThrottle(600);
+    this.known = new KnownDevices(d.config.APP_SECRET);
   }
 
-  private ipT(key: string): Throttle {
-    return key === '*untrusted*' ? this.byUntrusted : this.byIp;
+  /** With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit. */
+  private ipUse(ip: string | undefined): LimitUse {
+    return ip ? [BY_IP, limitAddress(ip)] : [BY_UNTRUSTED, '*'];
+  }
+  /** With no trustworthy address every client shares one count per email, so the limit stays at five there. */
+  private emailUse(email: string, ip: string | undefined): LimitUse {
+    return [BY_EMAIL, `${email}|${ip ? limitAddress(ip) : '*untrusted*'}`];
   }
   private plus(ms: number): Date {
     return new Date(this.now().getTime() + ms);
   }
   private codeHash(challengeId: string, code: string): string {
     return hmac(this.d.config.APP_SECRET, `otp:${challengeId}:${code}`);
+  }
+  /** Marks a code step that was opened from a known device, so `verifyCode` knows it without being told the email. */
+  private challengeMark(challengeId: string): string {
+    return hmac(this.d.config.APP_SECRET, `known-challenge:${challengeId}`);
   }
   csrfFor(sessionId: string): string {
     return hmac(this.d.config.APP_SECRET, `csrf:${sessionId}`);
@@ -100,44 +125,45 @@ export class AuthService {
 
   // ---------------------------------------------------------------- sign in
 
-  async login(input: {
-    email: string;
-    password: string;
-    deviceKey?: string;
-    ip?: string;
-  }): Promise<LoginResult> {
+  async login(
+    input: { email: string; password: string; deviceKey?: string } & Client,
+  ): Promise<LoginResult> {
     const parsed = emailSchema.safeParse(input.email);
     const email = parsed.success ? parsed.data : '';
-    // With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit.
-    const ipKey = input.ip ?? '*untrusted*';
-    // Failures count per email and client. With no trustworthy address every client shares one count per email, so the
-    // limit stays at five there.
-    const emailKey = `${email}|${ipKey}`;
-    if (
-      this.byEmail.blocked(emailKey) ||
-      this.byEmailAnywhere.blocked(email) ||
-      this.ipT(ipKey).blocked(ipKey)
-    )
-      throw new AppError('too_many_attempts', 429);
+    const { limits, anonymous } = this.d.db;
+
+    // A browser this person has used before has a count of its own, so nobody else's wrong passwords can lock it out
+    // (known issue 61). The extra lookup runs only for a mark this server signed for this very email, so it tells a
+    // stranger nothing. A mark from before a password reset, or for a disabled account, counts as no mark.
+    const mark = email ? this.known.find(input.knownDevice, email, this.now()) : null;
+    const owner = mark ? await anonymous.authLookupUser(email) : null;
+    const device =
+      mark &&
+      owner?.passwordHash &&
+      owner.status === 'ACTIVE' &&
+      this.known.passwordTag(mark.id, owner.passwordHash) === mark.passwordTag
+        ? mark.id
+        : null;
 
     // The attempt is counted now, before the slow password check, so parallel guesses cannot all slip under the limit.
     // A success clears the count for this email and client, and gives back one attempt on the two wider counts.
     // The cap per email is not cleared: the owner signing in must not hand an attacker a fresh allowance.
-    this.byEmail.fail(emailKey);
-    this.byEmailAnywhere.fail(email);
-    this.ipT(ipKey).fail(ipKey);
-    const succeeded = (): void => {
-      this.byEmail.clear(emailKey);
-      this.byEmailAnywhere.refund(email);
-      this.ipT(ipKey).refund(ipKey);
+    const own: LimitUse = device ? [BY_DEVICE, device] : this.emailUse(email, input.ip);
+    const wider: LimitUse[] = device ? [] : [[BY_EMAIL_ANYWHERE, email], this.ipUse(input.ip)];
+    if (!(await limits.take(own, ...wider))) throw new AppError('too_many_attempts', 429);
+    const succeeded = async (): Promise<void> => {
+      await limits.clear(own);
+      await limits.refund(...wider);
     };
     const bad = async (): Promise<never> => {
       throw new AppError('invalid_credentials', 401);
     };
 
-    const user = parsed.success ? await this.d.db.anonymous.authLookupUser(email) : null;
+    const user = owner ?? (parsed.success ? await anonymous.authLookupUser(email) : null);
     if (!user || !user.passwordHash || user.status !== 'ACTIVE') {
-      await burnPasswordCheck(input.password); // same cost whether or not the address exists
+      // same cost whether or not the address exists: the password check, and the transaction that records a failure
+      await burnPasswordCheck(input.password);
+      await this.idleWrite();
       return bad();
     }
     if (!(await verifyPassword(user.passwordHash, input.password))) {
@@ -181,8 +207,8 @@ export class AuthService {
     if (needsCode && !deviceId) {
       // Codes are limited per address across challenges (5 guesses each), and this count is not cleared by a
       // correct password, so a stolen password cannot be turned into unlimited code guesses.
-      if (this.challenges.blocked(email)) throw new AppError('too_many_attempts', 429);
-      this.challenges.fail(email);
+      if (!(await limits.take(device ? [CODES_DEVICE, device] : [CODES, email])))
+        throw new AppError('too_many_attempts', 429);
       const challengeId = randomUUID();
       const code = newOtpCode();
       await this.d.db.withContext({ userId: user.id }, (tx) =>
@@ -196,33 +222,39 @@ export class AuthService {
           select: { id: true },
         }),
       );
+      // Waited for, unlike a reset message: only somebody with the right password gets here, and has to know if it failed.
       await this.d.mailer.send({
         to: email,
         subject: 'Your GateBay sign-in code',
         text: `Your sign-in code is ${code}. It works once and expires in ${OTP_MINUTES} minutes.`,
       });
-      succeeded();
-      return { step: 'code', challengeId };
+      await succeeded();
+      return {
+        step: 'code',
+        challengeId: device ? `${challengeId}.${this.challengeMark(challengeId)}` : challengeId,
+      };
     }
-    succeeded();
-    return this.startSession(user, deviceId, deviceBuilding, false);
+    await succeeded();
+    return {
+      ...(await this.startSession(user, deviceId, deviceBuilding, false)),
+      knownDevice: this.known.add(input.knownDevice, email, user.passwordHash, this.now()),
+    };
   }
 
-  async verifyCode(input: {
-    challengeId: string;
-    code: string;
-    ip?: string;
-  }): Promise<LoginResult> {
-    // With no trustworthy address, a high shared ceiling stands in: a backstop against floods, not a per-client limit.
-    const ipKey = input.ip ?? '*untrusted*';
-    if (this.ipT(ipKey).blocked(ipKey)) throw new AppError('too_many_attempts', 429);
-    this.ipT(ipKey).fail(ipKey); // counted before the work, refunded on success
-    const idOk = z.string().uuid().safeParse(input.challengeId).success;
+  async verifyCode(input: { challengeId: string; code: string } & Client): Promise<LoginResult> {
+    const [challengeId = '', mark] = input.challengeId.split('.');
+    // A step opened from a known device is not held up by what others did from the same address. The database allows
+    // five tries per code, and a device gets five codes.
+    const known = mark !== undefined && safeEqual(mark, this.challengeMark(challengeId));
+    const uses = known ? [] : [this.ipUse(input.ip)];
+    // counted before the work, refunded on success
+    if (!(await this.d.db.limits.take(...uses))) throw new AppError('too_many_attempts', 429);
+    const idOk = z.string().uuid().safeParse(challengeId).success;
     const codeOk = /^\d{6}$/.test(input.code);
     if (!idOk || !codeOk) throw new AppError('invalid_code', 401);
     const r = await this.d.db.anonymous.otpAttempt(
-      input.challengeId,
-      this.codeHash(input.challengeId, input.code),
+      challengeId,
+      this.codeHash(challengeId, input.code),
     );
     if (r.outcome !== 'ok' || !r.userId) {
       throw new AppError(
@@ -230,10 +262,15 @@ export class AuthService {
         401,
       );
     }
-    const user = await this.d.db.anonymous.authLookupUser(await this.emailOfId(r.userId));
-    if (!user || user.status !== 'ACTIVE') throw new AppError('invalid_code', 401);
-    this.ipT(ipKey).refund(ipKey);
-    return this.startSession(user, null, null, true);
+    const email = await this.emailOfId(r.userId);
+    const user = await this.d.db.anonymous.authLookupUser(email);
+    if (!user || !user.passwordHash || user.status !== 'ACTIVE')
+      throw new AppError('invalid_code', 401);
+    await this.d.db.limits.refund(...uses);
+    return {
+      ...(await this.startSession(user, null, null, true)),
+      knownDevice: this.known.add(input.knownDevice, email, user.passwordHash, this.now()),
+    };
   }
 
   private async startSession(
@@ -241,7 +278,7 @@ export class AuthService {
     deviceId: string | null,
     deviceBuilding: string | null,
     mfaPassed: boolean,
-  ): Promise<LoginResult> {
+  ): Promise<NewSession> {
     const sorted = [...user.memberships].sort((a, b) => (RANK[a.role] ?? 9) - (RANK[b.role] ?? 9));
     const active = deviceBuilding ?? sorted.find((m) => m.building_id)?.building_id ?? null;
     const role = (sorted.find((m) => m.building_id === active)?.role ?? sorted[0]?.role) as
@@ -342,7 +379,6 @@ export class AuthService {
     const user = await this.d.db.anonymous.authLookupUser(email);
     if (!user || !user.isSandbox || user.status !== 'ACTIVE') throw forbidden('forbidden');
     const r = await this.startSession(user, deviceId, deviceId ? buildingId : null, false);
-    if (r.step !== 'done') throw forbidden('forbidden');
     return { token: r.token, expiresAt: r.expiresAt, role: r.role };
   }
 
@@ -496,58 +532,96 @@ export class AuthService {
     });
   }
 
-  async acceptInvitation(token: string, password: string): Promise<void> {
-    await this.checkNewPassword(token, 'INVITATION', password);
-    const ok = await this.d.db.anonymous.acceptInvitation(
-      hashToken(token),
-      await hashPassword(password),
-    );
-    if (!ok) throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+  /** Sets the first password. The browser becomes a known device, so nobody can lock a new person out beforehand. */
+  async acceptInvitation(
+    token: string,
+    password: string,
+    client: Client = {},
+  ): Promise<KnownDeviceCookie> {
+    const email = await this.checkNewPassword(token, 'INVITATION', password);
+    const passwordHash = await hashPassword(password);
+    const ok = await this.d.db.anonymous.acceptInvitation(hashToken(token), passwordHash);
+    if (!ok || !email)
+      throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    return this.known.add(client.knownDevice, email, passwordHash, this.now());
   }
 
   /**
    * The password rules, with the email of the account the link belongs to. For a link that is not valid the email rule
    * is simply not checked: the caller goes on and gets the same "link_invalid" as before, whatever the password is.
+   * Returns that email.
    */
   private async checkNewPassword(
     token: string,
     kind: 'INVITATION' | 'PASSWORD_RESET',
     password: string,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const account = await this.d.db.anonymous.authTokenAccount(hashToken(token), kind);
     const check = checkPassword(password, account?.email ?? '');
     if (!check.ok) throw invalid(`password_${check.reason}`);
+    return account?.email ?? null;
   }
 
-  /** Always resolves the same way, so it cannot be used to find out who has an account. */
+  /**
+   * Always resolves the same way, so it cannot be used to find out who has an account. The message is sent after the
+   * answer: waiting for it, or passing on its failure, would tell a known address from an unknown one.
+   */
   async requestPasswordReset(emailInput: string, ip?: string): Promise<void> {
     const parsed = emailSchema.safeParse(emailInput);
     if (!parsed.success) return;
-    const key = `${parsed.data}|${ip ?? ''}`;
-    if (this.resets.blocked(key) || this.resetsByEmail.blocked(parsed.data)) return;
-    this.resets.fail(key);
-    this.resetsByEmail.fail(parsed.data);
-    const token = newToken();
-    const userId = await this.d.db.anonymous.createPasswordReset(
-      parsed.data,
-      hashToken(token),
-      this.plus(RESET_HOURS * 3_600_000),
+    const allowed = await this.d.db.limits.take(
+      [RESETS, `${parsed.data}|${ip ? limitAddress(ip) : ''}`],
+      [RESETS_BY_EMAIL, parsed.data],
     );
+    if (!allowed) return;
+    const token = newToken();
+    // The second call is there so that an unknown address, for which the first writes nothing, waits for a write too.
+    const [userId] = await Promise.all([
+      this.d.db.anonymous.createPasswordReset(
+        parsed.data,
+        hashToken(token),
+        this.plus(RESET_HOURS * 3_600_000),
+      ),
+      this.d.db.limits.take([UNKNOWN, newToken()]),
+    ]);
     if (!userId) return;
-    await this.d.mailer.send({
+    void this.sendLater({
       to: parsed.data,
       subject: 'Reset your GateBay password',
       text: `Choose a new password here: ${this.d.config.APP_URL}/reset?token=${token}\nThe link works once and expires in ${RESET_HOURS} hour.`,
     });
   }
 
-  async resetPassword(token: string, password: string): Promise<void> {
-    await this.checkNewPassword(token, 'PASSWORD_RESET', password);
-    const id = await this.d.db.anonymous.resetPassword(
-      hashToken(token),
-      await hashPassword(password),
+  /** Never rejects. The log gets the kind of failure only: a mail error can quote the address or the message. */
+  private async sendLater(mail: Parameters<Mailer['send']>[0]): Promise<void> {
+    try {
+      await this.d.mailer.send(mail);
+    } catch (e) {
+      console.error('password reset message failed', e instanceof Error ? e.name : 'unknown');
+    }
+  }
+
+  /**
+   * Sets a new password. This is also the way back in for somebody whose email others have locked: the counts on that
+   * email start again, once per link, and links go only to the mailbox. The browser becomes a known device, so filling
+   * the counts again, or a full count on its address, does not stop the sign-in that follows.
+   */
+  async resetPassword(
+    token: string,
+    password: string,
+    client: Client = {},
+  ): Promise<KnownDeviceCookie> {
+    const email = await this.checkNewPassword(token, 'PASSWORD_RESET', password);
+    const passwordHash = await hashPassword(password);
+    const id = await this.d.db.anonymous.resetPassword(hashToken(token), passwordHash);
+    if (!id || !email)
+      throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    await this.d.db.limits.clear(
+      this.emailUse(email, client.ip),
+      [BY_EMAIL_ANYWHERE, email],
+      [CODES, email],
     );
-    if (!id) throw new AppError('link_invalid', 400, 'This link has expired or was already used');
+    return this.known.add(client.knownDevice, email, passwordHash, this.now());
   }
 
   // ---------------------------------------------------------------- people and devices (manager)
@@ -651,6 +725,22 @@ export class AuthService {
       );
     } catch {
       /* an audit failure must not turn a refused sign-in into a server error */
+    }
+  }
+
+  /**
+   * What `auditAuth` costs, for an email that is not in use: a transaction with one small write (a counter nobody reads,
+   * gone at the next sweep). Without it a wrong password is answered measurably sooner when there is no account.
+   */
+  private async idleWrite(): Promise<void> {
+    try {
+      await this.d.db.withContext(
+        { role: 'guard' },
+        (tx) =>
+          tx.$queryRaw`SELECT rate_limit_take(ARRAY[${hashToken(newToken())}], ARRAY[1], ARRAY[1])`,
+      );
+    } catch {
+      /* as in auditAuth */
     }
   }
 

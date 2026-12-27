@@ -50,7 +50,7 @@ services:
     restart: 'no'
     logging: *logging
 
-  # Exactly ONE: the sign-in and demo limits live in this process's memory. Do not scale it.
+  # One process. The limits are shared through the database, but nothing here has been tried with several.
   web:
     <<: *app
     environment:
