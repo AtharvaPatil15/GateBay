@@ -1,12 +1,31 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  addBlockAction,
   addCompanyAction,
+  addGateAction,
   addVehicleAction,
   changeMemberAction,
+  createBuildingAction,
   createPassAction,
+  deactivateVehicleAction,
+  decideRequestAction,
   editVehicleAction,
+  importCheckAction,
+  importCommitAction,
   inviteAction,
+  logoutAction,
+  markReadAction,
+  registerDeviceAction,
+  removeBlockAction,
+  renameGateAction,
+  resolveIssueAction,
+  revokeDeviceAction,
+  revokePassAction,
+  revokeRequestAction,
+  revokeSessionAction,
   saveSettingsAction,
+  setStatusAction,
+  switchRoleAction,
   updateCompanyAction,
 } from '../src/app/actions';
 import { BuildingService } from '../src/server/building';
@@ -220,11 +239,13 @@ describe('forms that work', () => {
     });
   });
 
-  it('a company is renamed; its limit and status stay as posted (AC-CO-4)', async () => {
+  it('a company is renamed and gets another limit (AC-CO-4)', async () => {
     const id = await fleet.createCompany(mgr, { name: 'Old Name Co', bayLimit: 3 });
     const { notice } = await post(updateCompanyAction, {
       id,
-      was: 'Old Name Co',
+      wasName: 'Old Name Co',
+      wasBayLimit: '3',
+      wasStatus: 'ACTIVE',
       name: 'New Name Co',
       bayLimit: '4',
       status: 'ACTIVE',
@@ -271,5 +292,124 @@ describe('forms that work', () => {
       [notice.ref],
     );
     expect(rows).toEqual([{ a: `${day(3)} 09:00`, b: `${day(5)} 18:00` }]);
+  });
+});
+
+describe('a company form that was open for a while', () => {
+  const open = async (name: string) => {
+    const id = await fleet.createCompany(mgr, { name, bayLimit: 3 });
+    const form = {
+      id,
+      wasName: name,
+      wasBayLimit: '3',
+      wasStatus: 'ACTIVE',
+      name,
+      bayLimit: '3',
+      status: 'ACTIVE',
+    };
+    const now = async () => (await fleet.listCompanies(mgr)).find((c) => c.id === id)!;
+    return { id, form, now };
+  };
+
+  it('saves only what was changed in it, so a suspended company stays suspended', async () => {
+    const c = await open('Stale Form Co');
+    await fleet.updateCompany(mgr, c.id, { status: 'SUSPENDED', name: 'Stale Form Co 2' });
+    const { to, notice } = await post(updateCompanyAction, { ...c.form, bayLimit: '8' });
+    expect(notice).toMatchObject({ ok: 'saved' });
+    expect(to.searchParams.has('edit')).toBe(false);
+    expect(await c.now()).toMatchObject({
+      name: 'Stale Form Co 2',
+      bayLimit: 8,
+      status: 'SUSPENDED',
+    });
+  });
+
+  it('does not overwrite a value that someone else changed too', async () => {
+    const c = await open('Both Changed Co');
+    await fleet.updateCompany(mgr, c.id, { bayLimit: 5 });
+    const { to, notice } = await post(updateCompanyAction, { ...c.form, bayLimit: '8' });
+    expect(notice).toMatchObject({ e: 'company_changed', form: 'edit', values: { bayLimit: '8' } });
+    expect(to.searchParams.get('edit')).toBe(c.id);
+    expect(await c.now()).toMatchObject({ bayLimit: 5 });
+  });
+
+  it('an emptied or odd bay limit is refused and never becomes 0; the form keeps only what was typed', async () => {
+    const c = await open('Empty Limit Co');
+    for (const bayLimit of ['', ' ', '1e2', '-1', '2.5']) {
+      const { to, notice } = await post(updateCompanyAction, { ...c.form, bayLimit });
+      expect(notice).toMatchObject({ e: 'invalid_bay_limit', form: 'edit' });
+      // the status is not among them: put back into the form, an old one could be saved by the next press
+      expect(notice.values).toEqual({ bayLimit });
+      expect(to.searchParams.get('edit')).toBe(c.id);
+    }
+    expect(await c.now()).toMatchObject({ bayLimit: 3 });
+    const { notice } = await post(addCompanyAction, { name: 'No Limit Co', bayLimit: '' });
+    expect(notice).toMatchObject({ e: 'invalid_bay_limit' });
+  });
+});
+
+it('an emptied number in the settings is refused, not saved as 0', async () => {
+  const building = new BuildingService(f.db);
+  const before = await building.getSettings(mgr);
+  const fields = Object.fromEntries(Object.entries(before).map(([k, v]) => [k, String(v)]));
+  for (const [name, problem] of [
+    ['totalBays', 'settings_bays'],
+    ['smsAfterMinutes', 'settings_sms'],
+  ] as const) {
+    const { notice } = await post(saveSettingsAction, { ...fields, [name]: '' });
+    expect(notice).toMatchObject({ e: problem, form: 'rules' });
+  }
+  expect(await building.getSettings(mgr)).toEqual(before);
+});
+
+describe('a form from an earlier sign-in says so and keeps what was typed', () => {
+  const csrf = 'from-the-session-before';
+  const id = ID.companyA1;
+  const cases: [string, (form: FormData) => Promise<void>, Record<string, string>, string][] = [
+    ['vehicle', addVehicleAction, { plate: 'MH14FM0009' }, '/vehicles'],
+    ['vehicle edit', editVehicleAction, { id, ownerName: 'Asha', list: 'q=MH14' }, '/vehicles'],
+    ['vehicle off', deactivateVehicleAction, { id, active: '0' }, '/vehicles'],
+    ['company', addCompanyAction, { name: 'Late Co', bayLimit: '3' }, '/companies'],
+    ['company edit', updateCompanyAction, { id, name: 'Late', bayLimit: '3' }, '/companies'],
+    ['invitation', inviteAction, { name: 'Late Guard' }, '/people'],
+    ['person', changeMemberAction, { userId: ID.guardA, role: 'guard' }, '/people'],
+    ['person off', setStatusAction, { userId: ID.guardA, status: 'DISABLED' }, '/people'],
+    ['device', revokeDeviceAction, { id }, '/devices'],
+    ['settings', saveSettingsAction, { totalBays: '4' }, '/settings'],
+    ['gate', addGateAction, { name: 'Late gate' }, '/settings'],
+    ['gate name', renameGateAction, { id, name: 'Late gate' }, '/settings'],
+    ['blocklist', addBlockAction, { plate: 'MH14FM0009' }, '/blocklist'],
+    ['blocklist off', removeBlockAction, { id }, '/blocklist'],
+    ['sync issue', resolveIssueAction, { id }, '/sync'],
+    ['answer', decideRequestAction, { id, decision: 'approve' }, '/requests'],
+    ['approval off', revokeRequestAction, { id }, '/requests'],
+    ['message', markReadAction, { id }, '/inbox'],
+    ['pass', createPassAction, { visitorName: 'Late Visitor' }, '/passes'],
+    ['pass off', revokePassAction, { id }, '/passes'],
+    ['session', revokeSessionAction, { which: 'others' }, '/account'],
+    ['sign out', logoutAction, {}, '/account'],
+    ['role', switchRoleAction, { role: 'guard' }, '/account'],
+  ];
+  it.each(cases)('%s', async (_name, action, fields, page) => {
+    const { to, notice } = await post(action, { ...fields, csrf });
+    expect(to.pathname).toBe(page);
+    expect(notice).toMatchObject({ e: 'csrf' });
+    if (notice.values) expect(notice.values).toMatchObject(shown(fields));
+    expect(await f.auth.listSessions(mgr)).not.toHaveLength(0);
+  });
+  /** The fields a person typed; ids and old values are not sent back. */
+  const shown = (fields: Record<string, string>) =>
+    Object.fromEntries(
+      Object.entries(fields).filter(([k]) => !['id', 'userId', 'list', 'csrf'].includes(k)),
+    );
+
+  it('and the forms that answer in place', async () => {
+    const form = new FormData();
+    form.set('csrf', csrf);
+    form.set('text', 'plate\nMH14FM0009');
+    expect(await importCheckAction({}, form)).toEqual({ error: 'csrf' });
+    expect(await importCommitAction({}, form)).toEqual({ error: 'csrf' });
+    expect(await registerDeviceAction({}, form)).toEqual({ error: 'csrf' });
+    expect(await createBuildingAction({}, form)).toMatchObject({ error: 'csrf' });
   });
 });

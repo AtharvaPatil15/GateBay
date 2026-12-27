@@ -3,6 +3,7 @@ import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { addVehicleAction, deactivateVehicleAction, editVehicleAction } from '../actions';
+import { Confirm } from '../_ui/Confirm';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
 import { TYPE_LABEL, q1, showPlate } from '../_ui/format';
@@ -123,84 +124,7 @@ export default async function Vehicles({
             </form>
           </section>
         ) : null}
-        <section aria-label="Registered vehicles">
-          {list.rows.length === 0 ? (
-            <p className="empty">No vehicles match.</p>
-          ) : (
-            <div className="tw">
-              <table>
-                <colgroup>
-                  <col style={{ width: 144 }} />
-                  <col />
-                  <col style={{ width: 112 }} />
-                  <col style={{ width: 160 }} />
-                  <col style={{ width: 112 }} />
-                  <col style={{ width: 232 }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th>Plate</th>
-                    <th>Owner</th>
-                    <th>Type</th>
-                    <th>Company</th>
-                    <th>Valid until</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.rows.map((v) => (
-                    <tr key={v.id}>
-                      <td className="mono">
-                        <span className="c">{showPlate(v.plate)}</span>
-                      </td>
-                      <td
-                        className="mut tip"
-                        tabIndex={0}
-                        data-tip={v.ownerName ?? 'No owner recorded'}
-                      >
-                        <span className="c">{v.ownerName ?? ''}</span>
-                      </td>
-                      <td className="mut">{TYPE_LABEL[v.vehicleType] ?? v.vehicleType}</td>
-                      <td className="mut tip" tabIndex={0} data-tip={v.company.name}>
-                        <span className="c">{v.company.name}</span>
-                      </td>
-                      <td className="mono mut">{v.validUntil}</td>
-                      <td>
-                        <Link
-                          className="btn quiet"
-                          href={`/vehicles?${here}&edit=${v.id}`}
-                          aria-label={`Edit ${showPlate(v.plate)}`}
-                        >
-                          Edit
-                        </Link>
-                        <form action={deactivateVehicleAction} className="inl">
-                          <input type="hidden" name="list" value={here} />
-                          <input type="hidden" name="csrf" value={auth.csrf} />
-                          <input type="hidden" name="id" value={v.id} />
-                          <input type="hidden" name="active" value={v.active ? '0' : '1'} />
-                          <button className="btn" type="submit">
-                            {v.active ? 'Deactivate' : 'Reactivate'}
-                          </button>
-                        </form>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {pages > 1 ? (
-            <nav className="pager" aria-label="Pages">
-              {page > 1 ? <Link href={href(page - 1)}>Previous</Link> : null}
-              <span>
-                Page {page} of {pages}
-              </span>
-              {page < pages ? <Link href={href(page + 1)}>Next</Link> : null}
-            </nav>
-          ) : null}
-        </section>
-
-        <section aria-label="Add a vehicle">
+        <section aria-label="Add a vehicle" className="addrow">
           <details className="add" open={typed !== undefined}>
             <summary>Add a vehicle</summary>
             <div className="body">
@@ -277,11 +201,96 @@ export default async function Vehicles({
               </form>
             </div>
           </details>
-          <div style={{ marginTop: 4 }}>
-            <Link className="btn wide" href="/vehicles/import">
-              Import a CSV file
-            </Link>
-          </div>
+          <Link className="btn wide" href="/vehicles/import">
+            Import a CSV file
+          </Link>
+        </section>
+        <section aria-label="Registered vehicles">
+          {list.rows.length === 0 ? (
+            <p className="empty">No vehicles match.</p>
+          ) : (
+            <div className="tw">
+              <table className="two cars">
+                <colgroup>
+                  <col style={{ width: 144 }} />
+                  <col />
+                  <col style={{ width: 112 }} />
+                  <col style={{ width: 160 }} />
+                  <col style={{ width: 112 }} />
+                  <col style={{ width: 232 }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Plate</th>
+                    <th>Owner</th>
+                    <th>Type</th>
+                    <th>Company</th>
+                    <th>Valid until</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.rows.map((v) => (
+                    <tr key={v.id}>
+                      <td className="mono">
+                        <span className="c">{showPlate(v.plate)}</span>
+                      </td>
+                      <td
+                        className="mut tip"
+                        tabIndex={0}
+                        data-tip={v.ownerName ?? 'No owner recorded'}
+                      >
+                        <span className="c">{v.ownerName ?? ''}</span>
+                      </td>
+                      <td className="mut">{TYPE_LABEL[v.vehicleType] ?? v.vehicleType}</td>
+                      <td className="mut tip" tabIndex={0} data-tip={v.company.name}>
+                        <span className="c">{v.company.name}</span>
+                      </td>
+                      <td className="mono mut">{v.validUntil}</td>
+                      <td>
+                        <div className="do">
+                          <Link
+                            className="btn quiet"
+                            href={`/vehicles?${here}&edit=${v.id}`}
+                            aria-label={`Edit ${showPlate(v.plate)}`}
+                          >
+                            Edit
+                          </Link>
+                          {v.active ? (
+                            <Confirm
+                              label="Deactivate"
+                              confirm={`Confirm deactivating ${showPlate(v.plate)}`}
+                              action={deactivateVehicleAction}
+                              fields={{ csrf: auth.csrf, list: here, id: v.id, active: '0' }}
+                            />
+                          ) : (
+                            <form action={deactivateVehicleAction}>
+                              <input type="hidden" name="list" value={here} />
+                              <input type="hidden" name="csrf" value={auth.csrf} />
+                              <input type="hidden" name="id" value={v.id} />
+                              <input type="hidden" name="active" value="1" />
+                              <button className="btn" type="submit">
+                                Reactivate
+                              </button>
+                            </form>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {pages > 1 ? (
+            <nav className="pager" aria-label="Pages">
+              {page > 1 ? <Link href={href(page - 1)}>Previous</Link> : null}
+              <span>
+                Page {page} of {pages}
+              </span>
+              {page < pages ? <Link href={href(page + 1)}>Next</Link> : null}
+            </nav>
+          ) : null}
         </section>
       </div>
     </Shell>

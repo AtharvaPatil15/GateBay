@@ -81,6 +81,8 @@ const TEXT: Record<string, string> = {
   pass_start_far: 'A pass can start at most 90 days from now.',
   pass_end_order: 'The pass must end after it starts, and in the future.',
   pass_too_long: 'A pass can last at most 31 days.',
+  company_changed:
+    'Someone else changed this company in the meantime. Check the values and save again.',
   invalid_member: 'Check the role and the company.',
   member_changed: 'Someone else changed this person in the meantime. Check the list and try again.',
   invalid_pass_phone: 'The phone number can be at most 20 characters.',

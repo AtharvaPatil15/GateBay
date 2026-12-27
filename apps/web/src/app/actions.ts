@@ -34,16 +34,20 @@ const typed = (f: FormData, form: string, ...keys: string[]) => ({
   values: Object.fromEntries(keys.map((k) => [k, str(f, k).slice(0, 200)])),
 });
 
-/** The vehicle list the person was looking at. Built only from known parts, never used as an address as it is. */
-function vehicleList(f: FormData): string {
+/** The list the person was looking at. Built only from known parts, never used as an address as it is. */
+function listOf(f: FormData, page: '/vehicles' | '/passes'): string {
   const q = new URLSearchParams(str(f, 'list'));
   const keep = new URLSearchParams();
   for (const k of ['q', 'page', 'inactive']) {
     const v = q.get(k);
     if (v) keep.set(k, v);
   }
-  return keep.size ? `/vehicles?${keep}` : '/vehicles';
+  return keep.size ? `${page}?${keep}` : page;
 }
+
+/** A whole number as typed, or NaN, which every check refuses. An emptied field is not a 0. */
+const whole = (f: FormData, k: string): number =>
+  /^\d{1,9}$/.test(str(f, k).trim()) ? Number(str(f, k)) : NaN;
 
 /** A form id that must be a uuid; anything else is treated as not found instead of reaching the database. */
 function idOf(f: FormData, k: string): string {
@@ -52,6 +56,10 @@ function idOf(f: FormData, k: string): string {
   return v.data;
 }
 
+/**
+ * The person, once their form is known to be from this sign-in. A form from an earlier one is refused with an AppError,
+ * so call this where the action turns those into a message (inside `flash`, or in its own try).
+ */
 async function signedIn(f: FormData, roles?: Parameters<typeof requireAuth>[0]) {
   const auth = await requireAuth(roles);
   services().auth.checkCsrf(auth, str(f, 'csrf'));
@@ -143,16 +151,19 @@ export async function acceptAction(f: FormData): Promise<void> {
 // ------------------------------------------------------------ signed in
 
 export async function logoutAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f);
-  await services().auth.logout(auth);
-  (await cookies()).delete(SESSION_COOKIE);
-  redirect('/login');
+  // A page from an earlier sign-in must not end this one, and says so.
+  await flash('/account', async () => {
+    const auth = await signedIn(f);
+    await services().auth.logout(auth);
+    (await cookies()).delete(SESSION_COOKIE);
+    redirect('/login');
+  });
 }
 
 export async function revokeSessionAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f);
   const which = str(f, 'which');
   await flash('/account', async () => {
+    const auth = await signedIn(f);
     await services().auth.revokeSessions(auth, which === 'others' ? 'others' : idOf(f, 'which'));
     return 'revoked';
   });
@@ -163,11 +174,11 @@ export async function revokeSessionAction(f: FormData): Promise<void> {
 const TYPES = ['CAR', 'TWO_WHEELER', 'OTHER'] as const;
 
 export async function addVehicleAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager', 'company_admin']);
   const type = TYPES.find((t) => t === str(f, 'vehicleType')) ?? 'CAR';
   await flash(
     '/vehicles',
     async () => {
+      const auth = await signedIn(f, ['building_manager', 'company_admin']);
       await services().fleet.addVehicle(auth, {
         plate: str(f, 'plate'),
         ownerName: str(f, 'ownerName') || null,
@@ -182,12 +193,12 @@ export async function addVehicleAction(f: FormData): Promise<void> {
 }
 
 export async function editVehicleAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager', 'company_admin']);
   const id = idOf(f, 'id');
-  const list = vehicleList(f);
+  const list = listOf(f, '/vehicles');
   let notice: Parameters<typeof redirectWith>[1] = { ok: 'saved' };
   let back = list;
   try {
+    const auth = await signedIn(f, ['building_manager', 'company_admin']);
     const type = TYPES.find((t) => t === str(f, 'vehicleType'));
     await services().fleet.updateVehicle(auth, id, {
       ownerName: str(f, 'ownerName') || null,
@@ -203,8 +214,8 @@ export async function editVehicleAction(f: FormData): Promise<void> {
 }
 
 export async function deactivateVehicleAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager', 'company_admin']);
-  await flash(vehicleList(f), async () => {
+  await flash(listOf(f, '/vehicles'), async () => {
+    const auth = await signedIn(f, ['building_manager', 'company_admin']);
     await services().fleet.updateVehicle(auth, idOf(f, 'id'), { active: str(f, 'active') === '1' });
     return 'saved';
   });
@@ -222,8 +233,8 @@ export interface ImportState {
 }
 
 export async function importCheckAction(_: ImportState, f: FormData): Promise<ImportState> {
-  const auth = await signedIn(f, ['building_manager', 'company_admin']);
   try {
+    const auth = await signedIn(f, ['building_manager', 'company_admin']);
     const file = f.get('file');
     let text = str(f, 'text');
     if (file instanceof File && file.size > 0) {
@@ -250,8 +261,8 @@ export async function importCheckAction(_: ImportState, f: FormData): Promise<Im
 }
 
 export async function importCommitAction(_: ImportState, f: FormData): Promise<ImportState> {
-  const auth = await signedIn(f, ['building_manager', 'company_admin']);
   try {
+    const auth = await signedIn(f, ['building_manager', 'company_admin']);
     const r = await services().fleet.csvCommit(auth, str(f, 'importId'));
     return { done: r };
   } catch (e) {
@@ -263,15 +274,14 @@ export async function importCommitAction(_: ImportState, f: FormData): Promise<I
 // ------------------------------------------------------------ companies
 
 export async function addCompanyAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash(
     '/companies',
     async () => {
-      const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
+      const auth = await signedIn(f, ['building_manager']);
       plainInSandbox(auth.sandbox, str(f, 'name'), 'plain_name_only');
       await services().fleet.createCompany(auth, {
         name: str(f, 'name'),
-        bayLimit: limit.success ? limit.data : -1,
+        bayLimit: whole(f, 'bayLimit'),
       });
       return 'added';
     },
@@ -279,32 +289,52 @@ export async function addCompanyAction(f: FormData): Promise<void> {
   );
 }
 
+/**
+ * Saves only what was changed on the form, and only over the value the form showed. A page that was open for a while
+ * then neither brings back a suspended company nor overwrites what someone else set.
+ */
 export async function updateCompanyAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
-  await flash('/companies', async () => {
-    const limit = z.coerce.number().int().safeParse(str(f, 'bayLimit'));
-    const status = str(f, 'status') === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
-    // The name is sent only when it was changed, so saving a limit never re-checks an old name.
-    const name = str(f, 'name').trim();
-    const renamed = f.has('name') && name !== str(f, 'was');
-    if (renamed && name) plainInSandbox(auth.sandbox, name, 'plain_name_only');
-    await services().fleet.updateCompany(auth, idOf(f, 'id'), {
-      bayLimit: limit.success ? limit.data : -1,
-      status,
-      ...(renamed ? { name } : {}),
+  const id = idOf(f, 'id');
+  const name = str(f, 'name').trim();
+  const changed = [
+    ...(name !== str(f, 'wasName') ? ['name'] : []),
+    ...(str(f, 'bayLimit') !== str(f, 'wasBayLimit') ? ['bayLimit'] : []),
+    ...(str(f, 'status') !== str(f, 'wasStatus') ? ['status'] : []),
+  ];
+  const status = (k: string) => (str(f, k) === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE');
+  let to = '/companies';
+  let notice: Parameters<typeof redirectWith>[1] = { ok: 'saved' };
+  try {
+    const auth = await signedIn(f, ['building_manager']);
+    if (changed.includes('name') && name) plainInSandbox(auth.sandbox, name, 'plain_name_only');
+    const values = (n: string, limit: string, state: string) => ({
+      ...(changed.includes('name') ? { name: str(f, n).trim() } : {}),
+      ...(changed.includes('bayLimit') ? { bayLimit: whole(f, limit) } : {}),
+      ...(changed.includes('status') ? { status: status(state) } : {}),
     });
-    return 'saved';
-  });
+    if (changed.length > 0)
+      await services().fleet.updateCompany(
+        auth,
+        id,
+        values('name', 'bayLimit', 'status'),
+        values('wasName', 'wasBayLimit', 'wasStatus'),
+      );
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    notice = { e: problemCode(e), ...typed(f, 'edit', ...changed) };
+    to = `/companies?edit=${id}`;
+  }
+  await redirectWith(to, notice);
 }
 
 // ------------------------------------------------------------ people and devices
 
 export async function inviteAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   const role = ['building_manager', 'company_admin', 'guard'].find((r) => r === str(f, 'role'));
   await flash(
     '/people',
     async () => {
+      const auth = await signedIn(f, ['building_manager']);
       if (auth.sandbox) throw forbidden('invite_in_demo');
       if (!role) throw invalid('invalid_invite');
       await services().auth.invite(auth, {
@@ -320,20 +350,20 @@ export async function inviteAction(f: FormData): Promise<void> {
 }
 
 export async function setStatusAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   const status = str(f, 'status') === 'DISABLED' ? 'DISABLED' : 'ACTIVE';
   await flash('/people', async () => {
+    const auth = await signedIn(f, ['building_manager']);
     await services().auth.setStatus(auth, idOf(f, 'userId'), status);
     return status === 'DISABLED' ? 'disabled' : 'enabled';
   });
 }
 
 export async function changeMemberAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   const userId = idOf(f, 'userId');
   let to = '/people';
   let notice: Parameters<typeof redirectWith>[1] = { ok: 'member_changed' };
   try {
+    const auth = await signedIn(f, ['building_manager']);
     await services().auth.changeMember(
       auth,
       userId,
@@ -352,8 +382,8 @@ export async function registerDeviceAction(
   _: { key?: string; error?: string },
   f: FormData,
 ): Promise<{ key?: string; error?: string }> {
-  const auth = await signedIn(f, ['building_manager']);
   try {
+    const auth = await signedIn(f, ['building_manager']);
     const r = await services().auth.registerDevice(auth, str(f, 'label'));
     return { key: r.key };
   } catch (e) {
@@ -363,8 +393,8 @@ export async function registerDeviceAction(
 }
 
 export async function revokeDeviceAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash('/devices', async () => {
+    const auth = await signedIn(f, ['building_manager']);
     await services().auth.revokeDevice(auth, idOf(f, 'id'));
     return 'revoked';
   });
@@ -386,8 +416,8 @@ async function platformForm(
   keys: string[],
   run: (auth: Awaited<ReturnType<typeof signedIn>>) => Promise<{ link: string }>,
 ): Promise<PlatformState> {
-  const auth = await signedIn(f, ['platform_admin']);
   try {
+    const auth = await signedIn(f, ['platform_admin']);
     const { link } = await run(auth);
     revalidatePath('/platform');
     return { link, email: str(f, 'email').trim() };
@@ -422,11 +452,11 @@ export async function inviteManagerAction(_: PlatformState, f: FormData): Promis
 // ------------------------------------------------------------ building: settings, gates, blocklist, sync issues
 
 export async function saveSettingsAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash(
     '/settings',
     async () => {
-      const n = (k: string) => Number(str(f, k));
+      const auth = await signedIn(f, ['building_manager']);
+      const n = (k: string) => whole(f, k);
       await services().building.updateSettings(auth, {
         totalBays: n('totalBays'),
         quotaMode: str(f, 'quotaMode'),
@@ -463,10 +493,10 @@ export async function saveSettingsAction(f: FormData): Promise<void> {
 }
 
 export async function addGateAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash(
     '/settings',
     async () => {
+      const auth = await signedIn(f, ['building_manager']);
       await services().building.addGate(auth, str(f, 'name'));
       return 'added';
     },
@@ -475,18 +505,18 @@ export async function addGateAction(f: FormData): Promise<void> {
 }
 
 export async function renameGateAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash('/settings', async () => {
+    const auth = await signedIn(f, ['building_manager']);
     await services().building.renameGate(auth, idOf(f, 'id'), str(f, 'name'));
     return 'saved';
   });
 }
 
 export async function addBlockAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash(
     '/blocklist',
     async () => {
+      const auth = await signedIn(f, ['building_manager']);
       await services().building.addToBlocklist(auth, {
         plate: str(f, 'plate'),
         reason: str(f, 'reason'),
@@ -498,16 +528,16 @@ export async function addBlockAction(f: FormData): Promise<void> {
 }
 
 export async function removeBlockAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash('/blocklist', async () => {
+    const auth = await signedIn(f, ['building_manager']);
     await services().building.removeFromBlocklist(auth, idOf(f, 'id'));
     return 'removed';
   });
 }
 
 export async function resolveIssueAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash('/sync', async () => {
+    const auth = await signedIn(f, ['building_manager']);
     await services().building.resolveSyncIssue(auth, idOf(f, 'id'));
     return 'resolved';
   });
@@ -516,17 +546,17 @@ export async function resolveIssueAction(f: FormData): Promise<void> {
 // ------------------------------------------------------------ requests and passes
 
 export async function decideRequestAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['company_admin', 'building_manager']);
   const approve = str(f, 'decision') === 'approve';
   await flash('/requests', async () => {
+    const auth = await signedIn(f, ['company_admin', 'building_manager']);
     await services().requests.decide(auth, idOf(f, 'id'), approve);
     return approve ? 'approved' : 'declined';
   });
 }
 
 export async function revokeRequestAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['building_manager']);
   await flash('/requests', async () => {
+    const auth = await signedIn(f, ['building_manager']);
     const ok = await services().requests.revoke(auth, idOf(f, 'id'));
     if (!ok) throw new AppError('request_closed', 409);
     return 'revoked';
@@ -534,9 +564,10 @@ export async function revokeRequestAction(f: FormData): Promise<void> {
 }
 
 export async function markReadAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['company_admin', 'building_manager']);
-  await services().requests.markRead(auth, idOf(f, 'id'));
-  redirect('/inbox');
+  await flash('/inbox', async () => {
+    const auth = await signedIn(f, ['company_admin', 'building_manager']);
+    await services().requests.markRead(auth, idOf(f, 'id'));
+  });
 }
 
 /** The public link page. No sign-in: the token in the form is the credential, and it is used up by the answer. */
@@ -559,10 +590,10 @@ export async function answerLinkAction(f: FormData): Promise<void> {
 }
 
 export async function createPassAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['company_admin', 'building_manager']);
   const companyId = str(f, 'companyId');
   let notice: Parameters<typeof redirectWith>[1];
   try {
+    const auth = await signedIn(f, ['company_admin', 'building_manager']);
     // In a demo sandbox a visitor name is plain text, so the link page cannot carry a link or a message (DEMO-9).
     plainInSandbox(auth.sandbox, str(f, 'visitorName'), 'plain_name_only');
     const { timeZone } = await services().passes.formDefaults(auth);
@@ -576,7 +607,7 @@ export async function createPassAction(f: FormData): Promise<void> {
       phone: str(f, 'phone'),
       email: str(f, 'email'),
       plate: str(f, 'plate'),
-      maxEntries: Number(str(f, 'maxEntries')),
+      maxEntries: whole(f, 'maxEntries'),
       forceNew: str(f, 'forceNew') === '1',
       ...(companyId ? { companyId } : {}),
     });
@@ -605,8 +636,8 @@ export async function createPassAction(f: FormData): Promise<void> {
 }
 
 export async function revokePassAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f, ['company_admin', 'building_manager']);
-  await flash('/passes', async () => {
+  await flash(listOf(f, '/passes'), async () => {
+    const auth = await signedIn(f, ['company_admin', 'building_manager']);
     const ok = await services().passes.revoke(auth, idOf(f, 'id'));
     if (!ok) throw new AppError('request_closed', 409);
     return 'revoked';
@@ -617,14 +648,10 @@ export async function revokePassAction(f: FormData): Promise<void> {
 
 /** Switch who the visitor is inside their own sandbox. The sandbox comes from the session, never from the form. */
 export async function switchRoleAction(f: FormData): Promise<void> {
-  const auth = await signedIn(f);
-  let next = '/';
-  try {
+  await flash('/account', async () => {
+    const auth = await signedIn(f);
     const r = await services().auth.demoSwitch(auth, str(f, 'role'));
     await setSessionCookie(r.token, r.expiresAt);
-  } catch (e) {
-    if (!(e instanceof AppError)) throw e;
-    next = '/account';
-  }
-  redirect(next);
+    redirect('/');
+  });
 }

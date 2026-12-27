@@ -186,6 +186,28 @@ export default async function Settings({
             <h2>Gates</h2>
             <span className="meta">{gates.length} in this building</span>
           </div>
+          <details className="add" open={gateTyped !== undefined}>
+            <summary>Add a gate</summary>
+            <form className="body" action={addGateAction}>
+              <input type="hidden" name="csrf" value={auth.csrf} />
+              <div className="row">
+                <div className="field">
+                  <label htmlFor="g-name">Name</label>
+                  <input
+                    id="g-name"
+                    className="in"
+                    name="name"
+                    required
+                    maxLength={60}
+                    defaultValue={gateTyped?.name}
+                  />
+                </div>
+                <button className="btn primary" type="submit">
+                  Add gate
+                </button>
+              </div>
+            </form>
+          </details>
           <div className="tw">
             <table>
               <colgroup>
@@ -230,28 +252,6 @@ export default async function Settings({
               </tbody>
             </table>
           </div>
-          <details className="add" open={gateTyped !== undefined}>
-            <summary>Add a gate</summary>
-            <form className="body" action={addGateAction}>
-              <input type="hidden" name="csrf" value={auth.csrf} />
-              <div className="row">
-                <div className="field">
-                  <label htmlFor="g-name">Name</label>
-                  <input
-                    id="g-name"
-                    className="in"
-                    name="name"
-                    required
-                    maxLength={60}
-                    defaultValue={gateTyped?.name}
-                  />
-                </div>
-                <button className="btn primary" type="submit">
-                  Add gate
-                </button>
-              </div>
-            </form>
-          </details>
         </section>
       </div>
     </Shell>

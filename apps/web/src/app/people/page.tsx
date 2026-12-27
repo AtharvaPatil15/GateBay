@@ -3,6 +3,7 @@ import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
 import { changeMemberAction, inviteAction, setStatusAction } from '../actions';
+import { Confirm } from '../_ui/Confirm';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
 import { q1 } from '../_ui/format';
@@ -103,104 +104,6 @@ export default async function People({
             </p>
           </section>
         ) : null}
-        <section aria-label="People with access">
-          <div className="tw">
-            <table className="roomy">
-              <colgroup>
-                <col style={{ width: 160 }} />
-                <col />
-                <col style={{ width: 136 }} />
-                <col style={{ width: 160 }} />
-                <col style={{ width: 104 }} />
-                <col className="acts" />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Email</th>
-                  <th>Role</th>
-                  <th>Company</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {people.map((p) => {
-                  const [cls, text] = STATUS[p.status] ?? ['flag', p.status];
-                  const self = p.userId === auth.userId;
-                  return (
-                    <tr key={`${p.userId}-${p.role}`}>
-                      <td className="tip l" tabIndex={0} data-tip={p.name}>
-                        <span className="c">{p.name}</span>
-                      </td>
-                      <td className="mono mut tip" tabIndex={0} data-tip={p.email}>
-                        <span className="c">{p.email}</span>
-                      </td>
-                      <td>{ROLE[p.role] ?? p.role}</td>
-                      <td className="mut tip" tabIndex={0} data-tip={p.company ?? ''}>
-                        <span className="c">{p.company ?? ''}</span>
-                      </td>
-                      <td>
-                        <span className={`st ${cls}`}>
-                          <span>{text}</span>
-                        </span>
-                      </td>
-                      <td>
-                        {/* Another building manager is not theirs to invite, disable or enable: the database refuses it. */}
-                        {self || p.role === 'building_manager' ? null : (
-                          <div
-                            style={{
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              gap: 8,
-                              justifyContent: 'end',
-                            }}
-                          >
-                            <Link
-                              className="btn quiet"
-                              href={`/people?edit=${p.userId}`}
-                              aria-label={`Change ${p.name}`}
-                            >
-                              Change
-                            </Link>
-                            {p.status === 'INVITED' && !auth.sandbox ? (
-                              <form action={inviteAction}>
-                                <input type="hidden" name="csrf" value={auth.csrf} />
-                                <input type="hidden" name="name" value={p.name} />
-                                <input type="hidden" name="email" value={p.email} />
-                                <input type="hidden" name="role" value={p.role} />
-                                <input type="hidden" name="companyId" value={p.companyId ?? ''} />
-                                <button className="btn" type="submit">
-                                  Send again
-                                </button>
-                              </form>
-                            ) : null}
-                            <form action={setStatusAction}>
-                              <input type="hidden" name="csrf" value={auth.csrf} />
-                              <input type="hidden" name="userId" value={p.userId} />
-                              <input
-                                type="hidden"
-                                name="status"
-                                value={p.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED'}
-                              />
-                              <button className="btn" type="submit">
-                                {p.status === 'DISABLED'
-                                  ? 'Enable'
-                                  : p.status === 'INVITED'
-                                    ? 'Cancel invite'
-                                    : 'Disable'}
-                              </button>
-                            </form>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
         <section aria-label="Invite a person">
           <details className="add" open={typed !== undefined}>
             <summary>Invite a person</summary>
@@ -269,6 +172,98 @@ export default async function People({
               </p>
             </div>
           </details>
+        </section>
+        <section aria-label="People with access">
+          <div className="tw">
+            <table className="roomy">
+              <colgroup>
+                <col style={{ width: 160 }} />
+                <col />
+                <col style={{ width: 136 }} />
+                <col style={{ width: 160 }} />
+                <col style={{ width: 104 }} />
+                <col className="acts" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Company</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {people.map((p) => {
+                  const [cls, text] = STATUS[p.status] ?? ['flag', p.status];
+                  const self = p.userId === auth.userId;
+                  return (
+                    <tr key={`${p.userId}-${p.role}`}>
+                      <td className="tip l" tabIndex={0} data-tip={p.name}>
+                        <span className="c">{p.name}</span>
+                      </td>
+                      <td className="mono mut tip" tabIndex={0} data-tip={p.email}>
+                        <span className="c">{p.email}</span>
+                      </td>
+                      <td>{ROLE[p.role] ?? p.role}</td>
+                      <td className="mut tip" tabIndex={0} data-tip={p.company ?? ''}>
+                        <span className="c">{p.company ?? ''}</span>
+                      </td>
+                      <td>
+                        <span className={`st ${cls}`}>
+                          <span>{text}</span>
+                        </span>
+                      </td>
+                      <td>
+                        {/* Another building manager is not theirs to invite, disable or enable: the database refuses it. */}
+                        {self || p.role === 'building_manager' ? null : (
+                          <div className="do">
+                            <Link
+                              className="btn quiet"
+                              href={`/people?edit=${p.userId}`}
+                              aria-label={`Change ${p.name}`}
+                            >
+                              Change
+                            </Link>
+                            {p.status === 'INVITED' && !auth.sandbox ? (
+                              <form action={inviteAction}>
+                                <input type="hidden" name="csrf" value={auth.csrf} />
+                                <input type="hidden" name="name" value={p.name} />
+                                <input type="hidden" name="email" value={p.email} />
+                                <input type="hidden" name="role" value={p.role} />
+                                <input type="hidden" name="companyId" value={p.companyId ?? ''} />
+                                <button className="btn" type="submit">
+                                  Send again
+                                </button>
+                              </form>
+                            ) : null}
+                            {p.status === 'DISABLED' ? (
+                              <form action={setStatusAction}>
+                                <input type="hidden" name="csrf" value={auth.csrf} />
+                                <input type="hidden" name="userId" value={p.userId} />
+                                <input type="hidden" name="status" value="ACTIVE" />
+                                <button className="btn" type="submit">
+                                  Enable
+                                </button>
+                              </form>
+                            ) : (
+                              <Confirm
+                                label={p.status === 'INVITED' ? 'Cancel invite' : 'Disable'}
+                                confirm={`Confirm ${p.status === 'INVITED' ? 'cancelling the invite for' : 'disabling'} ${p.name}`}
+                                action={setStatusAction}
+                                fields={{ csrf: auth.csrf, userId: p.userId, status: 'DISABLED' }}
+                              />
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </section>
       </div>
     </Shell>
