@@ -52,6 +52,7 @@ interface Movement {
   kind?: 'VEHICLE' | 'PASS' | 'REQUEST' | null;
   basis?: string | null;
   flagged?: boolean;
+  uncertain?: boolean;
 }
 async function commit(c: pg.PoolClient, m: Movement) {
   await c.query('SET LOCAL ROLE app_rw');
@@ -114,9 +115,13 @@ async function state(c: pg.PoolClient) {
     companies: Object.fromEntries(k.rows.map((r) => [r.company_id, r.n])) as Record<string, number>,
   };
 }
+/** What the manager still has to look at. */
 const issues = async (c: pg.PoolClient, plate: string) =>
   (
-    await c.query(`SELECT kind FROM gate_sync_issue WHERE plate_norm=$1 ORDER BY kind`, [plate])
+    await c.query(
+      `SELECT kind FROM gate_sync_issue WHERE plate_norm=$1 AND resolved_at IS NULL ORDER BY kind`,
+      [plate],
+    )
   ).rows.map((r) => r.kind as string);
 const event = async (c: pg.PoolClient, id: string | null) =>
   (await c.query(`SELECT * FROM gate_event WHERE id=$1`, [id])).rows[0];
@@ -174,8 +179,16 @@ describe('an event that arrives after a later one', () => {
         vehicle_id: basis,
         company_id: ID.companyA1,
       });
-      // The issue is the one the exit left when it came first; the entry itself fits.
-      expect(await issues(c, plate)).toEqual(['OUT_WITHOUT_IN']);
+      // The exit had left an issue when it came first. Its entry is here now, so nobody has to look at it.
+      expect(await issues(c, plate)).toEqual([]);
+      const closed = await c.query(
+        `SELECT i.id, i.resolved_by, a.actor_kind::text, a.detail FROM gate_sync_issue i
+           JOIN audit_log a ON a.subject_id = i.id AND a.action = 'gate.sync_issue.resolved' WHERE i.plate_norm=$1`,
+        [plate],
+      );
+      expect(closed.rows).toMatchObject([
+        { resolved_by: null, actor_kind: 'SYSTEM', detail: { completed_by: late.out_event_id } },
+      ]);
     });
   });
 
@@ -199,7 +212,7 @@ describe('an event that arrives after a later one', () => {
       expect(await state(c)).toEqual(before);
       // For a moment there were two entries without an exit between them, until the exit arrived.
       expect(a.out_status).toBe('accepted_flagged');
-      expect(await issues(c, plate)).toEqual(['DUPLICATE_IN']);
+      expect(await issues(c, plate)).toEqual([]);
     });
   });
 
@@ -271,6 +284,62 @@ describe('an event that arrives after a later one', () => {
       await commit(c, { plate, dir: 'IN', at: ago(30) });
       expect(await state(c)).toMatchObject({ inside: [{ plate }], building: 1 });
       expect(await issues(c, plate)).toEqual(['OFFLINE_OVERRIDE']);
+    });
+  });
+});
+
+describe('an issue that resolves itself', () => {
+  it('stays open while its event still has no partner on the other side', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0012';
+      await c.query(`UPDATE building SET unknown_policy='ADMIT_AND_FLAG' WHERE id=$1`, [
+        ID.buildingA,
+      ]);
+      await commit(c, { plate, dir: 'IN', at: ago(90) });
+      await commit(c, { plate, dir: 'IN', at: ago(80) }); // two entries
+      await commit(c, { plate, dir: 'IN', at: ago(60) }); // and a third
+      expect(await issues(c, plate)).toEqual(['DUPLICATE_IN', 'DUPLICATE_IN']);
+      await commit(c, { plate, dir: 'OUT', at: ago(70) }); // completes the third, not the second
+      expect(await issues(c, plate)).toEqual(['DUPLICATE_IN']);
+      await commit(c, { plate, dir: 'OUT', at: ago(85) });
+      expect(await issues(c, plate)).toEqual([]);
+    });
+  });
+
+  it('cannot be asked for by the web app itself', async () => {
+    await scenario(async (c) => {
+      const r = await commit(c, { plate: 'MH12RP0015', dir: 'OUT', at: ago(10) });
+      await c.query('SET LOCAL ROLE app_rw');
+      await expect(c.query(`SELECT gate_close_paired($1)`, [r.out_event_id])).rejects.toThrow(
+        /permission denied/,
+      );
+    });
+  });
+
+  it('leaves the issues of other cars, other kinds and other buildings alone', async () => {
+    await scenario(async (c) => {
+      const plate = 'MH12RP0013';
+      await c.query(`INSERT INTO blocklist_entry (building_id, plate_norm) VALUES ($1,$2)`, [
+        ID.buildingA,
+        plate,
+      ]);
+      const id = randomUUID();
+      await commit(c, { id, plate, dir: 'OUT', at: ago(10) });
+      await commit(c, { plate: 'MH12RP0014', dir: 'OUT', at: ago(10) });
+      await c.query(
+        `INSERT INTO gate_sync_issue (building_id, kind, plate_norm, detail) VALUES ($1,'OUT_WITHOUT_IN',$2, jsonb_build_object('client_event_id', $3::text))`,
+        [ID.buildingB, plate, id],
+      );
+      await commit(c, { plate, dir: 'IN', at: ago(20) });
+      const { rows } = await c.query(
+        `SELECT building_id, kind FROM gate_sync_issue WHERE plate_norm=$1 AND resolved_at IS NULL ORDER BY kind`,
+        [plate],
+      );
+      expect(rows).toEqual([
+        { building_id: ID.buildingA, kind: 'OFFLINE_OVERRIDE' },
+        { building_id: ID.buildingB, kind: 'OUT_WITHOUT_IN' },
+      ]);
+      expect(await issues(c, 'MH12RP0014')).toEqual(['OUT_WITHOUT_IN']);
     });
   });
 });
@@ -654,6 +723,21 @@ describe('any order of arrival ends the same', () => {
             await send(e);
         }
         const got = { ...(await state(c)), used: await used() };
+        // An open "no partner" issue belongs to an event that has none, and every gap that is left has an open issue.
+        const gaps = await c.query(
+          `WITH m AS (
+             SELECT client_event_id::text AS id, direction AS dir,
+                    lag(direction) OVER w AS before, lead(direction) OVER w AS after, lag(client_event_id::text) OVER w AS before_id
+               FROM gate_event WHERE plate_norm LIKE 'MH12RQ%'
+             WINDOW w AS (PARTITION BY plate_norm ORDER BY occurred_at, direction, client_event_id)),
+           open AS (SELECT detail->>'client_event_id' AS id FROM gate_sync_issue
+                     WHERE resolved_at IS NULL AND kind IN ('OUT_WITHOUT_IN', 'DUPLICATE_IN'))
+           SELECT (SELECT count(*)::int FROM open JOIN m USING (id)
+                    WHERE NOT (coalesce(before = dir, dir = 'OUT') OR coalesce(after = dir, false))) AS wrongly_open,
+                  (SELECT count(*)::int FROM m WHERE coalesce(before = dir, dir = 'OUT')
+                      AND NOT EXISTS (SELECT 1 FROM open o WHERE o.id IN (m.id, m.before_id))) AS missing`,
+        );
+        expect(gaps.rows[0], `run ${run}`).toEqual({ wrongly_open: 0, missing: 0 });
         await c.query('ROLLBACK TO SAVEPOINT arrival');
 
         // The same recorded events in time order. An entry an online guard was refused is not an event.

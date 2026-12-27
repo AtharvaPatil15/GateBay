@@ -2,6 +2,56 @@
 
 GRANT CREATE ON SCHEMA public TO app_definer;
 
+-- 2. When an event arrives that completes a pair, the "no partner" issue of the event next to it has answered itself. It is
+-- closed by the system, with an audit row. Called by gate_commit only, after it logged p_event, under its building lock.
+CREATE FUNCTION gate_close_paired(p_event uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE
+  e gate_event%ROWTYPE;
+  x gate_event%ROWTYPE;
+  v_before gate_direction;
+  v_after gate_direction;
+  v_issue uuid;
+BEGIN
+  SELECT * INTO e FROM gate_event WHERE id = p_event AND building_id = app_building();
+  -- The movements next to it on either side. They are its partner only when they go the other way.
+  FOR x IN
+    (SELECT * FROM gate_event g
+      WHERE g.building_id = e.building_id AND g.plate_norm = e.plate_norm AND g.result IN ('ALLOWED', 'ALLOWED_FLAGGED', 'AUTO_CLOSED')
+        AND (g.occurred_at, g.direction, g.client_event_id) < (e.occurred_at, e.direction, e.client_event_id)
+      ORDER BY g.occurred_at DESC, g.direction DESC, g.client_event_id DESC LIMIT 1)
+    UNION ALL
+    (SELECT * FROM gate_event g
+      WHERE g.building_id = e.building_id AND g.plate_norm = e.plate_norm AND g.result IN ('ALLOWED', 'ALLOWED_FLAGGED')
+        AND (g.occurred_at, g.direction, g.client_event_id) > (e.occurred_at, e.direction, e.client_event_id)
+      ORDER BY g.occurred_at, g.direction, g.client_event_id LIMIT 1)
+  LOOP
+    CONTINUE WHEN x.direction = e.direction;
+    -- The other side of that movement must fit too: the same test gate_commit makes for a new event.
+    SELECT g.direction INTO v_before FROM gate_event g
+     WHERE g.building_id = x.building_id AND g.plate_norm = x.plate_norm AND g.result IN ('ALLOWED', 'ALLOWED_FLAGGED', 'AUTO_CLOSED')
+       AND (g.occurred_at, g.direction, g.client_event_id) < (x.occurred_at, x.direction, x.client_event_id)
+     ORDER BY g.occurred_at DESC, g.direction DESC, g.client_event_id DESC LIMIT 1;
+    SELECT g.direction INTO v_after FROM gate_event g
+     WHERE g.building_id = x.building_id AND g.plate_norm = x.plate_norm AND g.result IN ('ALLOWED', 'ALLOWED_FLAGGED')
+       AND (g.occurred_at, g.direction, g.client_event_id) > (x.occurred_at, x.direction, x.client_event_id)
+     ORDER BY g.occurred_at, g.direction, g.client_event_id LIMIT 1;
+    CONTINUE WHEN coalesce(v_before = x.direction, x.direction = 'OUT') OR coalesce(v_after = x.direction, false);
+    FOR v_issue IN
+      UPDATE gate_sync_issue SET resolved_at = now()
+       WHERE building_id = x.building_id AND plate_norm = x.plate_norm AND resolved_at IS NULL
+         AND kind IN ('OUT_WITHOUT_IN', 'DUPLICATE_IN') AND detail->>'client_event_id' = x.client_event_id::text
+      RETURNING id
+    LOOP
+      INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id, detail)
+      VALUES (x.building_id, 'SYSTEM', 'gate.sync_issue.resolved', 'gate_sync_issue', v_issue,
+              jsonb_build_object('completed_by', e.id));
+    END LOOP;
+  END LOOP;
+END $$;
+ALTER FUNCTION gate_close_paired(uuid) OWNER TO app_definer;
+REVOKE ALL ON FUNCTION gate_close_paired(uuid) FROM PUBLIC;
+
 -- 1. An online event was stamped by the web process before it waited for the building, so two events could be logged in
 -- the other order than they were handled in, and the last movement in the log then disagreed with who is inside.
 CREATE OR REPLACE FUNCTION gate_commit(
@@ -172,6 +222,7 @@ BEGIN
             CASE WHEN v_flagged THEN 'ALLOWED_FLAGGED' ELSE 'ALLOWED' END::gate_result, 'EXIT', v_flagged,
             v_at, v_company, v_counted)
     RETURNING id INTO v_event;
+    PERFORM gate_close_paired(v_event);
     INSERT INTO audit_log (building_id, actor_kind, actor_id, action, subject_type, subject_id, detail)
     VALUES (app_building(), v_actor, coalesce(p_device, app_user()), 'gate.out', 'gate_event', v_event,
             jsonb_build_object('flagged', v_flagged, 'offline', v_replay, 'late', v_late));
@@ -275,6 +326,7 @@ BEGIN
           CASE WHEN v_flagged THEN 'ALLOWED_FLAGGED' ELSE 'ALLOWED' END::gate_result, v_reason, v_flagged,
           v_at, v_company, v_counted)
   RETURNING id INTO v_event;
+  PERFORM gate_close_paired(v_event);
 
   IF NOT v_late THEN
     INSERT INTO vehicle_inside (building_id, plate_norm, gate_event_id, company_id, company_counted, since)
