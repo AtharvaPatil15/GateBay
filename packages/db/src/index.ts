@@ -49,6 +49,7 @@ export type {
 } from './anonymous';
 export {
   appendAudit,
+  changeMembership,
   inviteUser,
   revokeDevice,
   setUserStatus,
@@ -148,6 +149,7 @@ export {
   dispatchDue,
   escalateAndExpire,
   fakeTransport,
+  queuePassMessage,
   queueRequestMessages,
   type Recipient,
   type Transport,

@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@gatebay/shared';
-import { BuildingService, LOG_PAGE, parseLogFilter, zonedDayBound } from '../src/server/building';
+import {
+  BuildingService,
+  EXPORT_MAX,
+  LOG_PAGE,
+  parseLogFilter,
+  zonedDayBound,
+} from '../src/server/building';
 import { GateService } from '../src/server/gate';
 import type { AuthContext } from '../src/server/auth/types';
 import { ID, setup, signIn, type Fixture } from './helpers';
@@ -31,6 +37,10 @@ const valid = {
   hardTimeoutMinutes: 30,
   autoCloseHours: 18,
   approvalWindowMinutes: 120,
+  passDefaultHours: 8,
+  passDefaultEntries: 2,
+  photoRetentionDays: 14,
+  eventRetentionMonths: 6,
 };
 
 beforeAll(async () => {
@@ -75,6 +85,13 @@ describe('settings', () => {
       { ...valid, approvalWindowMinutes: 14 },
       { ...valid, approvalWindowMinutes: 1441 },
       { ...valid, escalationMinutes: 0 },
+      { ...valid, passDefaultHours: 0 },
+      { ...valid, passDefaultHours: 169 },
+      { ...valid, passDefaultEntries: 51 },
+      { ...valid, photoRetentionDays: 0 },
+      { ...valid, photoRetentionDays: 91 },
+      { ...valid, eventRetentionMonths: 0 },
+      { ...valid, eventRetentionMonths: 37 },
       { ...valid, quotaMode: 'NEVER' },
       { ...valid, escalationMinutes: 10, hardTimeoutMinutes: 10 },
       { ...valid, totalBays: 1.5 },
@@ -298,6 +315,48 @@ describe('gate log', () => {
       await rejects(building.exportLog(guard, {}), 'forbidden');
     } finally {
       await f.admin.query(`UPDATE gate SET name = 'Main gate A' WHERE id = $1`, [ID.gateA]);
+    }
+  });
+});
+
+describe('an export that reaches the cap (AC-LOG-4)', () => {
+  const csvRows = (csv: string) => csv.trim().split('\r\n').slice(1);
+
+  it('says so before the download and in the file, and a narrower range is complete', async () => {
+    // one a minute from midnight on 2 March 2026: one more than the cap in total, far fewer on the first day
+    await f.admin.query(
+      `INSERT INTO gate_event (client_event_id, building_id, gate_id, plate_norm, direction, result, reason_code, occurred_at)
+       SELECT gen_random_uuid(), $1, $2, 'MH12EX0001', 'OUT', 'AUTO_CLOSED', 'AUTO_CLOSE',
+              timestamptz '2026-03-02 00:00+05:30' + make_interval(mins => g)
+         FROM generate_series(0, $3::int) g`,
+      [ID.buildingA, ID.gateA, EXPORT_MAX],
+    );
+    try {
+      const all = { result: 'AUTO_CLOSED', fromDay: '2026-03-01', toDay: '2026-03-10' } as const;
+      expect(await building.exportIsCut(mgr, all)).toBe(true);
+      const cut = await building.exportLog(mgr, all);
+      expect(cut.truncated).toBe(true);
+      const rows = csvRows(cut.csv);
+      expect(rows).toHaveLength(EXPORT_MAX + 1);
+      expect(rows.at(-1)).toContain(`Stopped at ${EXPORT_MAX} rows`);
+      expect(rows.at(-1)).toContain('2026-03-01T18:31:00.000Z'); // the oldest row that is in the file
+
+      const day = { ...all, toDay: '2026-03-02' };
+      expect(await building.exportIsCut(mgr, day)).toBe(false);
+      const whole = await building.exportLog(mgr, day);
+      expect(whole.truncated).toBe(false);
+      expect(csvRows(whole.csv)).toHaveLength(24 * 60);
+
+      // Exactly the cap is complete. Another company's admin has none of these events.
+      await f.admin.query(
+        `DELETE FROM gate_event WHERE plate_norm = 'MH12EX0001' AND occurred_at = '2026-03-02 00:00+05:30'`,
+      );
+      expect(await building.exportIsCut(mgr, all)).toBe(false);
+      expect((await building.exportLog(mgr, all)).truncated).toBe(false);
+      expect(await building.exportIsCut(admin1, all)).toBe(false);
+      await rejects(building.exportIsCut(guard, all), 'forbidden');
+    } finally {
+      await f.admin.query(`DELETE FROM gate_event WHERE plate_norm = 'MH12EX0001'`);
     }
   });
 });

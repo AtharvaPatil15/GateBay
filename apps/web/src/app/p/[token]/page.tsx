@@ -4,16 +4,10 @@ import { services } from '../../../server/container';
 import { Gate } from '../../_ui/Gate';
 import { PUB_LANGS, PUB_LANG_NAME, pickLang, pt, type PubKey } from '../../_ui/pubtext';
 import { q1, showPlate } from '../../_ui/format';
+import { dayClock } from '../../gate/view';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Visitor pass' };
-
-const fmt = (d: Date, lang: string) =>
-  d.toLocaleString(lang === 'en' ? 'en-IN' : `${lang}-IN`, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: 'Asia/Kolkata',
-  });
 
 /** The visitor's pass: a QR of the token, the six-digit code, and the window. Nothing about anyone else. */
 export default async function PassLink({
@@ -58,7 +52,9 @@ export default async function PassLink({
       <p className={`msg ${usable ? 'ok' : 'err'}`} role="status">
         {usable
           ? pt(lang, 'statusACTIVE')
-          : pt(lang, status === 'statusACTIVE' ? 'passNotYet' : status)}
+          : status === 'statusACTIVE'
+            ? pt(lang, 'passNotYet', { from: dayClock(pass.validFrom, lang, pass.timeZone) })
+            : pt(lang, status)}
       </p>
       {usable ? (
         <>
@@ -79,7 +75,10 @@ export default async function PassLink({
         <dd className="mono">{pass.plate ? showPlate(pass.plate) : pt(lang, 'passAnyPlate')}</dd>
         <dt>{pt(lang, 'passValid')}</dt>
         <dd>
-          {fmt(pass.validFrom, lang)} – {fmt(pass.validTo, lang)}
+          {dayClock(pass.validFrom, lang, pass.timeZone)} –{' '}
+          {dayClock(pass.validTo, lang, pass.timeZone)}
+          <br />
+          <span className="mut">{pass.timeZone}</span>
         </dd>
         <dt>{pt(lang, 'passEntries')}</dt>
         <dd className="mono">

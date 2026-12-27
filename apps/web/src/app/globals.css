@@ -643,6 +643,21 @@ td:last-child {
   .answers {
     width: 224px;
   }
+  /* many columns: two buttons share a line only where there is room, and no column is squeezed to nothing */
+  table.roomy {
+    min-width: 760px;
+  }
+  table.roomy td.c {
+    white-space: normal;
+  }
+  .roomy .acts {
+    width: 216px;
+  }
+}
+@media (min-width: 821px) and (max-width: 1100px) {
+  .roomy .acts {
+    width: 112px;
+  }
 }
 .mut {
   color: var(--t2);

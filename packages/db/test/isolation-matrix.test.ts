@@ -195,6 +195,7 @@ const NO_DELETE = new Set([
   'user',
   'building_occupancy',
   'vehicle_inside',
+  'notification',
 ]);
 
 const admin = new pg.Pool({ connectionString: env('DATABASE_URL_ADMIN'), max: 2 });

@@ -602,6 +602,7 @@ export function GateApp(props: {
         <ResultCard
           shown={shown}
           lang={lang}
+          timeZone={props.timeZone}
           busy={busy}
           companies={companies}
           demo={demo}

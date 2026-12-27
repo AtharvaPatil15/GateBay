@@ -26,6 +26,8 @@ export interface Lookup {
     companyInside: number | null;
     companyLimit: number | null;
   };
+  /** The window of the pass that was named, so the guard can tell a visitor who came too early from a stranger. */
+  pass: { validFrom: Date; validTo: Date; when: 'before' | 'during' | 'after' } | null;
 }
 
 /** The status vocabulary of doc 04 (`/gate/events/batch`), plus the reasons an online entry is refused. */
@@ -430,6 +432,11 @@ export class GateService {
         totalBays: f.settings.totalBays,
         companyInside: f.vehicle?.company.inside ?? null,
         companyLimit: f.vehicle?.company.bayLimit ?? null,
+      },
+      pass: f.pass && {
+        validFrom: f.pass.validFrom,
+        validTo: f.pass.validTo,
+        when: f.now < f.pass.validFrom ? 'before' : f.now < f.pass.validTo ? 'during' : 'after',
       },
     };
   }

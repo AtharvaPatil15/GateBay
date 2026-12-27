@@ -6,6 +6,7 @@ import { AppError, forbidden, invalid, notFound } from '@gatebay/shared';
 import { z } from 'zod';
 import { plainInSandbox } from '../server/demo-text';
 import { problemCode } from '../server/messages';
+import { passWindow } from '../server/passes';
 import { CSV_MAX_BYTES } from '../server/fleet';
 import { services } from '../server/container';
 import {
@@ -327,6 +328,26 @@ export async function setStatusAction(f: FormData): Promise<void> {
   });
 }
 
+export async function changeMemberAction(f: FormData): Promise<void> {
+  const auth = await signedIn(f, ['building_manager']);
+  const userId = idOf(f, 'userId');
+  let to = '/people';
+  let notice: Parameters<typeof redirectWith>[1] = { ok: 'member_changed' };
+  try {
+    await services().auth.changeMember(
+      auth,
+      userId,
+      { role: str(f, 'wasRole'), companyId: str(f, 'wasCompanyId') || null },
+      { role: str(f, 'role'), companyId: str(f, 'companyId') || null },
+    );
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    notice = { e: problemCode(e), ...typed(f, 'member', 'role', 'companyId') };
+    to = `/people?edit=${userId}`;
+  }
+  await redirectWith(to, notice);
+}
+
 export async function registerDeviceAction(
   _: { key?: string; error?: string },
   f: FormData,
@@ -415,6 +436,10 @@ export async function saveSettingsAction(f: FormData): Promise<void> {
         hardTimeoutMinutes: n('hardTimeoutMinutes'),
         autoCloseHours: n('autoCloseHours'),
         approvalWindowMinutes: n('approvalWindowMinutes'),
+        passDefaultHours: n('passDefaultHours'),
+        passDefaultEntries: n('passDefaultEntries'),
+        photoRetentionDays: n('photoRetentionDays'),
+        eventRetentionMonths: n('eventRetentionMonths'),
       });
       return 'saved';
     },
@@ -429,6 +454,10 @@ export async function saveSettingsAction(f: FormData): Promise<void> {
       'hardTimeoutMinutes',
       'autoCloseHours',
       'approvalWindowMinutes',
+      'passDefaultHours',
+      'passDefaultEntries',
+      'photoRetentionDays',
+      'eventRetentionMonths',
     ),
   );
 }
@@ -532,20 +561,22 @@ export async function answerLinkAction(f: FormData): Promise<void> {
 export async function createPassAction(f: FormData): Promise<void> {
   const auth = await signedIn(f, ['company_admin', 'building_manager']);
   const companyId = str(f, 'companyId');
-  const hours = Number(str(f, 'hours')) || 4;
-  const days = Number(str(f, 'days')) || 0;
-  const validTo = new Date(Date.now() + hours * 3600_000 + days * 86400_000);
   let notice: Parameters<typeof redirectWith>[1];
   try {
     // In a demo sandbox a visitor name is plain text, so the link page cannot carry a link or a message (DEMO-9).
     plainInSandbox(auth.sandbox, str(f, 'visitorName'), 'plain_name_only');
+    const { timeZone } = await services().passes.formDefaults(auth);
     const r = await services().passes.create(auth, {
+      ...passWindow(
+        { starts: str(f, 'starts'), hours: str(f, 'hours'), ends: str(f, 'ends') },
+        timeZone,
+        new Date(),
+      ),
       visitorName: str(f, 'visitorName'),
       phone: str(f, 'phone'),
       email: str(f, 'email'),
       plate: str(f, 'plate'),
-      validTo,
-      maxEntries: Number(str(f, 'maxEntries')) || 1,
+      maxEntries: Number(str(f, 'maxEntries')),
       forceNew: str(f, 'forceNew') === '1',
       ...(companyId ? { companyId } : {}),
     });
@@ -562,7 +593,9 @@ export async function createPassAction(f: FormData): Promise<void> {
         'plate',
         'email',
         'phone',
+        'starts',
         'hours',
+        'ends',
         'maxEntries',
         'forceNew',
       ),

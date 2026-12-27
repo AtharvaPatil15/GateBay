@@ -1,4 +1,4 @@
-export { dateText, dateTimeText, sinceText, timeText } from '../../lib/time';
+export { dateText, dateTimeText, rangeText, sinceText, timeText } from '../../lib/time';
 
 /** A plate as people read it: MH12AB1234 becomes MH 12 AB 1234. Falls back to the stored text. */
 export function showPlate(p: string): string {

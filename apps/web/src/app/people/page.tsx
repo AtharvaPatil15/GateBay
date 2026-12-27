@@ -1,7 +1,8 @@
+import Link from 'next/link';
 import { services } from '../../server/container';
 import { readNotice } from '../../server/flash';
 import { requireAuth } from '../../server/session';
-import { inviteAction, setStatusAction } from '../actions';
+import { changeMemberAction, inviteAction, setStatusAction } from '../actions';
 import { Flash } from '../_ui/Flash';
 import { Shell } from '../_ui/Shell';
 import { q1 } from '../_ui/format';
@@ -35,22 +36,83 @@ export default async function People({
     directory.listPeople(auth),
     fleet.listCompanies(auth),
   ]);
-  // Two buttons side by side need a wider column, only while someone is waiting to accept.
-  const resend = !auth.sandbox && people.some((p) => p.status === 'INVITED');
+  // Whoever is being changed. Never another building manager and never yourself: the database refuses both.
+  const editing = people.find(
+    (p) =>
+      p.userId === q1(q.edit) &&
+      p.userId !== auth.userId &&
+      ['guard', 'company_admin'].includes(p.role),
+  );
+  const changed = notice?.form === 'member' ? notice.values : undefined;
   return (
     <Shell auth={auth} current="people" title="People" sub={`${people.length} with access`}>
       <Flash notice={notice} />
       <div className="page">
+        {editing ? (
+          <section aria-label="Change a person">
+            <div className="sh">
+              <h2>Change {editing.name}</h2>
+              <Link className="link" href="/people">
+                Cancel
+              </Link>
+            </div>
+            <form
+              action={changeMemberAction}
+              className="row"
+              key={changed ? notice!.nonce : `${editing.userId}-${editing.role}`}
+            >
+              <input type="hidden" name="csrf" value={auth.csrf} />
+              <input type="hidden" name="userId" value={editing.userId} />
+              <input type="hidden" name="wasRole" value={editing.role} />
+              <input type="hidden" name="wasCompanyId" value={editing.companyId ?? ''} />
+              <div className="field">
+                <label htmlFor="m-role">Role</label>
+                <select
+                  className="in"
+                  id="m-role"
+                  name="role"
+                  defaultValue={changed?.role ?? editing.role}
+                >
+                  <option value="guard">Guard</option>
+                  <option value="company_admin">Company admin</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="m-company">Company</label>
+                <select
+                  className="in"
+                  id="m-company"
+                  name="companyId"
+                  defaultValue={changed?.companyId ?? editing.companyId ?? ''}
+                >
+                  <option value="">None (guards)</option>
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button className="btn primary wide" type="submit">
+                Save change
+              </button>
+            </form>
+            <p className="mut" style={{ marginTop: 8 }}>
+              This signs the person out everywhere. A guard signs in on a registered device; a
+              company admin gets a code by email. Their password stays the same.
+            </p>
+          </section>
+        ) : null}
         <section aria-label="People with access">
           <div className="tw">
-            <table>
+            <table className="roomy">
               <colgroup>
-                <col style={{ width: 200 }} />
+                <col style={{ width: 160 }} />
                 <col />
                 <col style={{ width: 136 }} />
                 <col style={{ width: 160 }} />
                 <col style={{ width: 104 }} />
-                <col style={{ width: resend ? 232 : 112 }} />
+                <col className="acts" />
               </colgroup>
               <thead>
                 <tr>
@@ -94,6 +156,13 @@ export default async function People({
                               justifyContent: 'end',
                             }}
                           >
+                            <Link
+                              className="btn quiet"
+                              href={`/people?edit=${p.userId}`}
+                              aria-label={`Change ${p.name}`}
+                            >
+                              Change
+                            </Link>
                             {p.status === 'INVITED' && !auth.sandbox ? (
                               <form action={inviteAction}>
                                 <input type="hidden" name="csrf" value={auth.csrf} />
@@ -195,8 +264,8 @@ export default async function People({
               <p className="mut" style={{ marginTop: 8 }}>
                 {auth.sandbox ? 'Invitations are switched off in the demo. ' : ''}
                 The person gets a link that works once for 7 days. If it expired or was cancelled,
-                invite them again: the new link replaces the old one. To change a role, disable the
-                person and invite them again with the new role.
+                invite them again: the new link replaces the old one. To give someone another role
+                or company, use Change in the list.
               </p>
             </div>
           </details>

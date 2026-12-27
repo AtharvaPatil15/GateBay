@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { parseLogFilter } from '../../server/building';
+import { EXPORT_MAX, parseLogFilter } from '../../server/building';
 import { services } from '../../server/container';
 import { requireAuth } from '../../server/session';
 import { Shell } from '../_ui/Shell';
@@ -27,9 +27,10 @@ export default async function Log({
   const flat = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, q1(v)]));
   const filter = parseLogFilter(flat);
   const { building, fleet } = services();
-  const [page, companies] = await Promise.all([
+  const [page, companies, cut] = await Promise.all([
     building.log(auth, filter),
     fleet.listCompanies(auth),
+    building.exportIsCut(auth, filter),
   ]);
 
   const keep = new URLSearchParams();
@@ -92,6 +93,13 @@ export default async function Log({
           Download CSV
         </a>
       </form>
+
+      {cut ? (
+        <p className="msg" role="note">
+          More than {EXPORT_MAX} events match. The CSV file holds only the newest {EXPORT_MAX}. For
+          the rest, choose a shorter date range or another filter, press Filter and download again.
+        </p>
+      ) : null}
 
       <div className="page">
         <section aria-label="Gate events">
