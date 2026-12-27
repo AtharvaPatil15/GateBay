@@ -25,7 +25,7 @@ export function RequestCard(props: {
   const over = !open && req.status !== 'APPROVED';
   const tone = toneOf(req.status);
   return (
-    <section className={`gresult ${tone}`} aria-live="assertive">
+    <section className={`gresult ${tone}${open ? ' waiting' : ''}`} aria-live="assertive">
       <Headline tone={tone}>
         {open
           ? L(req.status === 'PENDING' ? 'reqWaiting' : 'reqEscalated', { company: req.company })
