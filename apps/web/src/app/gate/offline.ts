@@ -228,7 +228,8 @@ async function sendQueue(send: Send, owner: string): Promise<SendResult> {
 export const handOver = (send: Send, owner: string) => oneAtATime(() => handOverQueue(send, owner));
 
 async function handOverQueue(send: Send, owner: string): Promise<{ handed: number; left: number }> {
-  const all = (await waiting(owner)).mine;
+  // Oldest first, because that is what the server keeps of a batch it has no room for.
+  const all = (await waiting(owner)).mine.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   let handed = 0;
   let size = BATCH;
   try {
@@ -240,6 +241,11 @@ async function handOverQueue(send: Send, owner: string): Promise<{ handed: numbe
       if (r.ok) {
         for (const e of chunk) await remove(e.seq!);
         handed += chunk.length;
+      } else if (r.json.error?.code === 'revoked_full' && chunk.length > 1) {
+        // The server may have kept a part, and does not say which. A repeat is recognised there, so smaller batches
+        // find out, and the guard is told the right number.
+        size = Math.ceil(chunk.length / 2);
+        continue;
       } else if (r.status !== 400) {
         break; // the limit of this device is reached, or this browser lost its key: the rest would fare no better
       } else if (chunk.length > 1) {

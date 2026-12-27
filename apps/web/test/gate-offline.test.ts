@@ -292,13 +292,52 @@ describe('entries still on a phone whose device was revoked (known issue 21)', (
     ['a busy server', () => json(503, {})],
     ['a Wi-Fi sign-in page', () => new Response('<html>', { status: 200 })],
     ['a lost key', () => json(401, { error: { code: 'proof_invalid' } })],
-    ['the limit for the device', () => json(409, { error: { code: 'revoked_full' } })],
   ])('stay on the phone after %s, and are asked about only once', async (_name, reply) => {
     for (let n = 0; n < 3; n++) await enqueue(entry(n));
     fetchMock.mockImplementation(reply);
     expect(await handOver(send, ME)).toEqual({ handed: 0, left: 3 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(await pending()).toHaveLength(3);
+  });
+
+  /** As gate_quarantine does it: keeps the oldest it has room for, knows a repeat, and says when some were left out. */
+  const deviceWithRoom = (room: number) => {
+    const stored = new Set<string>();
+    fetchMock.mockImplementation((_url, init) => {
+      const { events } = JSON.parse(init.body as string) as { events: QueuedEvent[] };
+      const fresh = events
+        .filter((e) => !stored.has(e.clientEventId))
+        .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+      for (const e of fresh.slice(0, room - stored.size)) stored.add(e.clientEventId);
+      return fresh.some((e) => !stored.has(e.clientEventId))
+        ? json(409, { error: { code: 'revoked_full' } })
+        : json(200, { ok: true });
+    });
+    return stored;
+  };
+
+  it.each([
+    [8, 5],
+    [250, 130],
+    [3, 0],
+  ])('counts what the server took of %i when it has room for %i', async (n, room) => {
+    for (let i = 0; i < n; i++) await enqueue(entry(i));
+    const stored = deviceWithRoom(room);
+    expect(await handOver(send, ME)).toEqual({ handed: room, left: n - room });
+    expect((await pending()).map((e) => e.clientEventId).filter((id) => stored.has(id))).toEqual(
+      [],
+    );
+    expect(await pending()).toHaveLength(n - room);
+    expect(fetchMock.mock.calls.length).toBeLessThan(20);
+  });
+
+  it('counts right when the clock was set back between two entries', async () => {
+    await enqueue(entry(5));
+    await enqueue(entry(1)); // made later, but it carries the older time
+    const stored = deviceWithRoom(1);
+    expect(await handOver(send, ME)).toEqual({ handed: 1, left: 1 });
+    expect([...stored]).toEqual(['id-1']);
+    expect((await pending()).map((e) => e.clientEventId)).toEqual(['id-5']);
   });
 
   it('are not held back by one the server refuses', async () => {
