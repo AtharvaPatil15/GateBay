@@ -451,8 +451,8 @@ BEGIN
 END $$;
 
 -- 4. Deleting a company (or a building) takes the membership of its people with it. A disabled account left without any
--- place belongs to nobody, so a building manager may invite it again like one whose only place is here; before, its address was blocked
--- for good. The link still goes to the address itself, and the old password, links and sessions end.
+-- place belongs to nobody, so a building manager may invite it again like one whose only place is here; before, its
+-- address was blocked for good. The link still goes to the address itself, and the old password, links and sessions end.
 CREATE OR REPLACE FUNCTION invite_user(p_email text, p_display_name text, p_role membership_role, p_building_id uuid,
                                        p_company_id uuid, p_token_hash text, p_expires_at timestamptz)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
@@ -464,10 +464,16 @@ BEGIN
     END IF;
     SELECT u.id INTO v_user FROM "user" u
      WHERE u.email = lower(p_email) AND u.status IN ('INVITED', 'DISABLED') AND u.sandbox_id IS NULL
-       AND (SELECT count(*) = 0 OR count(*) = 1 AND bool_and(m.building_id IS NOT DISTINCT FROM p_building_id
-                                             AND m.role IN ('company_admin', 'guard'))
-              FROM membership m WHERE m.user_id = u.id)
-       FOR UPDATE OF u;
+       FOR UPDATE;
+    -- A statement of its own, so it sees what another invitation did while this one waited for the row. In one statement
+    -- two managers could both see an account without a place. A new membership needs the row too, so none can slip in.
+    IF v_user IS NOT NULL AND EXISTS (
+         SELECT 1 FROM membership m WHERE m.user_id = v_user
+          GROUP BY m.user_id
+         HAVING count(*) > 1 OR NOT bool_and(m.building_id IS NOT DISTINCT FROM p_building_id
+                                             AND m.role IN ('company_admin', 'guard'))) THEN
+      v_user := NULL; -- not theirs to reuse: the INSERT below fails on the address
+    END IF;
   ELSIF app_role() = 'platform_admin' THEN
     IF p_role <> 'building_manager' THEN
       RAISE EXCEPTION 'forbidden' USING ERRCODE = 'insufficient_privilege';
@@ -484,7 +490,8 @@ BEGIN
     -- nothing of the old account may still open a door: no password, no link, no session
     UPDATE "user" SET display_name = p_display_name, status = 'INVITED', password_hash = NULL, mfa_enabled = false
      WHERE id = v_user;
-    UPDATE membership SET company_id = p_company_id, role = p_role WHERE user_id = v_user;
+    UPDATE membership SET company_id = p_company_id, role = p_role
+     WHERE user_id = v_user AND building_id = p_building_id;
     IF NOT FOUND THEN
       INSERT INTO membership (user_id, building_id, company_id, role) VALUES (v_user, p_building_id, p_company_id, p_role);
     END IF;
