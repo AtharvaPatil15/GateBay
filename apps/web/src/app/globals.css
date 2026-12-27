@@ -1406,7 +1406,16 @@ details.add .body {
   min-height: 65px; /* a row keeps its height when its button becomes a message */
 }
 .glist li > div {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+}
+.glist li .mono {
+  font-size: 15px;
+}
+.glist li .mut {
+  font-size: 13px;
+  line-height: 18px;
 }
 .glist li .btn,
 .gleft {

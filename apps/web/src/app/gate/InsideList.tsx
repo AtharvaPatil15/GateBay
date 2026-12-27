@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { showPlate } from '../_ui/format';
 import type { Lang } from './i18n';
 import { say, type Act, type Inside } from './types';
 import { clock } from './view';
@@ -77,9 +78,8 @@ export function InsideList(props: {
           {rows.map(({ row: i, how }, at) => (
             <li key={i.plate}>
               <div>
-                <span className="mono">{i.plate}</span>
+                <span className="mono">{showPlate(i.plate)}</span>
                 <span className="mut">
-                  {' '}
                   {i.company ?? L('visitor')} · {L('since', { t: clock(i.since, lang, timeZone) })}
                 </span>
               </div>
