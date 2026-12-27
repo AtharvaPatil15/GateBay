@@ -255,6 +255,21 @@ describe('gate log', () => {
     await rejects(building.log(guard, {}), 'forbidden');
   });
 
+  it('is filtered by plate, as typed or in part, on screen and in the file', async () => {
+    for (const plate of ['MH12PF7001', 'MH12PF7002'])
+      await gate.turnAway(guard, { clientEventId: randomUUID(), gateId: ID.gateA, plate });
+    const find = async (plate: string) =>
+      (await building.log(mgr, parseLogFilter({ plate }))).rows.map((r) => r.plate);
+    expect(await find('mh 12 pf-7001')).toEqual(['MH12PF7001']);
+    expect((await find('PF700')).sort()).toEqual(['MH12PF7001', 'MH12PF7002']);
+    expect(await find('MH12PF7003')).toEqual([]);
+    const { csv } = await building.exportLog(mgr, parseLogFilter({ plate: 'MH12PF7002' }));
+    expect(csv).toContain('MH12PF7002');
+    expect(csv).not.toContain('MH12PF7001');
+    // another company's plate stays out of reach
+    expect((await building.log(admin2, { plate: 'PF700' })).rows).toEqual([]);
+  });
+
   it('pages newest first without repeats or gaps', async () => {
     for (let i = 0; i < LOG_PAGE + 5; i++)
       await gate.turnAway(guard, {
@@ -306,7 +321,7 @@ describe('gate log', () => {
       const { csv, truncated } = await building.exportLog(mgr, { result: 'TURNED_AWAY' });
       expect(truncated).toBe(false);
       const lines = csv.trim().split('\r\n');
-      expect(lines[0]).toBe('time,direction,plate,company,result,reason,flagged,gate');
+      expect(lines[0]).toBe('time,direction,plate,company,result,reason,flagged,gate,sent_later');
       const row = lines.find((l) => l.includes('MH12CS0001'))!;
       expect(row).toContain(`"'=HYPERLINK(""x"")"`);
       expect(await exports()).toBe(before + 1);
@@ -316,6 +331,38 @@ describe('gate log', () => {
     } finally {
       await f.admin.query(`UPDATE gate SET name = 'Main gate A' WHERE id = $1`, [ID.gateA]);
     }
+  });
+});
+
+describe('an entry that was sent long after it happened', () => {
+  it('says how much later, in the log and in the file; one that came at once says nothing', async () => {
+    const MIN = 60_000;
+    const late = ['MH12SL0001', 'MH12SL0002', 'MH12SL0003'] as const;
+    const minutes = [185, 40, 14];
+    const online = 'MH12SL0004';
+    await gate.batch(
+      guard,
+      late.map((plate, i) => ({
+        clientEventId: randomUUID(),
+        gateId: ID.gateA,
+        direction: 'OUT' as const,
+        plate,
+        occurredAt: new Date(Date.now() - minutes[i]! * MIN),
+      })),
+    );
+    await gate.record(guard, {
+      clientEventId: randomUUID(),
+      gateId: ID.gateA,
+      direction: 'OUT',
+      plate: online,
+    });
+    const rows = (await building.log(mgr, { flaggedOnly: true })).rows;
+    const of = (plate: string) => rows.find((r) => r.plate === plate)!.sentLater;
+    expect([...late, online].map(of)).toEqual(['sent 3 h later', 'sent 40 min later', null, null]); // prettier-ignore
+    const { csv } = await building.exportLog(mgr, {});
+    const line = (plate: string) => csv.split('\r\n').find((l) => l.includes(plate))!;
+    expect(line(late[0])).toMatch(/,sent 3 h later$/);
+    expect(line(online)).toMatch(/,$/);
   });
 });
 
@@ -339,13 +386,15 @@ describe('an export that reaches the cap (AC-LOG-4)', () => {
       const rows = csvRows(cut.csv);
       expect(rows).toHaveLength(EXPORT_MAX + 1);
       expect(rows.at(-1)).toContain(`Stopped at ${EXPORT_MAX} rows`);
-      expect(rows.at(-1)).toContain('2026-03-01T18:31:00.000Z'); // the oldest row that is in the file
+      expect(rows.at(-1)).toContain('2026-03-02T00:01:00+05:30'); // the oldest row that is in the file
 
       const day = { ...all, toDay: '2026-03-02' };
       expect(await building.exportIsCut(mgr, day)).toBe(false);
       const whole = await building.exportLog(mgr, day);
       expect(whole.truncated).toBe(false);
       expect(csvRows(whole.csv)).toHaveLength(24 * 60);
+      // The day that was asked for is the day in the file: building time with its offset, not UTC.
+      expect(csvRows(whole.csv).every((r) => /^2026-03-02T[\d:]{8}\+05:30,/.test(r))).toBe(true);
 
       // Exactly the cap is complete. Another company's admin has none of these events.
       await f.admin.query(
@@ -370,8 +419,10 @@ describe('parseLogFilter', () => {
         company: ID.companyA1,
         result: 'DENIED',
         flagged: '1',
+        plate: ' mh 12 ab-1234 ',
       }),
     ).toMatchObject({
+      plate: 'MH12AB1234',
       fromDay: '2026-12-01',
       toDay: '2026-12-22',
       companyId: ID.companyA1,
@@ -384,6 +435,7 @@ describe('parseLogFilter', () => {
       company: "'; drop",
       result: 'ALL',
       flagged: 'yes',
+      plate: "-- '",
     });
     expect(junk).toEqual({});
   });

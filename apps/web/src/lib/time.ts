@@ -40,6 +40,14 @@ export function sinceText(d: Date | string, now = new Date()): string {
   return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
 }
 
+/** "sent 3 h later" for an event that reached us more than 15 minutes after it happened, otherwise null. */
+export function laterText(happened: Date, received: Date): string | null {
+  const late = received.getTime() - happened.getTime();
+  if (late <= 15 * 60_000) return null;
+  const mins = Math.floor(late / 60_000);
+  return `sent ${mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h`} later`;
+}
+
 /** "2027-01-10 09:00 to 18:00", or both days when the end is on another one. */
 export function rangeText(from: Date | string, to: Date | string, timeZone: string): string {
   const end = dateTimeText(to, timeZone);
@@ -67,6 +75,21 @@ export function zoneOffsetMs(tz: string, atMs: number): number {
     Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!) -
     Math.floor(atMs / 1000) * 1000
   );
+}
+
+/** A moment for a file: the building's wall clock with its offset, so an hour that happens twice stays two hours. */
+export function isoLocal(d: Date, timeZone: string): string {
+  let zone = timeZone;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    zone = 'Asia/Kolkata';
+  }
+  const offset = zoneOffsetMs(zone, d.getTime()) / 60_000;
+  const two = (n: number) => String(Math.trunc(n)).padStart(2, '0');
+  const sign = offset < 0 ? '-' : '+';
+  const abs = Math.abs(offset);
+  return `${dateText(d, zone)}T${timeText(d, zone)}${sign}${two(abs / 60)}:${two(abs % 60)}`;
 }
 
 /**
