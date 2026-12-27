@@ -508,6 +508,7 @@ model visitor_pass {
   @@unique([building_id, code_hmac], map: "visitor_pass_active_code_key", where: raw("(status = 'ACTIVE'::pass_status)"))
   @@unique([id, building_id])
   @@index([company_id], map: "visitor_pass_company_idx")
+  @@index([building_id, created_at], map: "visitor_pass_building_created_idx")
   @@index([valid_to], map: "visitor_pass_active_end_idx", where: raw("(status = 'ACTIVE'::pass_status)"))
 }
 

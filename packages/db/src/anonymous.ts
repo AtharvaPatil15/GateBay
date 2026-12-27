@@ -108,10 +108,11 @@ export interface AnonymousApi {
     tokenHash: string,
     kind: 'INVITATION' | 'PASSWORD_RESET',
   ): Promise<{ email: string } | null>;
+  /** After a right code, `passwordHash` is the one the code step was opened with. */
   otpAttempt(
     challengeId: string,
     codeHash: string,
-  ): Promise<{ userId: string | null; outcome: OtpOutcome }>;
+  ): Promise<{ userId: string | null; outcome: OtpOutcome; passwordHash: string | null }>;
 }
 
 export function anonymousApi(db: PrismaClient): AnonymousApi {
@@ -336,10 +337,15 @@ export function anonymousApi(db: PrismaClient): AnonymousApi {
       return own[0] ? { email: own[0].email } : null;
     },
     async otpAttempt(challengeId, codeHash) {
-      const rows = await db.$queryRaw<{ out_user_id: string | null; out_outcome: OtpOutcome }[]>`
-        SELECT * FROM otp_attempt(${challengeId}::uuid, ${codeHash})`;
+      const rows = await db.$queryRaw<
+        { out_user_id: string | null; out_outcome: OtpOutcome; out_password_hash: string | null }[]
+      >`SELECT * FROM otp_attempt(${challengeId}::uuid, ${codeHash})`;
       const r = rows[0];
-      return { userId: r?.out_user_id ?? null, outcome: r?.out_outcome ?? 'unknown' };
+      return {
+        userId: r?.out_user_id ?? null,
+        outcome: r?.out_outcome ?? 'unknown',
+        passwordHash: r?.out_password_hash ?? null,
+      };
     },
   };
 }

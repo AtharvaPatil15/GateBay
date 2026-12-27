@@ -52,6 +52,8 @@ export {
   appendAudit,
   changeMembership,
   inviteUser,
+  openCodeStep,
+  openSession,
   registerSessionKey,
   revokeDevice,
   setUserStatus,

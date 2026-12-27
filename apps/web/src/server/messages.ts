@@ -88,6 +88,7 @@ const TEXT: Record<string, string> = {
   invalid_pass_phone: 'The phone number can be at most 20 characters.',
   invalid_pass_entries: 'Entries is a whole number from 1 to 50.',
   purpose_too_long: 'The purpose can be at most 80 characters.',
+  too_many_passes: 'Too many passes were made in the last hour. Try again later.',
   too_many_requests: 'Too many requests. Wait a minute and try again.',
 };
 export function errorText(code: string | undefined): string | null {
