@@ -1,3 +1,4 @@
+import { showPlate } from '../_ui/format';
 import { t, type Key, type Lang } from './i18n';
 import { say, type Act, type Shown } from './types';
 import { dayClock, offlineNotes, passNote, resultHeadline, resultTone, type Lookup } from './view';
@@ -30,7 +31,7 @@ export function ResultCard(props: {
   return (
     <section className={`gresult ${tone}`} aria-live="assertive">
       <div className="gh">{headline}</div>
-      <div className="gp mono">{v.plate}</div>
+      <div className="gp mono">{showPlate(v.plate)}</div>
       {offline ? (
         <>
           {v.company ? <p className="gwhy">{v.company.name}</p> : null}

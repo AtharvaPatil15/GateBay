@@ -19,7 +19,16 @@ export interface Req {
   id: string;
   plate: string;
   company: string;
-  status: 'PENDING' | 'ESCALATED' | 'APPROVED' | 'DECLINED' | 'EXPIRED' | 'CANCELLED' | 'REVOKED';
+  status:
+    | 'PENDING'
+    | 'ESCALATED'
+    | 'APPROVED'
+    | 'DECLINED'
+    | 'EXPIRED'
+    | 'CANCELLED'
+    | 'REVOKED'
+    /** Approved, but the time in which the vehicle may come in has passed. */
+    | 'RAN_OUT';
 }
 export const OPEN = ['PENDING', 'ESCALATED'];
 

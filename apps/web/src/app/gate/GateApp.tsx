@@ -11,8 +11,8 @@ import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
 import type { PassEntry } from './qr';
 import { makeSend } from './send';
-import { errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
-import { useOpenRequest } from './useOpenRequest';
+import { OPEN, errKey, say, type Gate, type Inside, type Msg, type Req, type Shown } from './types';
+import { useRequests } from './useRequests';
 import { offlineLook, type Lookup } from './view';
 
 const LAST_SYNC_MS = 60_000;
@@ -64,7 +64,7 @@ export function GateApp(props: {
   // Photos of checked plates, by plate, until the car goes in, out or away: a company may take a while to answer.
   const photos = useRef(new Map<string, string>());
   const [samplesOpen, setSamplesOpen] = useState(false);
-  const [req, setReq] = useOpenRequest(send);
+  const [reqs, setReqs, refreshRequest] = useRequests(send, setOnline);
   const [askCompany, setAskCompany] = useState(companies[0]?.id ?? '');
   const [purpose, setPurpose] = useState('');
   const [passCode, setPassCode] = useState('');
@@ -91,14 +91,18 @@ export function GateApp(props: {
   }
 
   /** The server no longer accepts this session: the saved plate list and saved request go now (PRD FR-13). Unsent events stay. */
-  const dropSavedData = useCallback(async (why?: string) => {
-    await store.wipeCache();
-    cache.current = null;
-    localStorage.removeItem('gb-req');
-    setInside([]);
-    if (why === 'device_revoked') setRevoked(true);
-    setMsg({ key: why === 'key_lost' ? 'err_key_lost' : 'err_unauthenticated', kind: 'err' });
-  }, []);
+  const dropSavedData = useCallback(
+    async (why?: string) => {
+      await store.wipeCache();
+      cache.current = null;
+      localStorage.removeItem('gb-req');
+      setReqs([]);
+      setInside([]);
+      if (why === 'device_revoked') setRevoked(true);
+      setMsg({ key: why === 'key_lost' ? 'err_key_lost' : 'err_unauthenticated', kind: 'err' });
+    },
+    [setReqs],
+  );
 
   /** A call failed: our server's refusal is put into words, and anything else means there is no connection. */
   const failed = useCallback((err: unknown) => {
@@ -215,8 +219,11 @@ export function GateApp(props: {
         gateId,
         ...(photoId ? { plateReadId: photoId } : {}),
       });
-      setShown({ look, offline: false });
       setOnline(true);
+      // A company is being asked about this car already: its card is the answer, and a second request would not help.
+      const open = reqs.some((r) => OPEN.includes(r.status) && r.plate === look.plate);
+      if (open && look.outcome === 'ASK') return setMsg({ key: 'alreadyAsked', kind: 'ok' });
+      setShown({ look, offline: false });
     } catch (err) {
       if (isRefusal(err)) failed(err);
       else {
@@ -356,8 +363,8 @@ export function GateApp(props: {
     }
     photos.current.delete(plateKey(plateText));
     setShown(null);
-    // Only the request this action belongs to is finished; another plate's open request stays on screen.
-    setReq((cur) => (cur && extra.requestId === cur.id ? null : cur));
+    // This car is dealt with, wherever the button was pressed. The cards of other cars stay.
+    setReqs((cur) => cur.filter((r) => plateKey(r.plate) !== plateKey(plateText)));
     setPlate('');
     acting.current = false;
     setBusy(false);
@@ -374,12 +381,13 @@ export function GateApp(props: {
         companyId: askCompany,
         purpose,
       });
-      setReq({
+      const req: Req = {
         id: r.id,
         plate: look.plate,
         company: companies.find((c) => c.id === askCompany)?.name ?? '',
         status: 'PENDING',
-      });
+      };
+      setReqs((cur) => [...cur.filter((x) => x.plate !== req.plate), req]);
       setShown(null);
       setPurpose('');
     } catch (err) {
@@ -388,17 +396,14 @@ export function GateApp(props: {
     setBusy(false);
   }
 
-  async function cancelRequest() {
-    if (!req) return;
+  async function cancelRequest(id: string) {
     setBusy(true);
     try {
-      const r = await call<{ cancelled: boolean }>(send, `/api/requests/${req.id}/cancel`, {});
-      if (r.cancelled) setReq({ ...req, status: 'CANCELLED' });
-      else {
-        // Someone answered a moment earlier: show what really happened.
-        const cur = await call<{ status: Req['status'] }>(send, `/api/requests/${req.id}`);
-        setReq({ ...req, status: cur.status });
-      }
+      const r = await call<{ cancelled: boolean }>(send, `/api/requests/${id}/cancel`, {});
+      if (r.cancelled)
+        setReqs((cur) => cur.map((x) => (x.id === id ? { ...x, status: 'CANCELLED' } : x)));
+      // Someone answered a moment earlier: show what really happened.
+      else await refreshRequest(id);
     } catch (err) {
       failed(err);
     }
@@ -689,15 +694,20 @@ export function GateApp(props: {
         />
       ) : null}
 
-      {req ? (
-        <RequestCard
-          req={req}
-          lang={lang}
-          busy={busy}
-          act={act}
-          cancel={() => void cancelRequest()}
-        />
-      ) : null}
+      {reqs
+        // A car just checked is answered by its result, which is newer than the card.
+        .filter((r) => !shown || plateKey(r.plate) !== plateKey(shown.look.plate))
+        .map((r) => (
+          <RequestCard
+            key={r.id}
+            req={r}
+            lang={lang}
+            busy={busy}
+            act={act}
+            cancel={() => void cancelRequest(r.id)}
+            close={() => setReqs((cur) => cur.filter((x) => x.id !== r.id))}
+          />
+        ))}
 
       <PassForm
         lang={lang}
