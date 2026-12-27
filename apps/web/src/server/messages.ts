@@ -5,6 +5,8 @@ const TEXT: Record<string, string> = {
   invalid_credentials: 'Email or password is not right.',
   too_many_attempts: 'Too many attempts. Wait a few minutes and try again.',
   invalid_code: 'That code is not right.',
+  browser_key_missing:
+    'This browser did not send its sign-in key. Try again. If it stays like this, allow this site to store data.',
   code_expired: 'That code has expired. Sign in again to get a new one.',
   link_invalid: 'This link has expired or was already used.',
   plate_in_use: 'This plate is already registered in the building.',

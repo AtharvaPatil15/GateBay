@@ -73,6 +73,18 @@ export async function revokeDevice(tx: Tx, deviceId: string): Promise<boolean> {
   return rows[0]!.ok;
 }
 
+/** Ties a device session to the key of one browser. The first key stays: another one is 'taken'. */
+export async function registerSessionKey(
+  tx: Tx,
+  sessionId: string,
+  publicKey: string,
+): Promise<'registered' | 'same' | 'taken'> {
+  const rows = await tx.$queryRaw<
+    { r: 'registered' | 'same' | 'taken' }[]
+  >`SELECT session_register_key(${sessionId}::uuid, ${publicKey}) AS r`;
+  return rows[0]!.r;
+}
+
 /** The SQLSTATE of a database error, if there is one (for example 23505 unique violation, 42501 privilege). */
 export function dbErrorCode(err: unknown): string | undefined {
   const prisma = (err as { code?: string })?.code;

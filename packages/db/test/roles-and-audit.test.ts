@@ -279,6 +279,7 @@ const DEFINER_FUNCTIONS = [
   'ensure_building_occupancy',
   'gate_commit',
   'gate_facts',
+  'gate_quarantine',
   'gate_refuse',
   'invite_user',
   'membership_audit',
@@ -311,6 +312,7 @@ const DEFINER_FUNCTIONS = [
   'resolve_session',
   'resolve_sync_issue',
   'revoke_device',
+  'session_register_key',
   'session_touch',
   'set_user_status',
 ];
