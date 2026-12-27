@@ -201,7 +201,7 @@ describe('a change between the account lookup and the session', () => {
       { userId: ID.guardA, buildingId: ID.buildingA, role: 'guard' },
       (tx) => tx.$queryRaw<{ ok: boolean }[]>`
         SELECT session_open(${oldHash}, 'guard', ${ID.buildingA}::uuid, ${deviceId}::uuid, false, ${hashToken(newToken())},
-                            now() + interval '1 hour') AS ok`,
+                            now() + interval '1 hour', NULL) AS ok`,
     );
     expect(direct[0]!.ok).toBe(false);
   });
@@ -262,7 +262,7 @@ describe('the web role has no other way to open a session or a code step', () =>
       (
         await f.db.withContext({ userId: ID.mgrA }, (tx) =>
           tx.$queryRawUnsafe<{ ok: boolean }[]>(
-            `SELECT session_open($1, $2::membership_role, $3::uuid, NULL, true, $4, now() + interval '1 hour') AS ok`,
+            `SELECT session_open($1, $2::membership_role, $3::uuid, NULL, true, $4, now() + interval '1 hour', NULL) AS ok`,
             hash,
             role,
             building,

@@ -11,10 +11,17 @@ export const metadata = { title: 'Sync issues' };
 
 const KIND: Record<string, string> = {
   TOO_OLD: 'Older than 72 hours, not recorded',
-  REVOKED_DEVICE: 'From a revoked device',
   DUPLICATE_IN: 'Entry for a vehicle already inside',
   OUT_WITHOUT_IN: 'Exit with no entry',
   OFFLINE_OVERRIDE: 'Admitted offline against a rule',
+  CLOCK_WRONG: 'Phone clock was ahead, recorded at the time it arrived',
+};
+
+/** Entries of a revoked phone are not in the gate log, so the list has to say what each one was. */
+const FROM_REVOKED = {
+  IN: 'Entry saved on a revoked device, not recorded',
+  OUT: 'Exit saved on a revoked device, not recorded',
+  none: 'Turned away on a revoked device, not recorded',
 };
 
 export default async function Sync({
@@ -63,7 +70,11 @@ export default async function Sync({
                     <tr key={i.id}>
                       <td>
                         <span className="st ask">
-                          <span>{KIND[i.kind] ?? i.kind}</span>
+                          <span>
+                            {i.kind === 'REVOKED_DEVICE'
+                              ? FROM_REVOKED[i.direction ?? 'none']
+                              : (KIND[i.kind] ?? i.kind)}
+                          </span>
                         </span>
                       </td>
                       <td className="mono">{i.plate ? showPlate(i.plate) : ''}</td>

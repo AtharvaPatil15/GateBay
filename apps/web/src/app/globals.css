@@ -1279,6 +1279,9 @@ details.add .body {
   height: 52px;
   font-size: 17px;
 }
+.btn.wide {
+  width: 100%;
+}
 .gmsg {
   margin: 12px 0 0;
   padding: 10px 12px;
@@ -1427,6 +1430,22 @@ details.add .body {
 .gpass .grow input {
   flex: 2;
   min-width: 0; /* or the button is pushed off a 320 px screen */
+}
+.gscan {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gscan video {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border: 1px solid #00000024;
+  border-radius: var(--r);
+  background: var(--t1);
+}
+.gscan p {
+  margin: 0;
 }
 
 /* demo sandbox: role switcher and links, tour steps, docs list */

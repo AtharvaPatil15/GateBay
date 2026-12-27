@@ -300,7 +300,16 @@ export class PassService {
     if (entry.token) {
       if (entry.token.length < 20 || entry.token.length > 100) return hit(null);
       const r = await this.db.anonymous.resolvePassToken(hashToken(entry.token));
-      return hit(r && r.buildingId === auth.buildingId ? r.passId : null);
+      if (!r || r.buildingId !== auth.buildingId) return hit(null);
+      // A used or cancelled pass is not found, the same as by its code. Without this the guard would be told that the
+      // vehicle is unknown, and not what is wrong with the pass.
+      const active = await this.db.withContext(toTenant(auth), (tx) =>
+        tx.visitor_pass.findFirst({
+          where: { id: r.passId, status: 'ACTIVE' },
+          select: { id: true },
+        }),
+      );
+      return hit(active?.id ?? null);
     }
     const code = (entry.code ?? '').replace(/\s/g, '');
     if (!/^\d{6}$/.test(code)) return hit(null);

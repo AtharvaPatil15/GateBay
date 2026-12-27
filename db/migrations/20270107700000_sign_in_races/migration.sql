@@ -29,7 +29,7 @@ END $$;
 
 -- The only way to a session. False when the account, the role or the tablet it was meant for changed in the meantime.
 CREATE FUNCTION session_open(p_password_hash text, p_role membership_role, p_building uuid, p_device uuid, p_mfa boolean,
-                             p_token_hash text, p_expires_at timestamptz)
+                             p_token_hash text, p_expires_at timestamptz, p_proof_key text)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 BEGIN
   IF NOT account_unchanged(p_password_hash) THEN RETURN false; END IF;
@@ -41,8 +41,10 @@ BEGIN
     PERFORM 1 FROM guard_device WHERE id = p_device AND building_id = p_building AND revoked_at IS NULL FOR SHARE;
     IF NOT FOUND THEN RETURN false; END IF;
   END IF;
-  INSERT INTO session (user_id, device_id, active_building_id, token_hash, mfa_passed, expires_at)
-  VALUES (app_user(), p_device, p_building, p_token_hash, p_mfa, p_expires_at);
+  -- only a gate phone's session is tied to a browser key
+  INSERT INTO session (user_id, device_id, active_building_id, token_hash, mfa_passed, expires_at, proof_key)
+  VALUES (app_user(), p_device, p_building, p_token_hash, p_mfa, p_expires_at,
+          CASE WHEN p_device IS NOT NULL THEN p_proof_key END);
   RETURN true;
 END $$;
 
@@ -97,7 +99,7 @@ DO $$
 DECLARE f text;
 BEGIN
   FOREACH f IN ARRAY ARRAY['user_close_code_steps()', 'account_unchanged(text)',
-    'session_open(text, membership_role, uuid, uuid, boolean, text, timestamptz)',
+    'session_open(text, membership_role, uuid, uuid, boolean, text, timestamptz, text)',
     'code_step_open(uuid, text, text, timestamptz)', 'otp_attempt(uuid, text)']
   LOOP
     EXECUTE format('ALTER FUNCTION %s OWNER TO app_definer', f);
@@ -105,7 +107,7 @@ BEGIN
   END LOOP;
 END $$;
 REVOKE CREATE ON SCHEMA public FROM app_definer;
-GRANT EXECUTE ON FUNCTION session_open(text, membership_role, uuid, uuid, boolean, text, timestamptz),
+GRANT EXECUTE ON FUNCTION session_open(text, membership_role, uuid, uuid, boolean, text, timestamptz, text),
   code_step_open(uuid, text, text, timestamptz), otp_attempt(uuid, text) TO app_rw;
 
 -- 2. Every reset request cancelled the link before it, so a stranger who kept asking kept killing the owner's fresh link.

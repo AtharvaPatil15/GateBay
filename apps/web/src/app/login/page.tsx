@@ -6,6 +6,7 @@ import { loginAction } from '../actions';
 import { readNotice } from '../../server/flash';
 import { Flash } from '../_ui/Flash';
 import { Gate } from '../_ui/Gate';
+import { BrowserKey } from './BrowserKey';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Sign in' };
@@ -53,6 +54,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
               spellCheck={false}
             />
             <span className="hint">Given to the gate tablet by the building manager.</span>
+            <BrowserKey />
           </div>
         </details>
         <button className="btn primary wide" type="submit">

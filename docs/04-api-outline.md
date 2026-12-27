@@ -91,7 +91,7 @@ Codes: `UNAUTHENTICATED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404, also used w
 | POST `/demo/switch-role` | sandbox user | (Built as a server action on the role buttons.) Body: role only. The sandbox comes from the session, never from the path or body. Rotates the session |
 | GET `/demo/outbox` | sandbox user | Messages that would have been sent (from `notification.body_rendered`) |
 | POST `/demo/reset` | sandbox user | Re-seed the caller's own sandbox |
-| GET `/platform/buildings` | PA | Read-only support views through `support_ro`; every call audited as SUPPORT |
+| `/platform` (page) | PA | List of real buildings, create one with its first gate and manager, invite a manager. No tenant data. Every change audited as SUPPORT with the building; viewing the list is not audited |
 | POST `/platform/buildings` | PA | Creates a building and invites its first manager |
 | POST `/platform/demo/invitations` | PA | Creates owner invitation links for the reserved sandbox pool |
 | POST `/platform/demo/pause` | PA | Stops new sandbox creation |

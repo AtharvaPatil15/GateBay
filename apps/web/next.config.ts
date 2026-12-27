@@ -1,11 +1,13 @@
 import type { NextConfig } from 'next';
 
+const PERMISSIONS = 'camera=(), microphone=(), geolocation=(), payment=()';
+
 const securityHeaders = [
   { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
   { key: 'X-Frame-Options', value: 'DENY' },
   { key: 'X-Content-Type-Options', value: 'nosniff' },
   { key: 'Referrer-Policy', value: 'same-origin' },
-  { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=()' },
+  { key: 'Permissions-Policy', value: PERMISSIONS },
   // Strict-Transport-Security is set per request in proxy.ts, because it depends on APP_URL at run time.
 ];
 
@@ -20,6 +22,11 @@ const config: NextConfig = {
       { source: '/:path*', headers: securityHeaders },
       { source: '/r/:path*', headers: linkHeaders },
       { source: '/p/:path*', headers: linkHeaders },
+      // The gate screen scans the QR code of a visitor pass. The last rule that sets a header wins.
+      {
+        source: '/gate',
+        headers: [{ key: 'Permissions-Policy', value: PERMISSIONS.replace('()', '(self)') }],
+      },
     ];
   },
   poweredByHeader: false,

@@ -7,7 +7,7 @@ This puts the public demo (synthetic data only) on one Linux server with Docker.
 | Part | Job |
 | --- | --- |
 | `caddy` | The only thing open to the internet. Gets the HTTPS certificate by itself and renews it |
-| `web` | The app. Exactly one: its sign-in and demo limits are kept in memory |
+| `web` | The app. Run one. The limits are shared through the database, but several at once have not been tested |
 | `worker` | Timeouts, clean-up of old demos and photos. Exactly one |
 | `postgres` | The database. Not reachable from the internet |
 | `setup` | Runs on each start: creates database roles, then applies migrations, then exits |
@@ -61,7 +61,7 @@ In the editor set:
 - `APP_URL` to the same with `https://` in front
 - `DEMO_CONTACT` to how people can ask you to take something down (optional, recommended)
 
-The passwords were generated for you. Keep a copy of this file in a password manager: without `APP_SECRET`, stored photos cannot be read.
+The passwords were generated for you. Keep a copy of this file in a password manager: without `APP_SECRET`, stored photos cannot be read. To change it, put the old one in `APP_SECRET_PREVIOUS` first: photos and gate phones keep working, but active visitor passes and demo invitation links must be made again.
 
 Start everything:
 
@@ -92,7 +92,7 @@ curl https://demo.yourname.dev/api/health
 
 If the certificate does not appear: `gb logs caddy`. The usual causes are a DNS record that has not spread yet or port 80 being closed.
 
-Nothing creates accounts on the server. There are no default logins: visitors only get private demo sandboxes.
+There are no default logins: visitors only get private demo sandboxes. `gb run --rm tools node --run admin:create -- EMAIL NAME` makes a platform admin for real buildings and prints a link that works once. Real accounts cannot finish signing in yet, because no real mailer exists to send the code.
 
 ## 7. Everyday commands
 
@@ -212,8 +212,8 @@ The app would then see the CDN's address for everyone. Set `CLIENT_IP_HEADER` to
 - No real email, SMS or WhatsApp: messages only appear in the demo outbox.
 - No alerts. Point an uptime monitor at `/api/health` and alert on the words `"database":"down"` or `"worker":"stale"`, not only the status code.
 - No automatic off-server backups, no point-in-time recovery, no encryption of the server's disk (ask your host).
-- One server, one web process. A restart or update means a short outage and resets the in-memory limits.
+- One server, one web process. A restart or update means a short outage.
 - Container health checks report a problem but do not restart a container that is still running.
 - The container scan in CI looks at the app image only, and only at problems that have a fix. The reader image, Postgres and Caddy are not scanned.
-- The reader has no password; it is protected only by being on a private network with the web app. Never publish its port.
+- The reader accepts photos only with `READER_SECRET`, which `make-env.sh` fills in. If your settings file is older, add it before you update, or the reader will not start. Still never publish its port.
 - This is a portfolio demo. Do not put real people's or vehicles' data in it.
