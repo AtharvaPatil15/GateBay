@@ -450,4 +450,50 @@ BEGIN
   out_status := 'created'; out_id := v_id; RETURN NEXT;
 END $$;
 
+-- 4. Deleting a company (or a building) takes the membership of its people with it. A disabled account left without any
+-- place belongs to nobody, so a building manager may invite it again like one whose only place is here; before, its address was blocked
+-- for good. The link still goes to the address itself, and the old password, links and sessions end.
+CREATE OR REPLACE FUNCTION invite_user(p_email text, p_display_name text, p_role membership_role, p_building_id uuid,
+                                       p_company_id uuid, p_token_hash text, p_expires_at timestamptz)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_user uuid;
+BEGIN
+  IF app_role() = 'building_manager' THEN
+    IF app_building() IS DISTINCT FROM p_building_id OR p_role NOT IN ('company_admin', 'guard') THEN
+      RAISE EXCEPTION 'forbidden' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    SELECT u.id INTO v_user FROM "user" u
+     WHERE u.email = lower(p_email) AND u.status IN ('INVITED', 'DISABLED') AND u.sandbox_id IS NULL
+       AND (SELECT count(*) = 0 OR count(*) = 1 AND bool_and(m.building_id IS NOT DISTINCT FROM p_building_id
+                                             AND m.role IN ('company_admin', 'guard'))
+              FROM membership m WHERE m.user_id = u.id)
+       FOR UPDATE OF u;
+  ELSIF app_role() = 'platform_admin' THEN
+    IF p_role <> 'building_manager' THEN
+      RAISE EXCEPTION 'forbidden' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  ELSE
+    RAISE EXCEPTION 'forbidden' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF v_user IS NULL THEN
+    v_user := gen_random_uuid();
+    INSERT INTO "user" (id, email, display_name, status) VALUES (v_user, lower(p_email), p_display_name, 'INVITED');
+    -- the check constraint and the composite key reject a company from another building or a wrong role shape
+    INSERT INTO membership (user_id, building_id, company_id, role) VALUES (v_user, p_building_id, p_company_id, p_role);
+  ELSE
+    -- nothing of the old account may still open a door: no password, no link, no session
+    UPDATE "user" SET display_name = p_display_name, status = 'INVITED', password_hash = NULL, mfa_enabled = false
+     WHERE id = v_user;
+    UPDATE membership SET company_id = p_company_id, role = p_role WHERE user_id = v_user;
+    IF NOT FOUND THEN
+      INSERT INTO membership (user_id, building_id, company_id, role) VALUES (v_user, p_building_id, p_company_id, p_role);
+    END IF;
+    UPDATE auth_token SET used_at = now() WHERE user_id = v_user AND used_at IS NULL;
+    UPDATE session SET revoked_at = now() WHERE user_id = v_user AND revoked_at IS NULL;
+  END IF;
+  INSERT INTO auth_token (kind, token_hash, user_id, building_id, expires_at)
+    VALUES ('INVITATION', p_token_hash, v_user, p_building_id, p_expires_at);
+  RETURN v_user;
+END $$;
+
 REVOKE CREATE ON SCHEMA public FROM app_definer;

@@ -267,10 +267,14 @@ describe('inviting somebody again', () => {
       await add('re.mgr@example.com', 'INVITED', [[ID.buildingA, 'building_manager', null]]);
       await add('re.demo@example.com', 'DISABLED', [[ID.buildingA, 'guard', null]], ID.sandboxA);
       await add('re.none@example.com', 'DISABLED', []);
+      await add('re.loose@example.com', 'ACTIVE', []);
       await add('re.ok@example.com', 'DISABLED', [[ID.buildingA, 'guard', null]]);
-      for (const who of ['active', 'other', 'both', 'mgr', 'demo', 'none'])
+      for (const who of ['active', 'other', 'both', 'mgr', 'demo'])
         expect(await taken(`re.${who}@example.com`), who).toBe('23505');
+      expect(await taken('re.loose@example.com')).toBe('23505');
       expect(await taken('re.ok@example.com')).toBe('accepted');
+      // Disabled and without a place anywhere (its company was deleted): nobody's account, so it is not blocked for good.
+      expect(await taken('re.none@example.com')).toBe('accepted');
     } finally {
       await admin.query(`DELETE FROM "user" WHERE email LIKE 're.%@example.com'`);
     }
