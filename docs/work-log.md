@@ -104,3 +104,19 @@ If something goes wrong: `npm run demo:pause -- on` (run through the `tools` ser
 - A platform administrator screen.
 - OWASP ZAP scan, native-speaker check of Hindi and Marathi, usability test with real people.
 - Documentation links in the demo appear once `DEMO_REPO_URL` is set. The repository has been public since 27 December.
+
+## 8. After the reviews (27 December 2026)
+
+An independent review session, a bug hunt and a design review went through the app. What changed, and why:
+
+| Done | Why |
+|---|---|
+| Entries from an offline phone can no longer change who is inside | A late exit removed a car that had come back: the worst bug found |
+| A gate phone's session belongs to one browser | A copied cookie was enough to use the gate from anywhere |
+| Sign-in limits are kept in the database, and strangers cannot lock an owner out | Limits reset on restart and could lock someone out of their own account |
+| A password reset also stops a sign-in already under way; reset links are never cancelled by strangers | Found by the review |
+| Platform admin page and set-up command, photo viewer, longer passes, QR scanning | The acceptance list asked for them |
+| Free hosting on Render and Neon | You asked for a free way to host it |
+| Guard screen: offline and shared-phone bugs, several waiting requests, clearer decisions | The guard is who uses it under pressure |
+
+Ideas for what next are in [feature-ideas.md](feature-ideas.md).
