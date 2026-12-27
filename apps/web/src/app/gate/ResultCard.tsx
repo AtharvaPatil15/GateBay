@@ -1,3 +1,5 @@
+import { showPlate } from '../_ui/format';
+import { Headline } from './Headline';
 import { t, type Key, type Lang } from './i18n';
 import { say, type Act, type Shown } from './types';
 import { dayClock, offlineNotes, passNote, resultHeadline, resultTone, type Lookup } from './view';
@@ -29,8 +31,8 @@ export function ResultCard(props: {
   const headline = L(resultHeadline(v, offline));
   return (
     <section className={`gresult ${tone}`} aria-live="assertive">
-      <div className="gh">{headline}</div>
-      <div className="gp mono">{v.plate}</div>
+      <Headline tone={tone}>{headline}</Headline>
+      <div className="gp mono">{showPlate(v.plate)}</div>
       {offline ? (
         <>
           {v.company ? <p className="gwhy">{v.company.name}</p> : null}
@@ -89,6 +91,7 @@ export function ResultCard(props: {
               value={askCompany}
               onChange={(e) => setAskCompany(e.target.value)}
             >
+              <option value="">{L('chooseCompany')}</option>
               {companies.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}

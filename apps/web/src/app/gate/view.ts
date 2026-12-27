@@ -40,8 +40,12 @@ export function offlineLook(
   };
 }
 
-/** Offline is never green: amber for a saved registration, the "needs a decision" colour for an unknown plate. */
+/**
+ * Offline is never green: amber for a saved registration, the "needs a decision" colour for an unknown plate. A car
+ * already inside is not an all-clear to let in either, so it is never green; a refused one stays red.
+ */
 export function resultTone(look: Lookup, offline: boolean): Tone {
+  if (look.alreadyInside && look.outcome !== 'DENY') return 'flag';
   if (offline) return look.company ? 'flag' : 'ask';
   if (look.outcome === 'ALLOW') return look.flagged ? 'flag' : 'ok';
   return look.outcome === 'ASK' ? 'ask' : 'deny';
@@ -75,7 +79,8 @@ function inZone(
   timeZone: string,
   parts: Intl.DateTimeFormatOptions,
 ): string {
-  const locale = lang === 'en' ? 'en-IN' : `${lang}-IN`;
+  // Latin digits in every language: plates and counts are written with them, and Marathi would switch to Devanagari.
+  const locale = `${lang}-IN-u-nu-latn`;
   const format = (zone: string) =>
     new Date(at).toLocaleString(locale, { ...parts, timeZone: zone });
   try {

@@ -46,6 +46,10 @@ async function receive(
     if (!sameSite(req)) throw forbidden();
     services().auth.checkCsrf(who, req.headers.get('x-csrf'));
   }
+  // A read that says which sign-in its page belongs to is held to it. Asked first: the signature of such a page would
+  // not fit either, and that reads as a lost key.
+  if (!opts.write && req.headers.has('x-csrf'))
+    services().auth.checkCsrf(who, req.headers.get('x-csrf'));
   const checkProof = opts.signed ? openProof(req, who) : null;
   if (!opts.write) {
     checkProof?.(new Uint8Array());
