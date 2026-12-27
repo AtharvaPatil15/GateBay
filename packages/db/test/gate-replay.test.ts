@@ -290,6 +290,73 @@ describe('an event that arrives after a later one', () => {
   });
 });
 
+describe('several phones at the same moment', () => {
+  it('the last movement in the log says who is inside, whoever got the lock first', async () => {
+    const plate = 'MH12RP0070';
+    const pool = new pg.Pool({ connectionString: env('DATABASE_URL_APP'), max: 6 });
+    await admin.query(`UPDATE building SET unknown_policy='ADMIT_AND_FLAG' WHERE id=$1`, [
+      ID.buildingA,
+    ]);
+    const recount = () =>
+      admin.query(
+        `UPDATE building_occupancy SET inside_total = (SELECT count(*) FROM vehicle_inside WHERE building_id=$1) WHERE building_id=$1`,
+        [ID.buildingA],
+      );
+    await recount(); // the fixture's own cars are not counted
+    const send = async (n: number) => {
+      const c = await pool.connect();
+      try {
+        const at = new Date(); // stamped before it waits, as a web process would
+        const offline = n % 3 === 0;
+        await c.query('BEGIN');
+        await setContext(c, GUARD);
+        await c.query(
+          `SELECT * FROM gate_commit($1,$2,$3,$4::gate_direction,$5,$6,false,NULL,NULL,$7,$8)`,
+          [
+            randomUUID(),
+            ID.gateA,
+            ID.deviceA,
+            n % 2 ? 'OUT' : 'IN',
+            plate,
+            n % 2 ? 'EXIT' : 'UNKNOWN_FLAG',
+            offline ? new Date(at.getTime() - (n % 7)) : at,
+            offline,
+          ],
+        );
+        await c.query('COMMIT');
+      } finally {
+        c.release();
+      }
+    };
+    try {
+      for (let round = 0; round < 15; round++) {
+        await Promise.all(Array.from({ length: 6 }, (_, i) => send(round * 6 + i)));
+        const { rows } = await admin.query(
+          `SELECT (SELECT direction = 'IN' FROM gate_event WHERE plate_norm=$1 AND result IN ('ALLOWED','ALLOWED_FLAGGED')
+                    ORDER BY occurred_at DESC, direction DESC, client_event_id DESC LIMIT 1) AS last_in,
+                  EXISTS (SELECT 1 FROM vehicle_inside WHERE plate_norm=$1) AS inside,
+                  (SELECT inside_total FROM building_occupancy WHERE building_id=$2)
+                    = (SELECT count(*) FROM vehicle_inside WHERE building_id=$2) AS counted`,
+          [plate, ID.buildingA],
+        );
+        expect(rows[0], `round ${round}`).toEqual({
+          last_in: rows[0].inside,
+          inside: rows[0].inside,
+          counted: true,
+        });
+      }
+    } finally {
+      await pool.end();
+      await admin.query(`UPDATE building SET unknown_policy='REQUIRE_APPROVAL' WHERE id=$1`, [
+        ID.buildingA,
+      ]);
+      await admin.query(`DELETE FROM gate_event WHERE plate_norm=$1`, [plate]); // takes the stay with it
+      await admin.query(`DELETE FROM gate_sync_issue WHERE plate_norm=$1`, [plate]);
+      await recount();
+    }
+  });
+});
+
 describe('an issue that resolves itself', () => {
   it('stays open while its event still has no partner on the other side', async () => {
     await scenario(async (c) => {
