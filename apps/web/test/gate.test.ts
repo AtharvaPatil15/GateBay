@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppError } from '@gatebay/shared';
-import { BATCH_MAX, GateService } from '../src/server/gate';
+import { BATCH_MAX, GateService, clockShift } from '../src/server/gate';
 import { ID, setup, signIn, type Fixture } from './helpers';
 import type { AuthContext } from '../src/server/auth/types';
 
@@ -262,6 +262,236 @@ describe('offline batch', () => {
     const p = plate();
     await register(p);
     expect((await gate.batch(mgr, [ev(p)]))[0]!.status).toBe('rejected_device');
+  });
+});
+
+describe('a phone whose clock is wrong', () => {
+  const HOUR = 3600_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const logged = async (p: string) =>
+    (
+      await f.admin.query(
+        `SELECT direction, occurred_at, flagged FROM gate_event WHERE plate_norm = $1 ORDER BY occurred_at`,
+        [p],
+      )
+    ).rows as { direction: string; occurred_at: Date; flagged: boolean }[];
+  const kinds = async (p: string) =>
+    (await f.admin.query(`SELECT kind FROM gate_sync_issue WHERE plate_norm = $1`, [p])).rows.map(
+      (r) => r.kind as string,
+    );
+
+  it.each([
+    ['three hours fast', 3 * HOUR],
+    ['a day and a half slow', -36 * HOUR],
+  ])('%s: the times are corrected from its clock at sending', async (_, wrong) => {
+    const p = plate();
+    await register(p);
+    const phone = Date.now() + wrong; // what the phone believes it is now
+    const res = await gate.batch(
+      guard,
+      [
+        ev(p, 'IN', { occurredAt: iso(phone - 2 * HOUR) }),
+        ev(p, 'OUT', { occurredAt: iso(phone - HOUR) }),
+      ],
+      iso(phone),
+    );
+    expect(res.map((r) => r.status)).toEqual(['accepted', 'accepted']);
+    const [vin, out] = await logged(p);
+    expect(Math.abs(vin!.occurred_at.getTime() - (Date.now() - 2 * HOUR))).toBeLessThan(30_000);
+    expect(Math.abs(out!.occurred_at.getTime() - (Date.now() - HOUR))).toBeLessThan(30_000);
+    expect(await kinds(p)).toEqual([]);
+  });
+
+  it('without the phone time an entry from the future is kept, flagged and listed, not dropped', async () => {
+    const p = plate();
+    await register(p);
+    const res = await gate.batch(guard, [ev(p, 'IN', { occurredAt: iso(Date.now() + HOUR) })]);
+    expect(res[0]).toMatchObject({ status: 'accepted_flagged', flagged: true });
+    expect((await gate.inside(guard)).map((x) => x.plate)).toContain(p);
+    expect((await logged(p))[0]!.occurred_at.getTime()).toBeLessThan(Date.now() + 1000);
+    expect(await kinds(p)).toEqual(['CLOCK_WRONG']);
+  });
+
+  it('the correction is bounded, ignores travel time and ignores nonsense', () => {
+    const now = new Date('2030-01-01T12:00:00Z');
+    const at = (ms: number) => iso(now.getTime() + ms);
+    expect(clockShift(at(HOUR), now)).toBe(-HOUR);
+    expect(clockShift(at(-HOUR), now)).toBe(HOUR);
+    expect(clockShift(at(-40_000), now)).toBe(0);
+    expect(clockShift(at(73 * HOUR), now)).toBe(0);
+    for (const x of [undefined, null, 5, {}, '', 'yesterday']) expect(clockShift(x, now)).toBe(0);
+  });
+
+  it('a time that cannot be moved is refused without holding up the rest', async () => {
+    const p = plate();
+    await register(p);
+    const last = new Date(8.64e15);
+    const res = await gate.batch(
+      guard,
+      [ev(plate(), 'OUT', { occurredAt: last }), ev(p)],
+      iso(Date.now() - 2 * HOUR),
+    );
+    expect(res.map((r) => r.status)).toEqual(['invalid', 'accepted']);
+  });
+});
+
+describe('offline entries and exits, as the log keeps them', () => {
+  it('a registered car over its limit in "stop it" mode stays a registered car', async () => {
+    const p = plate();
+    await register(p);
+    await f.admin.query(`UPDATE company SET bay_limit = 0 WHERE id = $1`, [ID.companyA1]);
+    await f.admin.query(`UPDATE building SET quota_mode = 'BLOCK' WHERE id = $1`, [ID.buildingA]);
+    try {
+      const r = (await gate.batch(guard, [ev(p)]))[0]!;
+      expect(r).toMatchObject({ status: 'accepted_flagged', reason: 'REG_OVER_LIMIT_ASK' });
+      const { rows } = await f.admin.query(
+        `SELECT company_id, reason_code, vehicle_id IS NOT NULL AS known FROM gate_event WHERE plate_norm = $1`,
+        [p],
+      );
+      expect(rows).toEqual([
+        { company_id: ID.companyA1, reason_code: 'REG_OVER_LIMIT_ASK', known: true },
+      ]);
+    } finally {
+      await f.admin.query(`UPDATE company SET bay_limit = 10 WHERE id = $1`, [ID.companyA1]);
+      await f.admin.query(`UPDATE building SET quota_mode = 'WARN' WHERE id = $1`, [ID.buildingA]);
+    }
+  });
+
+  it('the same queue sent by two syncs at once is recorded once', async () => {
+    const p = plate();
+    await register(p);
+    const queue = [ev(p), ev(p, 'OUT')];
+    const both = await Promise.all([gate.batch(guard, queue), gate.batch(guard, queue)]);
+    for (const i of [0, 1])
+      expect(both.map((r) => r[i]!.status).sort()).toEqual(['accepted', 'duplicate']);
+  });
+});
+
+describe('an offline entry is judged at the time it happened', () => {
+  const HOUR = 3600_000;
+  const at = (hoursAgo: number) => new Date(Date.now() - hoursAgo * HOUR).toISOString();
+  const kinds = async (p: string) =>
+    (await f.admin.query(`SELECT kind FROM gate_sync_issue WHERE plate_norm = $1`, [p])).rows.map(
+      (r) => r.kind as string,
+    );
+  /** Approved `decided` hours ago, good until `until` hours ago. */
+  const approval = async (p: string, decided: number, until: number, status = 'APPROVED') =>
+    (
+      await f.admin.query(
+        `INSERT INTO access_request (building_id, company_id, plate_norm, status, created_at, deadline_at, hard_deadline_at, admit_until, decided_at)
+         VALUES ($1,$2,$3,$6, now() - make_interval(hours => $4), now(), now() + interval '1 hour', now() - make_interval(hours => $5), now() - make_interval(hours => $4))
+         RETURNING id`,
+        [ID.buildingA, ID.companyA1, p, decided, until, status],
+      )
+    ).rows[0].id as string;
+  const pass = async (from: number, to: number, status = 'EXPIRED') =>
+    (
+      await f.admin.query(
+        `INSERT INTO visitor_pass (building_id, company_id, visitor_name, code_hmac, token_hash, created_at, valid_from, valid_to, status)
+         VALUES ($1,$2,'Asha',$3,$3, now() - make_interval(hours => $4), now() - make_interval(hours => $4), now() - make_interval(hours => $5), $6)
+         RETURNING id`,
+        [ID.buildingA, ID.companyA1, randomUUID(), from, to, status],
+      )
+    ).rows[0].id as string;
+  const enter = async (p: string, hoursAgo: number, extra = {}) =>
+    (await gate.batch(guard, [ev(p, 'IN', { occurredAt: at(hoursAgo), ...extra })]))[0]!;
+
+  it('an approval that has run out since: named or found by the plate', async () => {
+    for (const named of [true, false]) {
+      const p = plate();
+      const requestId = await approval(p, 6, 2);
+      const r = await enter(p, 4, named ? { requestId } : {});
+      expect(r).toMatchObject({ status: 'accepted', flagged: false, reason: 'APPROVED_REQUEST' });
+      expect(await kinds(p)).toEqual([]);
+      const used = await f.admin.query(
+        `SELECT consumed_at IS NOT NULL AS used FROM access_request WHERE id = $1`,
+        [requestId],
+      );
+      expect(used.rows).toEqual([{ used: true }]);
+    }
+  });
+
+  it('a pass that has ended since', async () => {
+    const p = plate();
+    const passId = await pass(6, 2);
+    const r = await enter(p, 4, { passId });
+    expect(r).toMatchObject({ status: 'accepted', flagged: false, reason: 'PASS_VALID' });
+    expect(await kinds(p)).toEqual([]);
+  });
+
+  it('a registration that ended since', async () => {
+    const p = plate();
+    await register(p);
+    await f.admin.query(
+      `UPDATE vehicle SET valid_until = (now() AT TIME ZONE 'Asia/Kolkata')::date - 1 WHERE plate_norm = $1`,
+      [p],
+    );
+    expect(await enter(p, 30)).toMatchObject({ status: 'accepted', reason: 'REG_ACTIVE_OK' });
+    expect(await kinds(p)).toEqual([]);
+  });
+
+  it.each([
+    ['after the approval ran out', () => ({ decided: 6, until: 4, entered: 2 })],
+    ['before anybody approved it', () => ({ decided: 2, until: -2, entered: 4 })],
+  ])('%s it is still listed', async (_, make) => {
+    const { decided, until, entered } = make();
+    const p = plate();
+    const requestId = await approval(p, decided, until);
+    expect((await enter(p, entered, { requestId })).status).toBe('accepted_flagged');
+    expect(await kinds(p)).toEqual(['OFFLINE_OVERRIDE']);
+  });
+
+  it('a revoked approval or pass is listed, whatever time the phone gives', async () => {
+    const [a, b] = [plate(), plate()];
+    const requestId = await approval(a, 6, 2, 'REVOKED');
+    expect((await enter(a, 4, { requestId })).status).toBe('accepted_flagged');
+    const passId = await pass(6, 2, 'REVOKED');
+    expect((await enter(b, 4, { passId })).status).toBe('accepted_flagged');
+    expect([await kinds(a), await kinds(b)]).toEqual([['OFFLINE_OVERRIDE'], ['OFFLINE_OVERRIDE']]);
+  });
+
+  it('a pass from before it existed is listed, and a time in the future counts as now', async () => {
+    const [a, b] = [plate(), plate()];
+    // The window starts in the past, but the pass was only made an hour ago.
+    const passId = await pass(6, -2, 'ACTIVE');
+    await f.admin.query(
+      `UPDATE visitor_pass SET created_at = now() - interval '1 hour' WHERE id = $1`,
+      [passId],
+    );
+    expect((await enter(a, 4, { passId })).status).toBe('accepted_flagged');
+    expect(await kinds(a)).toEqual(['OFFLINE_OVERRIDE']);
+    const later = await pass(-1, -5, 'ACTIVE'); // starts in an hour
+    expect((await enter(b, -2, { passId: later })).status).toBe('accepted_flagged');
+    expect((await kinds(b)).sort()).toEqual(['CLOCK_WRONG', 'OFFLINE_OVERRIDE']);
+  });
+
+  it('online, the same expired approval still admits nobody', async () => {
+    const p = plate();
+    const requestId = await approval(p, 6, 2);
+    expect((await gate.record(guard, ev(p, 'IN', { requestId, occurredAt: at(4) }))).status).toBe(
+      'ask',
+    );
+  });
+});
+
+describe('two companies approve the same plate', () => {
+  it('using the newer approval leaves the older one usable', async () => {
+    const p = plate();
+    for (const [company, minutes] of [
+      [ID.companyA1, 20],
+      [ID.companyA2, 10],
+    ])
+      await f.admin.query(
+        `INSERT INTO access_request (building_id, company_id, plate_norm, status, deadline_at, hard_deadline_at, admit_until, decided_at)
+         VALUES ($1,$2,$3,'APPROVED', now() + interval '1 hour', now() + interval '2 hours', now() + interval '3 hours',
+                 now() - make_interval(mins => $4))`,
+        [ID.buildingA, company, p, minutes],
+      );
+    for (let i = 0; i < 2; i++) {
+      expect(await gate.record(guard, ev(p))).toMatchObject({ reason: 'APPROVED_REQUEST' });
+      expect((await gate.record(guard, ev(p, 'OUT'))).status).toBe('accepted');
+    }
+    expect((await gate.record(guard, ev(p))).status).toBe('ask'); // both are used now
   });
 });
 

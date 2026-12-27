@@ -8,6 +8,19 @@ import { toTenant, type AuthContext } from './auth/types';
 /** An offline device may send events up to this old (PRD FR-13). The database enforces the same limit. */
 export const BATCH_MAX = 200;
 
+/** Less than this between the phone's clock and ours is travel time, not a wrong clock. */
+const CLOCK_SLACK_MS = 60_000;
+/** A clock further off than the replay window is not believed; its events are judged by the times they carry. */
+const CLOCK_MAX_MS = 72 * 3600_000;
+
+/** How far a phone's times must be moved, from its own clock at sending. 0 when unknown, close enough or unbelievable. */
+export function clockShift(sentAt: unknown, now: Date): number {
+  if (typeof sentAt !== 'string') return 0;
+  const shift = now.getTime() - Date.parse(sentAt);
+  const off = Math.abs(shift);
+  return off > CLOCK_SLACK_MS && off <= CLOCK_MAX_MS ? shift : 0;
+}
+
 const uuid = z.string().uuid();
 const plateText = z.string().min(1).max(40);
 
@@ -189,7 +202,12 @@ export class GateService {
    * only a hint: the answer below is the server's. An ASK or DENY is reported, never admitted.
    * `offline` marks an event replayed from a device that had no network; those are recorded rather than refused.
    */
-  async record(auth: AuthContext, raw: EventInput, offline = false): Promise<EventResult> {
+  async record(
+    auth: AuthContext,
+    raw: EventInput,
+    offline = false,
+    shiftMs = 0,
+  ): Promise<EventResult> {
     requireGateUser(auth);
     const parsed = eventInput.safeParse(raw);
     const id = typeof raw?.clientEventId === 'string' ? raw.clientEventId : '';
@@ -198,7 +216,11 @@ export class GateService {
     const p = normalisePlate(e.plate);
     if (!p.ok) return { clientEventId: e.clientEventId, status: 'invalid', flagged: false };
     // Only a replayed (offline) event carries the phone's time; an online entry happens now, whatever the phone clock says.
-    const occurredAt = offline ? (e.occurredAt ?? this.now()) : this.now();
+    const occurredAt =
+      offline && e.occurredAt ? new Date(e.occurredAt.getTime() + shiftMs) : this.now();
+    // The very last date there is, moved a little further.
+    if (Number.isNaN(occurredAt.getTime()))
+      return { clientEventId: e.clientEventId, status: 'invalid', flagged: false };
     try {
       return await this.db.withContext(toTenant(auth), async (tx) => {
         if (e.direction === 'OUT') {
@@ -215,14 +237,16 @@ export class GateService {
           );
           return { clientEventId: e.clientEventId, status: r.status, flagged: r.flagged };
         }
-        // A retry of an entry that already went through is a duplicate, not "already inside".
+        // A replay is judged at the time it happened: an approval that has run out since was good then.
+        const facts = await this.facts(tx, p.plate, e, true, offline ? occurredAt : null);
+        // A retry of an entry that already went through is a duplicate, not "already inside". Looked up under the lock,
+        // so two copies sent at once see each other.
         const seen = await tx.gate_event.findFirst({
           where: { client_event_id: e.clientEventId },
           select: { flagged: true },
         });
         if (seen)
           return { clientEventId: e.clientEventId, status: 'duplicate', flagged: seen.flagged };
-        const facts = await this.facts(tx, p.plate, e, true);
         const result = decide(facts);
         if (!offline) {
           if (facts.alreadyInside)
@@ -257,8 +281,8 @@ export class GateService {
               reason: result.reason,
             };
         }
-        // Offline replay: if the rules no longer admit it, the event is still recorded (flagged) because the
-        // car is already inside; the database does that when the basis does not hold.
+        // Offline replay: if the rules no longer admit it, the event is still recorded (flagged) because the car is
+        // already inside. It is sent without a basis, and the database works out whose car it is and the true reason.
         const reason = result.outcome === 'ALLOW' ? result.reason : 'UNKNOWN_FLAG';
         const basis = result.outcome === 'ALLOW' ? result.basis : null;
         const r = await this.commit(
@@ -272,7 +296,12 @@ export class GateService {
           occurredAt,
           offline,
         );
-        return { clientEventId: e.clientEventId, status: r.status, flagged: r.flagged, reason };
+        return {
+          clientEventId: e.clientEventId,
+          status: r.status,
+          flagged: r.flagged,
+          reason: result.reason,
+        };
       });
     } catch (err) {
       if (dbErrorCode(err) === '42501') throw forbidden();
@@ -314,14 +343,18 @@ export class GateService {
     return t > now ? now : t < lo ? lo : t;
   }
 
-  /** Offline sync: events in the order the device made them. Each is its own transaction, so one bad event never blocks the rest. */
-  async batch(auth: AuthContext, events: EventInput[]): Promise<EventResult[]> {
+  /**
+   * Offline sync: events in the order the device made them. Each is its own transaction, so one bad event never blocks
+   * the rest. `sentAt` is the phone's clock when it sent them: every time in the batch is moved by how wrong it is.
+   */
+  async batch(auth: AuthContext, events: EventInput[], sentAt?: unknown): Promise<EventResult[]> {
     requireGateUser(auth);
     if (!Array.isArray(events) || events.length > BATCH_MAX) throw invalid('batch_too_large');
+    const shift = clockShift(sentAt, this.now());
     const out: EventResult[] = [];
     for (const ev of events) {
       try {
-        out.push(await this.record(auth, ev, true));
+        out.push(await this.record(auth, ev, true, shift));
       } catch (e) {
         // A value the database cannot hold (SQLSTATE class 22) will never succeed. Failing the whole batch would make
         // the phone retry it for ever and hold back every entry behind it.
@@ -406,9 +439,10 @@ export class GateService {
     plate: string,
     ref: { requestId?: string | undefined; passId?: string | undefined },
     lock: boolean,
+    at: Date | null = null,
   ) {
     const rows = await tx.$queryRaw<{ f: FactsJson }[]>`
-      SELECT gate_facts(${plate}, ${ref.requestId ?? null}::uuid, ${ref.passId ?? null}::uuid, ${lock}) AS f`;
+      SELECT gate_facts(${plate}, ${ref.requestId ?? null}::uuid, ${ref.passId ?? null}::uuid, ${lock}, ${at}::timestamptz) AS f`;
     const f = toFacts(rows[0]!.f);
     // Passes and requests are named by the caller, so a non-uuid is refused before it reaches the database.
     return f;

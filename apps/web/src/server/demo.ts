@@ -8,6 +8,7 @@ import type { AuthService } from './auth/service';
 import type { Config } from './config';
 import { networkOf } from './network';
 import { codeFor, tokenFor } from './passes';
+import { RequestService } from './requests';
 import samples from '../../public/demo-plates/labels.json';
 
 /** The wording a sandbox may put on a request, so the demo domain cannot carry text an attacker wrote (DEMO-9). */
@@ -167,6 +168,17 @@ export class DemoService {
     const dev = await this.db.anonymous.authLookupUser(guard.email);
     if (!dev?.isSandbox) throw forbidden('forbidden');
     const target = await this.deviceFor(world.building.id);
+    // The car that waits for an answer is asked for by this guard, like any other, so the visitor finds its messages.
+    await new RequestService(this.db, this.cfg.APP_URL).create(
+      {
+        userId: guard.id,
+        buildingId: world.building.id,
+        companyId: null,
+        deviceId: target,
+        role: 'guard',
+      },
+      world.story.waiting,
+    );
     return this.auth.startDemoSession(guard.email, target, world.building.id);
   }
 

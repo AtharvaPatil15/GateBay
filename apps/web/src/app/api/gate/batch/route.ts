@@ -5,11 +5,14 @@ import { linkPhotos } from '../_photo';
 
 export const dynamic = 'force-dynamic';
 
-/** Offline sync: events in the order the device recorded them. */
+/**
+ * Offline sync: events in the order the device recorded them. `sentAt` is the phone's own clock at the moment of sending
+ * (ISO 8601, optional); the server uses it to correct the times of a phone whose clock is wrong.
+ */
 export const POST = (req: Request) =>
   api(req, { roles: GUARD_ROLES, write: true }, async (auth, body) => {
-    const events = asObj(body).events;
-    const results = await services().gate.batch(auth, events as EventInput[]);
+    const { events, sentAt } = asObj(body);
+    const results = await services().gate.batch(auth, events as EventInput[], sentAt);
     linkPhotos(auth, events as unknown[], results);
     return { results };
   });

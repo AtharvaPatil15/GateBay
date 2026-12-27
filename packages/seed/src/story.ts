@@ -28,7 +28,7 @@ export interface StoryRequest {
   companyId: string;
   plate: string;
   purpose: string;
-  status: 'PENDING' | 'APPROVED' | 'DECLINED' | 'EXPIRED';
+  status: 'APPROVED' | 'DECLINED' | 'EXPIRED';
   minutesAgo: number;
   decidedMinutesAgo: number | null;
   usedMinutesAgo: number | null;
@@ -46,7 +46,10 @@ export interface StoryPass {
 }
 export interface DemoStory {
   events: StoryEvent[];
+  /** Requests that are over. */
   requests: StoryRequest[];
+  /** The car at the gate now. The app asks for it the ordinary way, so its messages and links are real. */
+  waiting: { companyId: string; plate: string; purpose: string };
   passes: StoryPass[];
   blocklist: { plate: string; reason: string; minutesAgo: number }[];
 }
@@ -186,17 +189,8 @@ export function addDemoStory(
   });
 
   const declinedCar = stranger();
+  const waiting = { companyId: small.id, plate: stranger(), purpose: 'Delivery' };
   const requests: StoryRequest[] = [
-    {
-      id: rng.uuid(),
-      companyId: small.id,
-      plate: stranger(),
-      purpose: 'Delivery',
-      status: 'PENDING',
-      minutesAgo: 2,
-      decidedMinutesAgo: null,
-      usedMinutesAgo: null,
-    },
     {
       id: rng.uuid(),
       companyId: roomy.id,
@@ -233,7 +227,7 @@ export function addDemoStory(
     minutesAgo: 151,
     reason: 'APPROVED_REQUEST',
     companyId: roomy.id,
-    requestId: requests[1]!.id,
+    requestId: requests[0]!.id,
     stillInside: true,
   });
   add({
@@ -250,6 +244,7 @@ export function addDemoStory(
   return {
     events,
     requests,
+    waiting,
     passes,
     blocklist: [
       {

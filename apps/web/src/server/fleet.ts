@@ -8,6 +8,7 @@ import {
   normalisePlate,
   notFound,
   parseCsv,
+  type CsvLine,
 } from '@gatebay/shared';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
@@ -88,13 +89,13 @@ export function checkCsv(text: string): { accepted: CsvRowOk[]; rejected: CsvRow
   if (new TextEncoder().encode(text).length > CSV_MAX_BYTES) throw invalid('csv_too_large');
   // A NUL means a binary or UTF-16 file; the database could not store it either.
   if (text.includes('\u0000')) throw invalid('csv_unreadable');
-  let rows: string[][];
+  let rows: CsvLine[];
   try {
     rows = parseCsv(text, { maxRows: CSV_MAX_ROWS + 1 });
   } catch (e) {
     throw invalid(e instanceof RangeError ? 'csv_too_many_rows' : 'csv_unreadable');
   }
-  const header = (rows[0] ?? []).map((h) => h.trim().toLowerCase());
+  const header = (rows[0]?.cells ?? []).map((h) => h.trim().toLowerCase());
   const col = (name: string) => header.indexOf(name);
   const iPlate = col('plate');
   if (iPlate < 0) throw invalid('csv_missing_plate_column');
@@ -106,8 +107,7 @@ export function checkCsv(text: string): { accepted: CsvRowOk[]; rejected: CsvRow
   const accepted: CsvRowOk[] = [];
   const rejected: CsvRowBad[] = [];
   const seen = new Set<string>();
-  rows.slice(1).forEach((r, k) => {
-    const line = k + 2;
+  rows.slice(1).forEach(({ line, cells: r }) => {
     const raw = r[iPlate] ?? '';
     const p = normalisePlate(raw);
     if (!p.ok) return void rejected.push({ line, reason: `plate_${p.reason}` });
