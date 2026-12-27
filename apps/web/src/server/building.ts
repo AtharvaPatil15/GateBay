@@ -1,6 +1,7 @@
 import { appendAudit, dbErrorCode, type Db, type Tx } from '@gatebay/db';
 import { conflict, csvRow, forbidden, invalid, normalisePlate, notFound } from '@gatebay/shared';
 import { z } from 'zod';
+import { zoneOffsetMs } from '../lib/time';
 import { toTenant, type AuthContext } from './auth/types';
 
 /** A vehicle inside for longer than this is shown as an overstay on the overview. */
@@ -20,6 +21,10 @@ const settingsInput = z
     hardTimeoutMinutes: z.number().int().min(5).max(120),
     autoCloseHours: z.number().int().min(6).max(48),
     approvalWindowMinutes: z.number().int().min(15).max(1440),
+    passDefaultHours: z.number().int().min(1).max(168),
+    passDefaultEntries: z.number().int().min(1).max(50),
+    photoRetentionDays: z.number().int().min(1).max(90),
+    eventRetentionMonths: z.number().int().min(1).max(36),
   })
   .refine((s) => s.hardTimeoutMinutes > s.escalationMinutes, 'timeout_order');
 export type Settings = z.infer<typeof settingsInput>;
@@ -48,29 +53,6 @@ export interface LogFilter {
 
 const RESULTS = ['ALLOWED', 'ALLOWED_FLAGGED', 'DENIED', 'TURNED_AWAY', 'AUTO_CLOSED'] as const;
 
-/** Parses the filters that arrive as plain strings from a URL. Anything unusable is dropped, never trusted. */
-/** Offset of a time zone from UTC at an instant, in milliseconds. */
-function zoneOffsetMs(tz: string, atMs: number): number {
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-    })
-      .formatToParts(new Date(atMs))
-      .map((x) => [x.type, Number(x.value)]),
-  ) as Record<string, number>;
-  return (
-    Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!) -
-    Math.floor(atMs / 1000) * 1000
-  );
-}
-
 /** The first instant (or the last millisecond) of a calendar day in a time zone. An unknown zone falls back to India. */
 export function zonedDayBound(day: string, tz: string, edge: 'start' | 'end'): Date {
   let zone = tz;
@@ -87,6 +69,7 @@ export function zonedDayBound(day: string, tz: string, edge: 'start' | 'end'): D
   return new Date(edge === 'end' ? at - 1 : at);
 }
 
+/** Parses the filters that arrive as plain strings from a URL. Anything unusable is dropped, never trusted. */
 export function parseLogFilter(q: Record<string, string | undefined>): LogFilter {
   const f: LogFilter = {};
   const day = /^\d{4}-\d{2}-\d{2}$/;
@@ -127,6 +110,10 @@ export class BuildingService {
           hard_timeout_minutes: true,
           auto_close_hours: true,
           approval_window_minutes: true,
+          pass_default_hours: true,
+          pass_default_entries: true,
+          photo_retention_days: true,
+          event_retention_months: true,
         },
       });
       if (!b) throw notFound();
@@ -139,6 +126,10 @@ export class BuildingService {
         hardTimeoutMinutes: b.hard_timeout_minutes,
         autoCloseHours: b.auto_close_hours,
         approvalWindowMinutes: b.approval_window_minutes,
+        passDefaultHours: b.pass_default_hours,
+        passDefaultEntries: b.pass_default_entries,
+        photoRetentionDays: b.photo_retention_days,
+        eventRetentionMonths: b.event_retention_months,
       };
     });
   }
@@ -146,7 +137,11 @@ export class BuildingService {
   async updateSettings(auth: AuthContext, input: unknown): Promise<void> {
     const buildingId = requireManager(auth);
     const p = settingsInput.safeParse(input);
-    if (!p.success) throw invalid('invalid_settings');
+    if (!p.success)
+      throw invalid(
+        'invalid_settings',
+        p.error.issues.map((i) => i.path.join('.')),
+      );
     const s = p.data;
     await this.db.withContext(toTenant(auth), async (tx) => {
       const r = await tx.building.updateMany({
@@ -160,14 +155,14 @@ export class BuildingService {
           hard_timeout_minutes: s.hardTimeoutMinutes,
           auto_close_hours: s.autoCloseHours,
           approval_window_minutes: s.approvalWindowMinutes,
+          pass_default_hours: s.passDefaultHours,
+          pass_default_entries: s.passDefaultEntries,
+          photo_retention_days: s.photoRetentionDays,
+          event_retention_months: s.eventRetentionMonths,
         },
       });
       if (r.count === 0) throw notFound();
-      await this.audit(tx, auth, 'settings.updated', 'building', buildingId, {
-        totalBays: s.totalBays,
-        quotaMode: s.quotaMode,
-        unknownPolicy: s.unknownPolicy,
-      });
+      await this.audit(tx, auth, 'settings.updated', 'building', buildingId, s);
     });
   }
 
@@ -428,10 +423,35 @@ export class BuildingService {
       const rows = await this.query(tx, filter, cursor, LOG_PAGE + 1);
       const page = rows.slice(0, LOG_PAGE);
       const last = page.at(-1);
+      // Which of these have a photo a manager can open. Nobody else is shown photos.
+      const photos =
+        auth.role === 'building_manager'
+          ? await tx.plate_read.findMany({
+              where: { gate_event_id: { in: page.map((r) => r.id) }, image_key: { not: null } },
+              select: { gate_event_id: true },
+            })
+          : [];
+      const withPhoto = new Set(photos.map((p) => p.gate_event_id));
       return {
-        rows: page,
+        rows: page.map((r) => ({ ...r, photo: withPhoto.has(r.id) })),
         next: rows.length > LOG_PAGE && last ? encodeCursor(last.at, last.id) : null,
       };
+    });
+  }
+
+  /** Whether an export of this filter would stop at the cap, so the screen can say it before the download. */
+  async exportIsCut(auth: AuthContext, filter: LogFilter = {}): Promise<boolean> {
+    requireReader(auth);
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const where = await this.where(tx, filter, null);
+      // one row past the cap answers the question; the whole log is never counted
+      const row = await tx.gate_event.findFirst({
+        where,
+        select: { id: true },
+        orderBy: [{ occurred_at: 'desc' }, { id: 'desc' }],
+        skip: EXPORT_MAX,
+      });
+      return row !== null;
     });
   }
 
@@ -463,7 +483,9 @@ export class BuildingService {
       // Say so inside the file too, as a last row, so a spreadsheet user is not misled by a silent cut.
       if (truncated)
         lines.push(
-          csvRow([`Stopped at ${EXPORT_MAX} rows. Narrow the dates or filters and export again.`]),
+          csvRow([
+            `Stopped at ${EXPORT_MAX} rows. Events before ${rows[EXPORT_MAX - 1]!.at.toISOString()} are missing. Narrow the dates or filters and export again.`,
+          ]),
         );
       return { csv: lines.join('\r\n') + '\r\n', truncated };
     });
@@ -471,12 +493,7 @@ export class BuildingService {
 
   // ------------------------------------------------------------ internals
 
-  private async query(
-    tx: Tx,
-    filter: LogFilter,
-    cursor: { at: Date; id: string } | null,
-    take: number,
-  ) {
+  private async where(tx: Tx, filter: LogFilter, cursor: { at: Date; id: string } | null) {
     const f: LogFilter = { ...filter };
     if (f.fromDay || f.toDay) {
       const b = await tx.building.findFirst({ select: { timezone: true } });
@@ -484,23 +501,32 @@ export class BuildingService {
       if (f.fromDay) f.from = zonedDayBound(f.fromDay, tz, 'start');
       if (f.toDay) f.to = zonedDayBound(f.toDay, tz, 'end');
     }
+    return {
+      ...(f.from || f.to
+        ? { occurred_at: { ...(f.from && { gte: f.from }), ...(f.to && { lte: f.to }) } }
+        : {}),
+      ...(f.companyId ? { company_id: f.companyId } : {}),
+      ...(f.result ? { result: f.result } : {}),
+      ...(f.flaggedOnly ? { flagged: true } : {}),
+      ...(cursor
+        ? {
+            OR: [
+              { occurred_at: { lt: cursor.at } },
+              { occurred_at: cursor.at, id: { lt: cursor.id } },
+            ],
+          }
+        : {}),
+    };
+  }
+
+  private async query(
+    tx: Tx,
+    filter: LogFilter,
+    cursor: { at: Date; id: string } | null,
+    take: number,
+  ) {
     const rows = await tx.gate_event.findMany({
-      where: {
-        ...(f.from || f.to
-          ? { occurred_at: { ...(f.from && { gte: f.from }), ...(f.to && { lte: f.to }) } }
-          : {}),
-        ...(f.companyId ? { company_id: f.companyId } : {}),
-        ...(f.result ? { result: f.result } : {}),
-        ...(f.flaggedOnly ? { flagged: true } : {}),
-        ...(cursor
-          ? {
-              OR: [
-                { occurred_at: { lt: cursor.at } },
-                { occurred_at: cursor.at, id: { lt: cursor.id } },
-              ],
-            }
-          : {}),
-      },
+      where: await this.where(tx, filter, cursor),
       select: {
         id: true,
         plate_norm: true,

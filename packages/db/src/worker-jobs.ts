@@ -158,13 +158,14 @@ export async function retentionImages(
     const due = await db.withContext(
       WORKER,
       (tx) =>
-        tx.$queryRaw<{ id: string; image_key: string }[]>`
-        SELECT id, image_key FROM plate_read
+        tx.$queryRaw<{ id: string; building_id: string; image_key: string }[]>`
+        SELECT id, building_id, image_key FROM plate_read
          WHERE image_key IS NOT NULL AND delete_after < ${now}::timestamptz
            AND id <> ALL(${skip}::uuid[])
          ORDER BY delete_after, id LIMIT ${BATCH}`,
     );
     if (due.length === 0) break;
+    const cleared: Record<string, number> = {};
     for (const r of due) {
       try {
         if (await store.delete(r.image_key)) deleted++;
@@ -174,10 +175,23 @@ export async function retentionImages(
           (tx) =>
             tx.$executeRaw`UPDATE plate_read SET image_key = NULL, updated_at = now() WHERE id = ${r.id}::uuid AND image_key = ${r.image_key}`,
         );
+        cleared[r.building_id] = (cleared[r.building_id] ?? 0) + 1;
       } catch {
         skip.push(r.id);
       }
     }
+    // One row per building and batch (FR-32): a row per photo would bury everything else in the log.
+    for (const [buildingId, count] of Object.entries(cleared))
+      await db.withContext(WORKER, (tx) =>
+        appendAudit(tx, {
+          actorKind: 'SYSTEM',
+          buildingId,
+          action: 'retention.photos',
+          subjectType: 'building',
+          subjectId: buildingId,
+          detail: { count },
+        }),
+      );
   }
   return { deleted, missing, failed: skip.length };
 }

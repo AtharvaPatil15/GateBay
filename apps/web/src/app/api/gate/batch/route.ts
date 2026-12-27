@@ -1,6 +1,7 @@
 import { services } from '../../../../server/container';
 import type { EventInput } from '../../../../server/gate';
 import { GUARD_ROLES, api, asObj } from '../../_lib';
+import { linkPhotos } from '../_photo';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,5 +12,7 @@ export const dynamic = 'force-dynamic';
 export const POST = (req: Request) =>
   api(req, { roles: GUARD_ROLES, write: true }, async (auth, body) => {
     const { events, sentAt } = asObj(body);
-    return { results: await services().gate.batch(auth, events as EventInput[], sentAt) };
+    const results = await services().gate.batch(auth, events as EventInput[], sentAt);
+    linkPhotos(auth, events as unknown[], results);
+    return { results };
   });

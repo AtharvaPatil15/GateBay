@@ -17,7 +17,9 @@ import {
   retentionSyncIssues,
   retentionVehicles,
   retentionVisitors,
+  sweepLimits,
 } from '@gatebay/db';
+import { previousSecrets } from '@gatebay/shared';
 import { createJobs } from './jobs';
 
 /**
@@ -37,7 +39,11 @@ if (!secret || secret.length < 32) {
   console.error('worker: APP_SECRET is not set (needed to open stored photos)');
   process.exit(1);
 }
-const images = new EncryptedFileStore(process.env.IMAGE_DIR ?? '.local/images', secret);
+const images = new EncryptedFileStore(
+  process.env.IMAGE_DIR ?? '.local/images',
+  secret,
+  previousSecrets(process.env.APP_SECRET_PREVIOUS),
+);
 const auditUrl = process.env.DATABASE_URL_AUDIT_RETENTION;
 const appUrl = process.env.APP_URL ?? 'http://localhost:3000';
 const TIMEOUTS_EVERY_MS = 15_000;
@@ -47,6 +53,7 @@ const IMAGES_EVERY_MS = 3600_000;
 const SANDBOX_EVERY_MS = 10 * 60_000;
 const RECOMPUTE_EVERY_MS = 24 * 3600_000;
 const IMPORTS_EVERY_MS = 10 * 60_000;
+const LIMITS_EVERY_MS = 10 * 60_000;
 const RETENTION_EVERY_MS = 24 * 3600_000;
 
 /** How long a stop waits for running jobs. A container needs a longer grace period than this. */
@@ -89,6 +96,7 @@ const sandboxes = async () =>
   auditUrl ? expireSandboxes(db, images, auditUrl, new Date(), expiryBackoff) : null;
 await jobs.run('sandboxes', sandboxes);
 const imports = () => jobs.run('retention-imports', () => retentionImports(db));
+const limits = () => jobs.run('limits', () => sweepLimits(db));
 // Each one on its own, so a rule that fails does not stop the others.
 const nightly = async () => {
   await jobs.run('retention-events', () => retentionEvents(db));
@@ -103,6 +111,7 @@ const nightly = async () => {
   await jobs.run('retention-audit', async () => (auditUrl ? retentionAudit(db, auditUrl) : null));
 };
 await imports();
+await limits();
 await nightly();
 if (!stopping) {
   every(30_000, () => db.worker.beat().catch(() => undefined));
@@ -113,6 +122,7 @@ if (!stopping) {
   every(SANDBOX_EVERY_MS, () => jobs.run('sandboxes', sandboxes));
   every(RECOMPUTE_EVERY_MS, () => jobs.run('recompute', recompute));
   every(IMPORTS_EVERY_MS, imports);
+  every(LIMITS_EVERY_MS, limits);
   every(RETENTION_EVERY_MS, nightly);
   console.info('worker: ready');
 }

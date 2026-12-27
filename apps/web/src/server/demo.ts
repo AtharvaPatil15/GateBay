@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { isIPv6 } from 'node:net';
 import { join } from 'node:path';
-import type { Db, DemoCaps, OutboxRow } from '@gatebay/db';
+import type { Db, DemoCaps, Limit, OutboxRow } from '@gatebay/db';
 import { AppError, forbidden, hashToken, hmac, safeEqual } from '@gatebay/shared';
 import { addDemoStory, generateTestWorld, type DemoStory, type TestWorld } from '@gatebay/seed';
 import type { AuthService } from './auth/service';
 import type { Config } from './config';
+import { networkOf } from './network';
 import { codeFor, tokenFor } from './passes';
 import { RequestService } from './requests';
 import samples from '../../public/demo-plates/labels.json';
@@ -22,30 +22,9 @@ export const DEMO_PURPOSES = [
 
 export const POW_BITS = 16;
 const POW_TTL_MS = 10 * 60_000;
+/** One use per challenge, remembered for twice as long as a challenge lasts, so a clock that is off changes nothing. */
+const POW_USE: Limit = { name: 'demo-pow', max: 1, seconds: (2 * POW_TTL_MS) / 1000 };
 const SAMPLE_PLATES = 4; // the first four sample photos belong to registered cars; the rest are unknown cars
-
-/** The part of an address that stands for one client: the IPv4 address, or the first 64 bits of an IPv6 one. */
-export function networkOf(ip: string): string | null {
-  const v4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(ip); // includes IPv4-mapped IPv6
-  if (v4) {
-    const parts = v4.slice(1).map(Number);
-    return parts.every((n) => n <= 255) ? parts.join('.') : null;
-  }
-  if (!isIPv6(ip)) return null;
-  const [head = '', tail] = ip.split('::') as [string, string | undefined];
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const missing = 8 - left.length - right.length;
-  const groups =
-    tail === undefined
-      ? left
-      : [...left, ...Array<string>(Math.max(missing, 0)).fill('0'), ...right];
-  if (groups.length !== 8) return null;
-  return groups
-    .slice(0, 4)
-    .map((g) => g.toLowerCase().padStart(4, '0'))
-    .join(':');
-}
 
 function bitsOk(hash: Buffer, bits: number): boolean {
   let left = bits;
@@ -61,7 +40,6 @@ function bitsOk(hash: Buffer, bits: number): boolean {
 
 /** The part of a sandbox's life the visitor sees: a private building seeded with invented data. */
 export class DemoService {
-  private readonly used = new Map<string, number>();
   constructor(
     private readonly db: Db,
     private readonly auth: AuthService,
@@ -91,7 +69,7 @@ export class DemoService {
     const sig = hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`);
     return { challenge: `${exp}.${rand}.${sig}`, bits: POW_BITS };
   }
-  private verifyWork(challenge: string, nonce: string): void {
+  private async verifyWork(challenge: string, nonce: string): Promise<void> {
     const parts = challenge.split('.');
     const [exp, rand, sig] = parts;
     const now = Date.now();
@@ -99,11 +77,11 @@ export class DemoService {
       throw new AppError('demo_check_failed', 400);
     if (!safeEqual(sig, hmac(this.cfg.APP_SECRET, `demo-pow:${exp}.${rand}`)) || Number(exp) < now)
       throw new AppError('demo_check_failed', 400);
-    if (this.used.has(challenge)) throw new AppError('demo_check_failed', 400);
     const h = createHash('sha256').update(`${challenge}:${nonce}`).digest();
     if (!bitsOk(h, POW_BITS)) throw new AppError('demo_check_failed', 400);
-    for (const [k, v] of this.used) if (v < now) this.used.delete(k);
-    this.used.set(challenge, Number(exp));
+    // Kept in the database, so a solved challenge works once however many web processes there are (known issue 42).
+    if (!(await this.db.limits.take([POW_USE, challenge])))
+      throw new AppError('demo_check_failed', 400);
   }
 
   // ------------------------------------------------------------ owner invitations (the reserved pool)
@@ -161,7 +139,7 @@ export class DemoService {
       );
       if (!ok) throw new AppError('invite_used_up', 403);
     }
-    if (!invited) this.verifyWork(input.challenge ?? '', input.nonce ?? '');
+    if (!invited) await this.verifyWork(input.challenge ?? '', input.nonce ?? '');
     const bucket = this.bucketOf(input.ip);
     const caps = this.caps();
     // Without a trustworthy address no per-client limit is possible; the global cap is then the backstop.

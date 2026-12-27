@@ -60,11 +60,18 @@ export async function retentionEvents(
       SELECT building_id, 'SYSTEM', 'retention.events', 'building', building_id, jsonb_build_object('count', count(*))
         FROM gone GROUP BY building_id
       RETURNING (detail->>'count')::int AS n`;
-    const reads = await tx.$executeRaw`
-      DELETE FROM plate_read r USING building b
-       WHERE b.id = r.building_id AND r.gate_event_id IS NULL AND r.image_key IS NULL
-         AND r.created_at < ${now}::timestamptz - make_interval(months => b.event_retention_months)`;
-    return { events: total(rows), reads };
+    const reads = await tx.$queryRaw<{ n: number }[]>`
+      WITH gone AS (
+        DELETE FROM plate_read r USING building b
+         WHERE b.id = r.building_id AND r.gate_event_id IS NULL AND r.image_key IS NULL
+           AND r.created_at < ${now}::timestamptz - make_interval(months => b.event_retention_months)
+        RETURNING r.building_id)
+      INSERT INTO audit_log (building_id, actor_kind, action, subject_type, subject_id, detail)
+      SELECT building_id, 'SYSTEM', 'retention.plate_reads', 'building', building_id,
+             jsonb_build_object('count', count(*))
+        FROM gone GROUP BY building_id
+      RETURNING (detail->>'count')::int AS n`;
+    return { events: total(rows), reads: total(reads) };
   });
 }
 

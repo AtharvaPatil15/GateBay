@@ -119,7 +119,7 @@ describe('the web role cannot write identity or token rows directly', () => {
 });
 
 describe('building settings', () => {
-  it('only the manager (and platform admin) can change them; nobody can change the organisation link', async () => {
+  it('only the manager can change them; nobody can change the organisation link', async () => {
     for (const ctx of [guardA, adminA1]) {
       await inContext(app, ctx, async (c) => {
         expect(
@@ -148,7 +148,7 @@ describe('building settings', () => {
         await tryStmt(c, `INSERT INTO building (organisation_id, name) VALUES ($1,'new')`, [
           ID.orgA,
         ]),
-      ).toBe(1);
+      ).toBe('denied'); // only through platform_building_create, which writes the audit row
     });
   });
 });

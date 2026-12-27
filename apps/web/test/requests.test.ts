@@ -282,6 +282,44 @@ describe('inbox', () => {
   });
 });
 
+describe('what happened to the messages (FR-30, AC-REQ-16)', () => {
+  it('the manager sees who, how, what and when, and never the text or the link', async () => {
+    const r = await requests.create(guard, { plate: plate(), companyId: ID.companyA1 });
+    await f.admin.query(
+      `UPDATE notification SET status = 'FAILED', closed_at = '2026-12-01T10:00:00Z'
+        WHERE access_request_id = $1 AND channel = 'EMAIL'`,
+      [r.id],
+    );
+    await f.admin.query(
+      `UPDATE notification SET status = 'CANCELLED', closed_at = '2026-12-01T10:05:00Z'
+        WHERE access_request_id = $1 AND channel = 'SMS'`,
+      [r.id],
+    );
+    const m = await requests.messages(mgr, r.id);
+    const by = Object.fromEntries(m.rows.map((x) => [x.channel, x]));
+    expect(by.EMAIL).toMatchObject({ status: 'FAILED', to: 'admin.a1' });
+    expect(by.EMAIL!.at.toISOString()).toBe('2026-12-01T10:00:00.000Z');
+    expect(by.SMS!.status).toBe('CANCELLED');
+    expect(by.SMS!.at.toISOString()).toBe('2026-12-01T10:05:00.000Z');
+    expect(by.INBOX!.status).toBe('SENT');
+    expect(Object.keys(by.EMAIL!).sort()).toEqual(['at', 'channel', 'id', 'status', 'to']);
+    const token = await tokenFor(r.id, ID.adminA1);
+    expect(JSON.stringify(m)).not.toContain(token);
+    expect((await requests.failedMessages(mgr)).get(r.id)).toBe(1);
+  });
+
+  it('nobody else can, and another building’s manager finds nothing', async () => {
+    const r = await requests.create(guard, { plate: plate(), companyId: ID.companyA1 });
+    for (const who of [guard, ca1, ca2]) {
+      await rejects(requests.messages(who, r.id), 'forbidden');
+      await rejects(requests.failedMessages(who), 'forbidden');
+    }
+    const mgrB = (await signIn(f, 'mgr.b@example.com')).ctx;
+    await rejects(requests.messages(mgrB, r.id), 'not_found');
+    await rejects(requests.messages(mgr, 'not-an-id'), 'not_found');
+  });
+});
+
 describe('visitor passes', () => {
   const win = () => ({ validTo: new Date(Date.now() + 4 * 3600_000) });
 
@@ -416,20 +454,20 @@ describe('limits and races (known issues 26, 33, 34, 48 to 53)', () => {
   });
 
   it('wrong pass codes are limited to ten in five minutes per person', async () => {
-    const fresh = new PassService(f.db, f.config.APP_SECRET, 'http://localhost:3000');
+    const fresh = new PassService(f.freshDb(), f.config.APP_SECRET, 'http://localhost:3000');
     for (let i = 0; i < 10; i++) expect(await fresh.resolve(guard, { code: '999999' })).toBeNull();
     await rejects(fresh.resolve(guard, { code: '999999' }), 'too_many_checks');
   });
 
   it('new requests are limited to 60 a minute per person', async () => {
-    const fresh = new RequestService(f.db, 'http://localhost:3000');
+    const fresh = new RequestService(f.freshDb(), 'http://localhost:3000');
     const p = plate();
     for (let i = 0; i < 60; i++) await fresh.create(guard, { plate: p, companyId: ID.companyA1 });
     await rejects(fresh.create(guard, { plate: p, companyId: ID.companyA1 }), 'too_many_requests');
   });
 
   it('thirty missed link lookups from one address block that address, and only that address', async () => {
-    const fresh = new RequestService(f.db, 'http://localhost:3000');
+    const fresh = new RequestService(f.freshDb(), 'http://localhost:3000');
     const bad = 'x'.repeat(43);
     for (let i = 0; i < 30; i++) expect(await fresh.linkPage(bad, '203.0.113.7')).toBeNull();
     const r = await fresh.create(guard, { plate: plate(), companyId: ID.companyA1 });

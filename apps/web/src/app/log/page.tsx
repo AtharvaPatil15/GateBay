@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { parseLogFilter } from '../../server/building';
+import { EXPORT_MAX, parseLogFilter } from '../../server/building';
 import { services } from '../../server/container';
 import { requireAuth } from '../../server/session';
 import { Shell } from '../_ui/Shell';
@@ -27,9 +27,10 @@ export default async function Log({
   const flat = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, q1(v)]));
   const filter = parseLogFilter(flat);
   const { building, fleet } = services();
-  const [page, companies] = await Promise.all([
+  const [page, companies, cut] = await Promise.all([
     building.log(auth, filter),
     fleet.listCompanies(auth),
+    building.exportIsCut(auth, filter),
   ]);
 
   const keep = new URLSearchParams();
@@ -93,6 +94,13 @@ export default async function Log({
         </a>
       </form>
 
+      {cut ? (
+        <p className="msg" role="note">
+          More than {EXPORT_MAX} events match. The CSV file holds only the newest {EXPORT_MAX}. For
+          the rest, choose a shorter date range or another filter, press Filter and download again.
+        </p>
+      ) : null}
+
       <div className="page">
         <section aria-label="Gate events">
           {page.rows.length === 0 ? (
@@ -102,7 +110,7 @@ export default async function Log({
               <table>
                 <colgroup>
                   <col style={{ width: 152 }} />
-                  <col style={{ width: 144 }} />
+                  <col style={{ width: auth.role === 'building_manager' ? 176 : 144 }} />
                   <col style={{ width: 64 }} />
                   <col style={{ width: 160 }} />
                   <col />
@@ -126,7 +134,22 @@ export default async function Log({
                     return (
                       <tr key={r.id}>
                         <td className="mono mut">{dateTimeText(r.at, timeZone)}</td>
-                        <td className="mono">{showPlate(r.plate)}</td>
+                        <td className="mono">
+                          {showPlate(r.plate)}
+                          {r.photo ? (
+                            <>
+                              {' '}
+                              <Link
+                                className="link"
+                                href={`/log/photo/${r.id}`}
+                                prefetch={false}
+                                aria-label={`Photo of ${showPlate(r.plate)}`}
+                              >
+                                Photo
+                              </Link>
+                            </>
+                          ) : null}
+                        </td>
                         <td className="mut">{r.direction === 'IN' ? 'In' : 'Out'}</td>
                         <td className="mut">
                           <span className="c">{r.company ?? 'Visitor'}</span>

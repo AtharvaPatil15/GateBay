@@ -113,7 +113,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: '3.12' }
-      # Only the plate rules are tested here: they need no model and no packages.
+      # The plate rules and the server around the engine: they need no model and no packages.
       - run: python -m unittest discover -s services/reader -p 'test_*.py'
 
   reader-image:

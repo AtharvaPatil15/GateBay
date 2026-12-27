@@ -40,7 +40,7 @@ const en = {
   statusUSED: 'All entries used',
   statusREVOKED: 'Revoked by the company',
   statusEXPIRED: 'Expired',
-  passNotYet: 'Not valid yet',
+  passNotYet: 'Not valid yet. It starts on {from}. The code appears here then',
 };
 export type PubKey = keyof typeof en;
 type Cat = Record<PubKey, string>;
@@ -79,7 +79,7 @@ const hi: Cat = {
   statusUSED: 'सभी प्रवेश इस्तेमाल हो गए',
   statusREVOKED: 'कंपनी ने रद्द किया',
   statusEXPIRED: 'समाप्त',
-  passNotYet: 'अभी मान्य नहीं',
+  passNotYet: 'अभी मान्य नहीं। यह {from} से शुरू होगा। कोड तब यहाँ दिखेगा',
 };
 
 const mr: Cat = {
@@ -116,7 +116,7 @@ const mr: Cat = {
   statusUSED: 'सर्व प्रवेश वापरले',
   statusREVOKED: 'कंपनीने रद्द केला',
   statusEXPIRED: 'संपला',
-  passNotYet: 'अजून वैध नाही',
+  passNotYet: 'अजून वैध नाही. तो {from} पासून सुरू होईल. कोड तेव्हा इथे दिसेल',
 };
 
 const CAT: Record<PubLang, Cat> = { en, hi, mr };

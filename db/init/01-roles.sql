@@ -9,7 +9,8 @@ CREATE ROLE app_worker      LOGIN PASSWORD 'gatebay_dev_only' NOSUPERUSER BYPASS
 CREATE ROLE app_definer     NOLOGIN NOSUPERUSER NOBYPASSRLS;
 -- The only role that may delete audit rows, and only those the retention policy allows.
 CREATE ROLE audit_retention LOGIN PASSWORD 'gatebay_dev_only' NOSUPERUSER NOBYPASSRLS;
--- Platform console, read-only views (added in Stage 6). No privileges yet.
+-- Reserved for a support console, and empty on purpose. The platform page reads one list through platform_buildings(), which
+-- checks the caller, so views and a second login for the web app would only add a way in. A test keeps it without rights.
 CREATE ROLE support_ro      NOLOGIN NOSUPERUSER NOBYPASSRLS;
 
 -- The migration role must be a member of app_definer to hand it ownership of functions.

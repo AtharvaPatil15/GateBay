@@ -1,10 +1,9 @@
-import type { Db, Tx } from '@gatebay/db';
+import type { Db, Limit, Tx } from '@gatebay/db';
 import { dbErrorCode } from '@gatebay/db';
 import { decide, type Basis, type Facts, type Result } from '@gatebay/decision';
 import { AppError, forbidden, invalid, normalisePlate } from '@gatebay/shared';
 import { z } from 'zod';
 import { toTenant, type AuthContext } from './auth/types';
-import { MemoryThrottle } from './throttle';
 
 /** An offline device may send events up to this old (PRD FR-13). The database enforces the same limit. */
 export const BATCH_MAX = 200;
@@ -40,6 +39,8 @@ export interface Lookup {
     companyInside: number | null;
     companyLimit: number | null;
   };
+  /** The window of the pass that was named, so the guard can tell a visitor who came too early from a stranger. */
+  pass: { validFrom: Date; validTo: Date; when: 'before' | 'during' | 'after' } | null;
 }
 
 /** The status vocabulary of doc 04 (`/gate/events/batch`), plus the reasons an online entry is refused. */
@@ -141,8 +142,10 @@ const ADMIT_REASON = new Set([
   'UNKNOWN_FLAG',
 ]);
 
+/** 120 checks a minute per tablet (or per person without one): far above a busy gate, far below a script (doc 05). */
+const LOOKUPS: Limit = { name: 'lookup', max: 120, seconds: 60 };
+
 export class GateService {
-  private readonly lookups = new MemoryThrottle(120, 60_000);
   constructor(
     private readonly db: Db,
     private readonly now: () => Date = () => new Date(),
@@ -154,10 +157,6 @@ export class GateService {
     input: { plate: string; gateId: string; requestId?: string; passId?: string },
   ): Promise<Lookup> {
     requireGateUser(auth);
-    // 120 checks a minute per tablet (or per person without one): far above a busy gate, far below a script (doc 05).
-    const lk = `lookup:${auth.deviceId ?? auth.userId}`;
-    if (this.lookups.blocked(lk)) throw new AppError('too_many_checks', 429);
-    this.lookups.fail(lk);
     const p = normalisePlate(input.plate);
     if (!p.ok) throw invalid(`plate_${p.reason}`);
     if (!uuid.safeParse(input.gateId).success) throw invalid('invalid_gate');
@@ -165,6 +164,9 @@ export class GateService {
       throw invalid('invalid_request');
     if (input.passId !== undefined && !uuid.safeParse(input.passId).success)
       throw invalid('invalid_pass');
+    // One short round trip on top of the several a lookup makes. A malformed request never gets this far.
+    if (!(await this.db.limits.take([LOOKUPS, auth.deviceId ?? auth.userId])))
+      throw new AppError('too_many_checks', 429);
     return this.db.withContext(toTenant(auth), async (tx) => {
       const facts = await this.facts(tx, p.plate, input, false);
       const result = decide(facts);
@@ -464,6 +466,11 @@ export class GateService {
         totalBays: f.settings.totalBays,
         companyInside: f.vehicle?.company.inside ?? null,
         companyLimit: f.vehicle?.company.bayLimit ?? null,
+      },
+      pass: f.pass && {
+        validFrom: f.pass.validFrom,
+        validTo: f.pass.validTo,
+        when: f.now < f.pass.validFrom ? 'before' : f.now < f.pass.validTo ? 'during' : 'after',
       },
     };
   }

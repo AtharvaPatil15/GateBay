@@ -1,11 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { createDb, type Db } from '@gatebay/db';
+import { createDb, type Db, type LimitUse } from '@gatebay/db';
 import { hashPassword } from '@gatebay/shared';
 import { AuthService } from '../src/server/auth/service';
 import { toTenant, type AuthContext } from '../src/server/auth/types';
 import { loadConfig } from '../src/server/config';
 import { FakeMailer } from '../src/server/mail';
-import { MemoryThrottle } from '../src/server/throttle';
 import { ID, buildWorld, wipeWorld } from '../../../packages/db/test/world';
 
 export { ID, toTenant };
@@ -24,8 +24,24 @@ export interface Fixture {
   mailer: FakeMailer;
   auth: AuthService;
   config: ReturnType<typeof loadConfig>;
+  /** A sign-in service, or a database handle, whose limits start from zero and are shared with nobody. */
   fresh(): AuthService;
+  freshDb(): Db;
   close(): Promise<void>;
+}
+
+/** The same database, with every limit key moved aside, so earlier tests are not counted. */
+function withOwnLimits(db: Db): Db {
+  const tag = randomUUID();
+  const own = (uses: LimitUse[]) => uses.map(([l, k]): LimitUse => [l, `${tag}:${k}`]);
+  return {
+    ...db,
+    limits: {
+      take: (...uses) => db.limits.take(...own(uses)),
+      refund: (...uses) => db.limits.refund(...own(uses)),
+      clear: (...uses) => db.limits.clear(...own(uses)),
+    },
+  };
 }
 
 /** The shared synthetic world with real password hashes. mgrA and adminA1 leave the demo sandbox, so they need the second step. */
@@ -38,16 +54,13 @@ export async function setup(): Promise<Fixture> {
     [ID.mgrA, ID.adminA1],
   ]);
   const config = loadConfig({ ...process.env } as NodeJS.ProcessEnv);
-  const db = createDb(env('DATABASE_URL_APP'), { poolMax: 4 });
+  const db = createDb(env('DATABASE_URL_APP'), {
+    poolMax: 4,
+    limitSecret: randomUUID(), // each test file counts for itself, and so does each run
+  });
   const mailer = new FakeMailer();
-  const fresh = () =>
-    new AuthService({
-      db,
-      config,
-      mailer,
-      byEmail: new MemoryThrottle(5),
-      byIp: new MemoryThrottle(30),
-    });
+  const freshDb = () => withOwnLimits(db);
+  const fresh = () => new AuthService({ db: freshDb(), config, mailer });
   return {
     admin,
     db,
@@ -55,8 +68,10 @@ export async function setup(): Promise<Fixture> {
     config,
     auth: fresh(),
     fresh,
+    freshDb,
     async close() {
       await wipeWorld(admin);
+      await admin.query('DELETE FROM rate_limit');
       await db.disconnect();
       await admin.end();
     },

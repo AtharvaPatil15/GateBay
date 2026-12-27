@@ -3,6 +3,8 @@ import {
   dbErrorConstraint,
   queueRequestMessages,
   type Db,
+  type Limit,
+  type LimitUse,
   type Recipient,
   type Tx,
 } from '@gatebay/db';
@@ -17,8 +19,8 @@ import {
   notFound,
 } from '@gatebay/shared';
 import { z } from 'zod';
-import { MemoryThrottle } from './throttle';
 import { toTenant, type AuthContext, type Caller } from './auth/types';
+import { limitAddress } from './network';
 
 const uuid = z.string().uuid();
 
@@ -48,16 +50,17 @@ interface Row {
 
 const OPEN: RequestStatus[] = ['PENDING', 'ESCALATED'];
 
+/** New requests per tablet or person: far above a busy gate, far below a script (known issue 33). */
+const CREATES: Limit = { name: 'request-create', max: 60, seconds: 60 };
+/** Approval-link lookups and answers that miss, per client address: 30 an hour (doc 05, known issue 53). */
+const LINK_MISSES: Limit = { name: 'link-miss', max: 30, seconds: 3600 };
+
 /**
  * Access requests (FR-14 to FR-18): a guard asks the visited company, the company's admins answer, the building
  * manager can answer at any time. Every change is a database function with one conditional update; this class adds
  * the people to notify, the message queue and the shape of the answers.
  */
 export class RequestService {
-  /** New requests per tablet or person: far above a busy gate, far below a script (known issue 33). */
-  private readonly creates = new MemoryThrottle(60, 60_000);
-  /** Approval-link lookups and answers that miss, per client address: 30 an hour (doc 05, known issue 53). */
-  private readonly linkMisses = new MemoryThrottle(30, 3_600_000);
   constructor(
     private readonly db: Db,
     private readonly appUrl: string,
@@ -79,9 +82,8 @@ export class RequestService {
     if (!uuid.safeParse(input.companyId).success) throw invalid('invalid_company');
     const purpose = (input.purpose ?? '').trim();
     if (purpose.length > 80) throw invalid('purpose_too_long');
-    const ck = `create:${auth.deviceId ?? auth.userId}`;
-    if (this.creates.blocked(ck)) throw new AppError('too_many_requests', 429);
-    this.creates.fail(ck);
+    if (!(await this.db.limits.take([CREATES, auth.deviceId ?? auth.userId])))
+      throw new AppError('too_many_requests', 429);
     try {
       return await this.createOnce(auth, input, p.plate, purpose);
     } catch (e) {
@@ -120,11 +122,10 @@ export class RequestService {
     hardDeadlineAt: Date;
   }> {
     if (!auth.buildingId) throw forbidden();
-    const buildingId = auth.buildingId;
     return this.db.withContext(toTenant(auth), async (tx) => {
       const people = await tx.$queryRaw<
-        { user_id: string; email: string; phone_e164: string | null }[]
-      >`SELECT * FROM request_recipients(${input.companyId}::uuid)`;
+        { user_id: string }[]
+      >`SELECT user_id FROM request_recipients(${input.companyId}::uuid)`;
       const tokens = people.map((u) => ({ u, token: newToken() }));
       const rows = await tx.$queryRaw<Row[]>`
         SELECT * FROM request_create(${plate}, ${input.companyId}::uuid, ${purpose},
@@ -143,16 +144,13 @@ export class RequestService {
 
       const [company, building] = await Promise.all([
         tx.company.findFirst({ where: { id: input.companyId }, select: { name: true } }),
-        tx.building.findFirst({ select: { name: true, sms_after_minutes: true } }),
+        tx.building.findFirst({ select: { name: true } }),
       ]);
       const recipients: Recipient[] = tokens.map(({ u, token }) => ({
         userId: u.user_id,
-        email: u.email,
-        phone: u.phone_e164,
         token,
       }));
       await queueRequestMessages(tx, {
-        buildingId,
         requestId: base.id,
         plate: plate,
         company: company?.name ?? '',
@@ -160,7 +158,6 @@ export class RequestService {
         purpose: purpose || null,
         appUrl: this.appUrl,
         kind: 'new',
-        smsDelayMinutes: building?.sms_after_minutes ?? 2,
         recipients,
       });
       return { ...base, status: 'created' as const };
@@ -238,9 +235,11 @@ export class RequestService {
     ip?: string,
   ): Promise<'approved' | 'declined'> {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) throw notFound();
-    if (ip && this.linkMisses.blocked(ip)) throw new AppError('too_many_attempts', 429);
+    // Counted before the lookup, so parallel guesses cannot all pass; a link that exists gives the attempt back.
+    const miss: LimitUse[] = ip ? [[LINK_MISSES, limitAddress(ip)]] : [];
+    if (!(await this.db.limits.take(...miss))) throw new AppError('too_many_attempts', 429);
     const r = await this.db.anonymous.decideWithToken(hashToken(token), approve);
-    if (ip && r.status === 'not_found') this.linkMisses.fail(ip);
+    if (r.status !== 'not_found') await this.db.limits.refund(...miss);
     return this.outcome({ out_status: r.status, out_current: r.current });
   }
 
@@ -270,9 +269,10 @@ export class RequestService {
   async linkPage(token: string, ip?: string) {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
     // Past the limit a lookup answers as if the link did not exist, so the limit tells a guesser nothing.
-    if (ip && this.linkMisses.blocked(ip)) return null;
+    const miss: LimitUse[] = ip ? [[LINK_MISSES, limitAddress(ip)]] : [];
+    if (!(await this.db.limits.take(...miss))) return null;
     const page = await this.db.anonymous.approvalPage(hashToken(token));
-    if (!page && ip) this.linkMisses.fail(ip);
+    if (page) await this.db.limits.refund(...miss);
     return page;
   }
 
@@ -292,6 +292,60 @@ export class RequestService {
     return this.db.withContext(toTenant(auth), async (tx) => {
       const r = await tx.$queryRaw<{ ok: boolean }[]>`SELECT request_revoke(${id}::uuid) AS ok`;
       return r[0]!.ok;
+    });
+  }
+
+  // ------------------------------------------------------------ messages about a request (FR-30)
+
+  /** How many messages failed, for each request that has any. */
+  async failedMessages(auth: AuthContext): Promise<Map<string, number>> {
+    if (auth.role !== 'building_manager' || !auth.buildingId) throw forbidden();
+    const rows = await this.db.withContext(toTenant(auth), (tx) =>
+      tx.notification.groupBy({
+        by: ['access_request_id'],
+        where: { status: 'FAILED', access_request_id: { not: null } },
+        _count: { _all: true },
+      }),
+    );
+    return new Map(rows.map((r) => [r.access_request_id!, r._count._all]));
+  }
+
+  /** Every message about one request: who, how, and what became of it. Never the text: it holds a working link. */
+  async messages(auth: AuthContext, requestId: string) {
+    if (auth.role !== 'building_manager' || !auth.buildingId) throw forbidden();
+    if (!uuid.safeParse(requestId).success) throw notFound();
+    return this.db.withContext(toTenant(auth), async (tx) => {
+      const request = await tx.access_request.findFirst({
+        where: { id: requestId },
+        select: { plate_norm: true },
+      });
+      if (!request) throw notFound();
+      const rows = await tx.notification.findMany({
+        where: { access_request_id: requestId },
+        select: {
+          id: true,
+          channel: true,
+          status: true,
+          created_at: true,
+          send_after: true,
+          sent_at: true,
+          closed_at: true,
+          user: { select: { display_name: true } },
+        },
+        orderBy: [{ created_at: 'asc' }, { channel: 'asc' }],
+        take: 100,
+      });
+      return {
+        plate: request.plate_norm,
+        rows: rows.map((n) => ({
+          id: n.id,
+          channel: n.channel,
+          status: n.status,
+          to: n.user?.display_name ?? null,
+          // when it ended or went out; for one that is waiting, when it is due
+          at: n.closed_at ?? n.sent_at ?? n.send_after,
+        })),
+      };
     });
   }
 
