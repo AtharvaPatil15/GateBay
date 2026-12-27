@@ -28,6 +28,7 @@ const en = {
   err_demo_samples_only: 'In the demo only the sample photos can be read',
   err_too_many_checks: 'Too many checks in a minute. Wait a moment and try again',
   err_network: 'No connection. Type the plate',
+  noConnection: 'No connection. Try again when the signal is back',
 
   clear: 'Clear',
   inside: 'Inside now',
@@ -165,6 +166,7 @@ const hi: Catalog = {
   err_demo_samples_only: 'डेमो में केवल नमूना फ़ोटो पढ़ी जा सकती हैं',
   err_too_many_checks: 'एक मिनट में बहुत ज़्यादा जाँच। थोड़ा रुककर फिर कोशिश करें',
   err_network: 'कनेक्शन नहीं है। नंबर लिखें',
+  noConnection: 'कनेक्शन नहीं है। सिग्नल आने पर फिर कोशिश करें',
 
   clear: 'मिटाएँ',
   inside: 'अभी अंदर',
@@ -297,6 +299,7 @@ const mr: Catalog = {
   err_demo_samples_only: 'डेमोमध्ये फक्त नमुना फोटो वाचता येतात',
   err_too_many_checks: 'एका मिनिटात खूप तपासण्या. थोडा थांबून पुन्हा प्रयत्न करा',
   err_network: 'कनेक्शन नाही. क्रमांक लिहा',
+  noConnection: 'कनेक्शन नाही. सिग्नल आल्यावर पुन्हा प्रयत्न करा',
 
   clear: 'पुसा',
   inside: 'आत्ता आत',

@@ -26,6 +26,14 @@ const codeOf = async (res: Response): Promise<unknown> =>
       .catch(() => null)) as { error?: { code?: unknown } } | null
   )?.error?.code;
 
+/** A weak signal can keep a call waiting for minutes; a guard with a car at the gate cannot. */
+const TIME_LIMIT_MS = 8_000;
+/** A photo, or a queue of saved entries, takes longer to send and to work through. */
+const LONG_LIMIT_MS = 30_000;
+const SLOW = ['/api/plates/read', '/api/gate/batch', '/api/gate/revoked'];
+const limit = (path: string) =>
+  AbortSignal.timeout(SLOW.includes(path) ? LONG_LIMIT_MS : TIME_LIMIT_MS);
+
 /**
  * The way every call of the guard screen goes out. On a gate phone it is signed with a key that never leaves this
  * browser (known issue 17), at the moment it is sent: an entry that waited in the offline queue is signed then, not when
@@ -42,10 +50,13 @@ export function makeSend(o: {
       method: 'POST',
       headers: { 'content-type': type, 'x-csrf': o.csrf, ...extra },
       body,
+      signal: limit(path),
     });
+  const get = (path: string, extra: Record<string, string> = {}) =>
+    fetch(path, { headers: extra, signal: limit(path) });
   if (!o.signed)
     return (path, c) =>
-      c.method === 'GET' ? fetch(path) : post(path, c.body ?? '', c.type ?? 'application/json');
+      c.method === 'GET' ? get(path) : post(path, c.body ?? '', c.type ?? 'application/json');
 
   // The phone's clock may be wrong, so signatures carry the server's time, as last seen in one of its answers.
   let ahead = 0;
@@ -97,7 +108,7 @@ export function makeSend(o: {
       const proof = { [PROOF_HEADER]: `${at}.${url64(signature)}` };
       const res =
         c.method === 'GET'
-          ? await fetch(path, { headers: proof })
+          ? await get(path, proof)
           : await post(path, body, c.type ?? 'application/json', proof);
       learnTime(res);
       return res;

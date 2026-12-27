@@ -12,12 +12,27 @@ export const whenSessionLost = (fn: ((why: string) => void) | null) => {
 /** Whatever is wrong with the signature, the guard can do one thing about it: sign in again. */
 export const lostCode = (code: string): string => (code.startsWith('proof_') ? 'key_lost' : code);
 
-/** Reads our server's JSON answer. An error becomes a thrown Error with the code as its message. */
+/** Statuses that say "not now". Like a 5xx, they tell nothing about what was asked. */
+const LATER = new Set([408, 425]);
+
+/** Our server's own refusal. Anything else that goes wrong counts as no network. */
+export const isRefusal = (e: unknown): boolean => (e as { api?: boolean }).api === true;
+
+/**
+ * Reads our server's JSON answer. A refusal becomes a thrown Error with its code as the message, marked `api`. An answer
+ * that is not from our server (a busy proxy, a Wi-Fi sign-in page, a server in trouble) is thrown as no network, so
+ * that the guard can go on and nothing is given up on such an answer.
+ */
 export async function answer<T>(res: Response): Promise<T> {
-  const json = await res.json().catch(() => ({}));
-  const code = lostCode(String(json?.error?.code ?? 'generic'));
-  if (res.status === 401) onSessionLost?.(code);
-  if (!res.ok) throw Object.assign(new Error(code), { api: true, status: res.status });
+  const json = (await res.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+  const code = json?.error?.code;
+  if (!json || res.status >= 500 || LATER.has(res.status) || (!res.ok && typeof code !== 'string'))
+    throw new Error('network');
+  if (!res.ok) {
+    const known = lostCode(code as string);
+    if (res.status === 401) onSessionLost?.(known);
+    throw Object.assign(new Error(known), { api: true, status: res.status });
+  }
   return json as T;
 }
 

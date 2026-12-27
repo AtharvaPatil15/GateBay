@@ -6,7 +6,7 @@ import { PassForm } from './PassForm';
 import { RequestCard } from './RequestCard';
 import { ResultCard } from './ResultCard';
 import { RevokedPhone } from './RevokedPhone';
-import { answer, call, shrink, whenSessionLost, type PhotoRead } from './api';
+import { answer, call, isRefusal, shrink, whenSessionLost, type PhotoRead } from './api';
 import { LANGS, LANG_NAME, isLang, type Lang } from './i18n';
 import * as store from './offline';
 import type { PassEntry } from './qr';
@@ -96,6 +96,13 @@ export function GateApp(props: {
     setMsg({ key: why === 'key_lost' ? 'err_key_lost' : 'err_unauthenticated', kind: 'err' });
   }, []);
 
+  /** A call failed: our server's refusal is put into words, and anything else means there is no connection. */
+  const failed = useCallback((err: unknown) => {
+    if (isRefusal(err)) return setMsg({ key: errKey((err as Error).message), kind: 'err' });
+    setOnline(false);
+    setMsg({ key: 'noConnection', kind: 'err' });
+  }, []);
+
   useEffect(() => {
     whenSessionLost((why) => void dropSavedData(why));
     return () => whenSessionLost(null);
@@ -111,8 +118,8 @@ export function GateApp(props: {
       setCount({ inside: b.inside, bays: b.totalBays });
       setOnline(true);
     } catch (e) {
-      // A 401 was already handled in call(); only a real network or server failure means offline.
-      if ((e as { status?: number }).status !== 401) setOnline(false);
+      // A refusal is the server answering: a 401 was already handled in call().
+      if (!isRefusal(e)) setOnline(false);
     }
   }, [send]);
 
@@ -130,8 +137,9 @@ export function GateApp(props: {
       const plates = r.rejected.map((x) => x.plate).join(', ');
       setMsg({ key: 'lostEvents', vars: { n: lost, plates }, kind: 'err' });
     } else if (!r.failed && r.sent > 0) setMsg({ key: 'synced', kind: 'ok' });
-    if (r.sent > 0) void refreshInside();
-    setOnline(!r.failed);
+    // Only the server's own answer takes the "no connection" notice down, never the phone thinking it is back.
+    if (r.failed) setOnline(false);
+    else await refreshInside();
   }, [send, refreshInside, refreshQueue, dropSavedData]);
 
   // The language and gate remembered on this phone.
@@ -160,7 +168,7 @@ export function GateApp(props: {
       await store.claim(owner);
       cache.current = await store.loadCache();
       await refreshQueue();
-      await refreshInside();
+      await sync();
       try {
         const c = await call<{ plates: { plate: string; company: string }[] }>(
           send,
@@ -171,7 +179,6 @@ export function GateApp(props: {
       } catch {
         /* keep the older saved list */
       }
-      await sync();
     })();
     const iv = setInterval(() => void sync(), LAST_SYNC_MS);
     const up = () => void sync();
@@ -207,8 +214,7 @@ export function GateApp(props: {
       setShown({ look, offline: false });
       setOnline(true);
     } catch (err) {
-      if ((err as { api?: boolean }).api)
-        setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      if (isRefusal(err)) failed(err);
       else {
         // No network: the saved list is a hint, and the guard decides. The plate is checked by the same rules as on
         // the server, so a letter the server would refuse is never silently dropped here.
@@ -246,13 +252,7 @@ export function GateApp(props: {
       } catch {
         throw new Error('image_unreadable');
       }
-      const res = await send('/api/plates/read', {
-        method: 'POST',
-        type: 'image/jpeg',
-        body,
-      }).catch(() => {
-        throw Object.assign(new Error('network'), { api: true });
-      });
+      const res = await send('/api/plates/read', { method: 'POST', type: 'image/jpeg', body });
       const r = await answer<PhotoRead>(res);
       const top = r.candidates[0];
       // Also when nothing was read: the photo is stored, and belongs to the plate the guard types.
@@ -267,7 +267,10 @@ export function GateApp(props: {
       } else setMsg({ key: r.status === 'none' ? 'photoNone' : 'photoDown', kind: 'ok' });
     } catch (err) {
       const code = (err as Error).message;
-      setMsg({ key: errKey(code), kind: 'err' });
+      // The photo could not be opened on the phone: that says nothing about the connection.
+      const local = code === 'image_unreadable';
+      if (!local && !isRefusal(err)) setOnline(false);
+      setMsg({ key: errKey(isRefusal(err) || local ? code : 'network'), kind: 'err' });
     } finally {
       if (fileInput.current) fileInput.current.value = '';
       setBusy(false);
@@ -321,8 +324,8 @@ export function GateApp(props: {
       setOnline(true);
       void refreshInside();
     } catch (err) {
-      if ((err as { api?: boolean }).api) {
-        setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      if (isRefusal(err)) {
+        failed(err);
         acting.current = false;
         setBusy(false);
         return;
@@ -377,7 +380,7 @@ export function GateApp(props: {
       setShown(null);
       setPurpose('');
     } catch (err) {
-      setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      failed(err);
     }
     setBusy(false);
   }
@@ -394,7 +397,7 @@ export function GateApp(props: {
         setReq({ ...req, status: cur.status });
       }
     } catch (err) {
-      setMsg({ key: errKey((err as Error).message), kind: 'err' });
+      failed(err);
     }
     setBusy(false);
   }
@@ -421,7 +424,7 @@ export function GateApp(props: {
       setPhotoId(null);
     } catch (err) {
       const c = (err as Error).message;
-      if (!(err as { api?: boolean }).api) {
+      if (!isRefusal(err)) {
         setOnline(false);
         setMsg({ key: 'offlinePass', kind: 'err' });
       } else {
