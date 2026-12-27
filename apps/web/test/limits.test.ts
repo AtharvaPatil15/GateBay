@@ -270,6 +270,19 @@ describe('a password reset is the way back in on a new browser', () => {
     }
   });
 
+  it('the owner’s link still works after a stranger used up every request for that email', async () => {
+    await auth.requestPasswordReset(OWNER, HOME);
+    const mine = emailed(/token=([\w-]+)/, OWNER);
+    const count = () => f.mailer.outbox.filter((m) => m.to === OWNER).length;
+    const before = count();
+    for (let i = 0; i < 20; i++) await auth.requestPasswordReset(OWNER, `198.51.100.${i}`);
+    expect(count() - before).toBe(9); // ten for each email, the owner's own among them
+    const last = emailed(/token=([\w-]+)/, OWNER);
+    await auth.resetPassword(mine, PASSWORD, { ip: HOME });
+    // and it ended the links the stranger had asked for
+    expect(await codeOf(auth.resetPassword(last, PASSWORD, { ip: HOME }))).toBe('link_invalid');
+  });
+
   it('gives no allowance for asking, or for a link that is wrong or already used', async () => {
     await attack();
     await auth.requestPasswordReset(OWNER, HOME);

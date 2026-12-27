@@ -394,18 +394,14 @@ describe('password reset', () => {
     (await c.query(`SELECT reset_password($1,'new-hash') AS id`, [sha(t)])).rows[0].id as
       string | null;
 
-  it('keeps the last two links, and using either one ends the other', async () => {
-    for (const [use, other] of [
-      ['l2', 'l3'],
-      ['l3', 'l2'],
-    ] as const)
+  it('asking again cancels no link, and using any one of them ends all the others', async () => {
+    const links = ['l1', 'l2', 'l3', 'l4'];
+    for (const use of links)
       await inContext(app, {}, async (c) => {
-        for (const t of ['l1', 'l2', 'l3']) await mk(c, 'mgr.a@example.com', t);
+        for (const t of links) await mk(c, 'mgr.a@example.com', t);
         await mk(c, 'mgr.b@example.com', 'b1');
-        expect(await reset(c, 'l1')).toBeNull();
         expect(await reset(c, use)).toBe(ID.mgrA);
-        expect(await reset(c, other)).toBeNull();
-        expect(await reset(c, use)).toBeNull();
+        for (const t of links) expect(await reset(c, t), t).toBeNull();
         expect(await reset(c, 'b1')).toBe(ID.mgrB); // somebody else's link is not touched
       });
   });

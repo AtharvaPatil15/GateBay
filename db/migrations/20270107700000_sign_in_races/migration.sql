@@ -109,26 +109,20 @@ GRANT EXECUTE ON FUNCTION session_open(text, membership_role, uuid, uuid, boolea
   code_step_open(uuid, text, text, timestamptz), otp_attempt(uuid, text) TO app_rw;
 
 -- 2. Every reset request cancelled the link before it, so a stranger who kept asking kept killing the owner's fresh link.
--- The last two links now work. The lock makes requests for one account take turns; clock_timestamp() keeps their order.
+-- Asking needs no sign-in, so it must never cancel anything: a link ends after its hour, or when any of them is used. The
+-- limit on requests for each email bounds how many there can be.
 CREATE OR REPLACE FUNCTION create_password_reset(p_email text, p_token_hash text, p_expires_at timestamptz)
 RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE v_user uuid;
 BEGIN
-  SELECT id INTO v_user FROM "user" WHERE email = lower(p_email) AND status = 'ACTIVE' AND password_hash IS NOT NULL
-    FOR NO KEY UPDATE;
+  SELECT id INTO v_user FROM "user" WHERE email = lower(p_email) AND status = 'ACTIVE' AND password_hash IS NOT NULL;
   IF v_user IS NULL THEN RETURN NULL; END IF;
-  UPDATE auth_token SET used_at = now()
-   WHERE user_id = v_user AND kind = 'PASSWORD_RESET' AND used_at IS NULL
-     AND id NOT IN (SELECT id FROM auth_token
-                     WHERE user_id = v_user AND kind = 'PASSWORD_RESET' AND used_at IS NULL AND expires_at > now()
-                     ORDER BY created_at DESC LIMIT 1);
-  INSERT INTO auth_token (kind, token_hash, user_id, expires_at, created_at)
-    VALUES ('PASSWORD_RESET', p_token_hash, v_user, p_expires_at, clock_timestamp());
+  INSERT INTO auth_token (kind, token_hash, user_id, expires_at) VALUES ('PASSWORD_RESET', p_token_hash, v_user, p_expires_at);
   RETURN v_user;
 END $$;
 
--- Using one link ends the other. The account is locked first, so two links used at the same moment take turns and the
+-- Using one link ends all the others. The account is locked first, so two links used at the same moment take turns and the
 -- second finds itself used.
 CREATE OR REPLACE FUNCTION reset_password(p_token_hash text, p_password_hash text)
 RETURNS uuid
