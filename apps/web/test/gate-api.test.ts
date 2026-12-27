@@ -65,3 +65,21 @@ describe('a call of the guard screen', () => {
     for (const [, init] of fetchMock.mock.calls) expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 });
+
+describe('signing out on a gate phone', () => {
+  it('goes out unsigned, so a browser that lost its key can still be signed out', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      json(401, { error: { code: 'proof_invalid' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const send = makeSend({
+      csrf: 'c',
+      signed: true,
+      register: true,
+      key: () => Promise.reject(new Error('the key is gone')),
+    });
+    await send('/api/gate/signout', { method: 'POST', body: '{}' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/gate/signout']);
+    expect(fetchMock.mock.calls[0]![1]!.headers).not.toHaveProperty('x-proof');
+  });
+});

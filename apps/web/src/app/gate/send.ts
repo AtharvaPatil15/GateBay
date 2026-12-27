@@ -85,6 +85,8 @@ export function makeSend(o: {
   };
 
   return async (path, c) => {
+    // Signing out needs no proof, and a browser that lost its key has to be able to: that is how it gets a new one.
+    if (path === '/api/gate/signout') return post(path, c.body ?? '', c.type ?? 'application/json');
     if (o.register) {
       ready ??= register();
       let refused: Response | null;
