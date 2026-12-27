@@ -139,9 +139,20 @@ export function GateApp(props: {
     if (g && gates.some((x) => x.id === g)) setGateId(g);
   }, [gates]);
 
-  // Startup: the service worker, the saved plate list, then the first sync, repeated every minute and on reconnecting.
+  // The service worker keeps this page for opening it offline. It is asked to, because after signing in the page was never
+  // loaded by itself; and asked again when a first or a new worker takes over.
   useEffect(() => {
-    if ('serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');
+    if (!('serviceWorker' in navigator)) return;
+    const sw = navigator.serviceWorker;
+    const keep = () => sw.controller?.postMessage('keep-gate');
+    sw.addEventListener('controllerchange', keep);
+    void sw.register('/sw.js');
+    keep();
+    return () => sw.removeEventListener('controllerchange', keep);
+  }, []);
+
+  // Startup: the saved plate list, then the first sync, repeated every minute and on reconnecting.
+  useEffect(() => {
     void (async () => {
       await store.claim(owner);
       cache.current = await store.loadCache();
