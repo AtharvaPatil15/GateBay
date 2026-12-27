@@ -44,7 +44,9 @@ test('a new visitor gets a sandbox and completes the unknown-car scenario', asyn
   await p2.goto(link);
   await expect(p2.getByRole('button', { name: 'Approve' })).toBeVisible();
   await p2.getByRole('button', { name: 'Approve' }).click();
-  await expect(p2.getByText(/approved/i).first()).toBeVisible();
+  // The answer itself, not just the word: leaving before it is recorded would cancel it.
+  await p2.waitForURL(/done=approved/);
+  await expect(p2.getByText('Approved. The guard can let the vehicle in')).toBeVisible();
   await other.close();
 
   // Back at the gate the car is allowed, and one entry is recorded.
