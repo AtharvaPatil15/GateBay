@@ -1,7 +1,13 @@
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashToken, newToken } from '@gatebay/shared';
-import { createDb, dispatchDue, escalateAndExpire, queueRequestMessages } from '../src/index';
+import {
+  clearClosedMessages,
+  createDb,
+  dispatchDue,
+  escalateAndExpire,
+  queueRequestMessages,
+} from '../src/index';
 import { env } from './helpers';
 import { ID, buildWorld, wipeWorld } from './world';
 
@@ -183,6 +189,63 @@ describe('delivery', () => {
     expect(emails).toHaveLength(1);
     expect(emails[0].status).toBe('SUPPRESSED_DEMO');
     expect(sent.reduce((a, b) => a + b.sent, 0)).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('the text of a message that did not go out', () => {
+  const real = { send: async () => ({ ok: false }) };
+  /** A request with a failed email and a cancelled SMS, whose texts hold a working answer link. */
+  async function unsent(plate: string) {
+    const id = await newRequest(plate);
+    const token = await queue(id);
+    await dispatchDue(db, real, new Date()); // the email fails
+    await admin.query(
+      `UPDATE notification SET status = 'CANCELLED' WHERE access_request_id = $1 AND channel = 'SMS'`,
+      [id],
+    );
+    return { id, token };
+  }
+  const texts = async (id: string) =>
+    Object.fromEntries((await notes(id)).map((n) => [n.channel, n.body_rendered as string | null]));
+  const close = (id: string, status: string) =>
+    admin.query(`UPDATE access_request SET status = $2::request_status WHERE id = $1`, [
+      id,
+      status,
+    ]);
+  const inDemo = (yes: boolean) =>
+    admin.query(`UPDATE organisation SET sandbox_id = $2 WHERE id = $1`, [
+      ID.orgA,
+      yes ? ID.sandboxA : null,
+    ]);
+  beforeAll(() => inDemo(false));
+  afterAll(() => inDemo(true));
+
+  it('goes once the request is closed, however it was closed', async () => {
+    for (const status of ['APPROVED', 'DECLINED', 'EXPIRED', 'CANCELLED', 'REVOKED']) {
+      const { id, token } = await unsent('MH12NT0030');
+      await clearClosedMessages(db);
+      expect((await texts(id)).EMAIL).toContain(token); // still open: nothing is touched
+      await close(id, status);
+      expect(await clearClosedMessages(db)).toEqual({ cleared: 2 });
+      const after = await texts(id);
+      expect(after).toMatchObject({ EMAIL: null, SMS: null });
+      expect(after.INBOX).toContain('MH12NT0001'); // what the person reads, and it never held the link
+      expect(await clearClosedMessages(db)).toEqual({ cleared: 0 });
+      expect((await notes(id)).map((n) => n.status)).toEqual(['FAILED', 'SENT', 'CANCELLED']);
+    }
+  });
+
+  it('stays in a demo sandbox, whose outbox shows it, and goes with the sandbox', async () => {
+    const { id, token } = await unsent('MH12NT0031');
+    await close(id, 'APPROVED');
+    await inDemo(true);
+    try {
+      expect(await clearClosedMessages(db)).toEqual({ cleared: 0 });
+      expect((await texts(id)).SMS).toContain(token);
+    } finally {
+      await inDemo(false);
+    }
+    expect(await clearClosedMessages(db)).toEqual({ cleared: 2 });
   });
 });
 
